@@ -195,11 +195,22 @@ down. A small detector finds that block so the reader can read it a second time,
 - Data: the Roboflow Universe dataset "major project" by college-hxirw
   (https://universe.roboflow.com/college-hxirw/major-project-8anow, CC BY 4.0). It has 1,716 real strip and pack
   photos with boxes around each name and date. `ml/detector/download.py` downloads it to `ml/data` (gitignored) with
-  its credit; it needs `ROBOFLOW_API_KEY` in `.env`. Its 507 untouched "valid" photos are only used for testing.
+  its credit; it needs `ROBOFLOW_API_KEY` in `.env`. Its 507 "valid" photos are only used for testing. The same
+  strip was often photographed twice in a row, with one shot in each split: `ml/detector/leaks.py` lists the 31
+  training photos that copy a test photo, and training leaves them out (`--exclude`).
+- Extra data: "medicine strips" (Roboflow Universe, CC BY 4.0), whose batch_info box is the same block
+  (`--extra-strips`). Its uploader saved each photo at several turns across all splits, so its 248 training photos
+  that share a source photo with its test split are left out too (`leaks.py --by-name`).
 - Detector: `ml/detector/train.py`, a torchvision Faster R-CNN with a MobileNetV3 backbone (BSD licence), starting
-  from COCO weights. About 26 minutes on an RTX 3050. On the 507 test photos it covers the whole batch/date block in
-  454 of 494 cases (91.9%), with 16 false detections. A second run of 10 rounds reached the same level (91.1%), so
-  the labels, not training time, are now the limit.
+  from COCO weights. About 25 minutes on an RTX 3050; the best round is chosen on held-out training photos, never on a
+  test set. Whole batch/date block covered on the 507 test photos, without leaked photos in training:
+
+  | Training data | Blocks covered | False detections | Strips test |
+  |---|---|---|---|
+  | major project | 439/494 (88.9%) | 16 | |
+  | major project + medicine strips (in use) | 452/494 (91.5%) | 17 | 26/35 (74.3%) |
+
+  The first model reported 91.9%, but it had trained on near-copies of test photos.
 - Helper: `ml/detector/serve.py --model ml/runs/detector/<run>/model.pt` runs next to Ollama on the same machine.
   It listens on 127.0.0.1:11500 and returns the block cut out, enlarged and turned both ways. Set
   `PACK_DETECTOR_URL=http://127.0.0.1:11500`. If the helper is not running, photos are read as before.
