@@ -189,7 +189,7 @@ const VITALS = /\b(?:RR|BP|HR|PR|SpO2|Temp|RS|CVS|CNS|P\/A)\b/;
  * - on a pack, the brand ("MEFTAL-P", "Moxikind® CV") is the name and the generic text is the composition;
  * - a "Composition" block's ingredient lines together are the composition;
  * - the diagnosis written after "Clinical Description" or "Dx", without the vital signs beside it;
- * - handwriting slips in frequencies and courses ("50S" is SOS, "x sd" is x 5d).
+ * - handwriting slips in frequencies and courses ("50S" and "SDS" are SOS, "x sd" is x 5d).
  */
 export function reviseReading(compact: CompactReading, transcript: string): CompactReading {
   const out: CompactReading = { ...compact, medicines: compact.medicines.map((m) => ({ ...m })) };
@@ -218,7 +218,8 @@ export function reviseReading(compact: CompactReading, transcript: string): Comp
   for (const m of out.medicines) {
     if (m.dose && /^(?:#\s*\d+|no\.?\s*\d+|\d+\s*x\s*\d+\s*(?:tablets?|tabs?|capsules?|caps?))$/i.test(m.dose.trim()))
       m.dose = null;
-    if (m.frequency && /^[s5][o0][s5]\.?$/i.test(m.frequency.trim())) m.frequency = "SOS";
+    // "50S", "S0S", "SDS": no dosing abbreviation looks like these, so they are SOS misread (O as 0 or D, S as 5).
+    if (m.frequency && /^[s5][o0d][s5]\.?$/i.test(m.frequency.trim())) m.frequency = "SOS";
     // On a prescription, the course or the dose unit the model left out, taken from the medicine's own Rx line:
     // "syp DELCON 3 ML TDS x sd" read as dose "3" and no course is dose "3 ML", course "x sd" (then "x 5d").
     if (!pack && m.name) {

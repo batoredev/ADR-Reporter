@@ -161,11 +161,25 @@ export function resetProviderCooldowns() {
   cooldowns.clear();
 }
 
+/** The Edge Function stops a request at 150 s, so a reading there must end by 140 s. */
+const EDGE_LIMIT_MS = 140_000;
+/** On the Node server (a laptop or a GPU host) a slow, more accurate local model may take longer. */
+const SERVER_LIMIT_MS = 30 * 60_000;
+
+/**
+ * How long one AI run may take: AI_TOTAL_TIMEOUT_MS (default 140 s), never more
+ * than the Edge Function allows when running there.
+ */
+export function readingBudgetMs(asked?: number): number {
+  const wanted = asked ?? (Number(process.env.AI_TOTAL_TIMEOUT_MS) || EDGE_LIMIT_MS);
+  const onEdge = typeof (globalThis as { Deno?: unknown }).Deno !== "undefined";
+  return Math.max(1, Math.min(wanted, onEdge ? EDGE_LIMIT_MS : SERVER_LIMIT_MS));
+}
+
 /**
  * Runs a request on the first provider that can do it: free ones first, then
  * paid. A busy, over-quota or failing provider hands over to the next one. The
- * whole run stays inside AI_TOTAL_TIMEOUT_MS (default 140 s), below the Edge
- * Function's own limit.
+ * whole run stays inside readingBudgetMs().
  */
 export async function generateWithFallback<T>(
   request: GenerateRequest<T>,
@@ -180,8 +194,7 @@ export async function generateWithFallback<T>(
   if (!usable.length)
     throw new AiUnavailableError("None of the configured AI services can read this kind of file. Try a photo.", []);
 
-  const budget = options.totalTimeoutMs ?? (Number(process.env.AI_TOTAL_TIMEOUT_MS) || 140_000);
-  const deadline = Date.now() + Math.max(1, Math.min(budget, 140_000));
+  const deadline = Date.now() + readingBudgetMs(options.totalTimeoutMs);
   const attempts: AiAttempt[] = [];
   // Cooldowns apply to the configured services only (tests pass their own).
   const tracked = options.cooldowns ?? !options.providers;

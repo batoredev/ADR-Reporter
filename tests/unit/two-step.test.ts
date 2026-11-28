@@ -363,13 +363,17 @@ describe("two-step local reading: the fixed part", () => {
         medicines: [
           medicine({ name: "syp DELCON", duration: "x sd" }),
           medicine({ name: "syp MEFTAL-P (100/5)", frequency: "50S" }),
+          medicine({ name: "syp CALPOL (250/5)", frequency: "SDS" }),
         ],
       }),
-      cleanTranscript("Clinical Description:\nURTl RR-22/min\nsyp DELCON 3 ML TDS x sd\nsyp MEFTAL-P (100/5) 3 ML 50s"),
+      cleanTranscript(
+        "Clinical Description:\nURTl RR-22/min\nsyp DELCON 3 ML TDS x sd\nsyp MEFTAL-P (100/5) 3 ML 50s\nsyp CALPOL (250/5) 4 ML SDS",
+      ),
     );
     expect(syrups.diagnosis).toBe("URTI");
     expect(syrups.medicines.map((m) => [m.duration, m.frequency])).toEqual([
       ["x 5d", null],
+      [null, "SOS"],
       [null, "SOS"],
     ]);
   });

@@ -198,3 +198,27 @@ describe("services that refuse are skipped for a while", () => {
     resetProviderCooldowns();
   });
 });
+
+describe("how long one AI run may take", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    delete (globalThis as { Deno?: unknown }).Deno;
+  });
+
+  it("allows 140 s by default and longer on the Node server when configured, for a slow local model", async () => {
+    const { readingBudgetMs } = await import("@/server/ai/provider");
+    vi.stubEnv("AI_TOTAL_TIMEOUT_MS", "");
+    expect(readingBudgetMs()).toBe(140_000);
+    vi.stubEnv("AI_TOTAL_TIMEOUT_MS", "900000");
+    expect(readingBudgetMs()).toBe(900_000);
+    expect(readingBudgetMs(10 * 60 * 60_000)).toBe(30 * 60_000);
+  });
+
+  it("never goes past the Edge Function's limit when running there", async () => {
+    const { readingBudgetMs } = await import("@/server/ai/provider");
+    (globalThis as { Deno?: unknown }).Deno = {};
+    vi.stubEnv("AI_TOTAL_TIMEOUT_MS", "900000");
+    expect(readingBudgetMs()).toBe(140_000);
+    expect(readingBudgetMs(60_000)).toBe(60_000);
+  });
+});

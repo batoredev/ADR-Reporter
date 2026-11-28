@@ -211,6 +211,18 @@ down. A small detector finds that block so the reader can read it a second time,
   (`samples/pack-dates-benchmark.json`, `npm run ai:evaluate-pack-dates -- --full` with the helper running):
   expiry 24/30 and batch 12/18 from the whole photo alone; 27/30 and 13/18 with the close-up. No wrong value was
   shown as certain either way. It adds about 30 s per pack photo.
+- Vision model (28 November 2026), same tests, helper running, structurer `adr-structurer:v2`:
+
+  | `OLLAMA_MODEL` | Strip expiry | Strip batch | Wrong shown as certain | 8 real photos | Per photo, RTX 3050 4 GB |
+  |---|---|---|---|---|---|
+  | `qwen3-vl:2b-instruct` | 27/30 | 13/18 | 0 | 82/84 | 6-39 s |
+  | `qwen3-vl:4b-instruct` | 26/30 | 11/18 | 0 | 76/79 (one Ollama error) | about 4 min |
+  | `qwen3-vl:8b-instruct` | 28/30 | 16/18 | 0 | 82/84, all five packs right | 1-7 min |
+
+  The 8B model is the most accurate on packs and is the one to use. It is slow here only because it does not fit
+  in 4 GB and partly runs on the processor; on a GPU that holds it, it takes seconds. On the laptop, set
+  `AI_TOTAL_TIMEOUT_MS` and `OLLAMA_TIMEOUT_MS` to 600000: the local API server allows long readings (and keeps the
+  reading job's lease longer than the reading), while the deployed Edge Function stays at 140 s.
 
 ### The double-read check
 

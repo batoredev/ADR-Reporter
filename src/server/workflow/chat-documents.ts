@@ -5,6 +5,7 @@ import { z } from "zod";
 import { MAX_READ_ATTEMPTS, UPLOAD_LIMITS } from "@/lib/domain/report-chat";
 import { toolError } from "@/lib/api/tool-error";
 import { db } from "@/server/db";
+import { readingBudgetMs } from "@/server/ai/provider";
 import { saveFile, sniffType, readStoredFile } from "@/server/storage";
 import { activeUserById, type CurrentUser } from "@/server/auth/current-user";
 import { writeAudit } from "@/server/audit";
@@ -290,7 +291,8 @@ export async function processChatJob(caseId?: string, user?: CurrentUser) {
         status: "RUNNING",
         attempts: { increment: 1 },
         leaseToken: token,
-        leaseUntil: new Date(now.getTime() + 180_000),
+        // Longer than the reading may take, so a slow reading is never taken for a crashed one.
+        leaseUntil: new Date(now.getTime() + readingBudgetMs() + 40_000),
       },
       include: { document: { select: { mimeType: true, originalName: true, pageCount: true } } },
     });
