@@ -122,15 +122,29 @@ def month_year(r, style, month, year):
     }[style]
 
 
+def pick(r, held):
+    """A product: 70% from the real catalogue (catalogue.py) when it is downloaded, otherwise the lists above."""
+    from catalogue import load
+    train, held_out = load(tuple(e[0] for e in HELD))
+    pool = held_out if held else train
+    if pool and r.random() < 0.7:
+        return r.choice(pool)
+    return r.choice(HELD if held else TRAIN)
+
+
 def pack(r, held=False, blank=None, med=None):
     """One pack face. Returns (answer, lines)."""
     out = blank("MEDICINE_PACK")
-    brand, form, generic, parts, strengths, sizes = r.choice(HELD if held else TRAIN)
+    brand, form, generic, parts, strengths, sizes, *company = pick(r, held)
     strength = r.choice(strengths)
     upper = r.random() < 0.3
     brand_shown, strength_shown = (brand.upper(), strength.upper()) if upper else (brand, strength)
     shown = f"{brand_shown}{strength_shown}"
     maker, marketer = r.choice(MAKERS), r.choice(MARKETERS)
+    if company:  # the company that sells it; it often makes it too, otherwise a contract maker does
+        marketer = company[0]
+        if r.random() < 0.5:
+            maker = marketer
     style = r.choice(["mm/yyyy", "mm/yyyy", "mm/yy", "mm-yyyy", "MON.yyyy", "MON yyyy", "MON-yy", "mm.yyyy"])
     month, year = r.randint(1, 12), r.choice([2025, 2026])
     mfg = month_year(r, style, month, year)
