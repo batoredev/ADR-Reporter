@@ -16,7 +16,7 @@ type Photo = {
   expiry: string;
   upside_down: boolean;
 };
-type Read = { batch: string | null; expiry: string | null; uncertain: boolean; error?: string };
+type Read = { batch: string | null; expiry: string | null; uncertain: boolean; agreement?: number; error?: string };
 const TEST = "ml/data/pack-dates-test";
 const PHOTOS = "ml/data/roboflow-major-project/dataset/valid";
 const clean = (s: string | null) => s?.toUpperCase().replace(/[\s.]/g, "") || null;
@@ -36,7 +36,7 @@ async function main() {
 
   const read = async (path: string): Promise<Read> => {
     try {
-      const { output } = await provider.generate({
+      const { output, meta } = await provider.generate({
         task: "extract-document",
         system: "",
         prompt: "",
@@ -48,6 +48,8 @@ async function main() {
         batch: m?.batchLot.value ?? null,
         expiry: m?.expiryDate.value ?? null,
         uncertain: !!(m?.batchLot.uncertain || m?.expiryDate.uncertain),
+        // The double read's agreement, to calibrate its thresholds (OLLAMA_AGREEMENT_LOW=0 to see refused photos).
+        agreement: (meta as { agreement?: number } | undefined)?.agreement,
       };
     } catch (error) {
       return { batch: null, expiry: null, uncertain: false, error: String(error).slice(0, 80) };
@@ -91,6 +93,7 @@ async function main() {
         `${mode} ${String(p.id).padStart(2, "0")}${p.upside_down ? " (upside down)" : ""}: expiry ${r.expiry ?? "-"} ${expiryRight ? "ok" : `want ${p.expiry}`}` +
           (p.batch ? ` | batch ${r.batch ?? "-"} ${batchRight ? "ok" : `want ${p.batch}`}` : "") +
           (r.uncertain ? " (flagged)" : "") +
+          (r.agreement !== undefined ? ` [agreement ${r.agreement}]` : "") +
           (r.error ? ` | ${r.error}` : ""),
       );
     }

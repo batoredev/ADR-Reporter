@@ -798,6 +798,8 @@ interface Config {
   keepForLearning?: boolean;
   /** Read each photo a second time and trust only what both readings contain (OLLAMA_DOUBLE_READ, on by default). */
   doubleRead?: boolean;
+  /** Agreement below which a photo is refused (AGREEMENT_LOW unless set; OLLAMA_AGREEMENT_LOW, for calibration). */
+  agreementLow?: number;
   /** The pack-date helper (ml/detector/serve.py, PACK_DETECTOR_URL): finds the batch/date block to read close up. */
   detectorUrl?: string;
   /**
@@ -951,7 +953,7 @@ export function createTwoStepProvider(config: Config): AiProvider {
             () => null,
           );
     const agreement = second === null ? null : sharedWords(transcript, second);
-    if (agreement !== null && agreement < AGREEMENT_LOW)
+    if (agreement !== null && agreement < (config.agreementLow ?? AGREEMENT_LOW))
       throw new AiError(
         "This photo could not be read reliably: two readings of it disagree. Retake it closer and in good light, or type the details.",
       );

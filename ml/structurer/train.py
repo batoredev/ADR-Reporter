@@ -129,19 +129,32 @@ def main():
     parser.add_argument("--check-only", action="store_true")
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--resume", default=None, help="a run folder with a checkpoint to continue from")
+    parser.add_argument("--base", default=BASE, help="the model to fine-tune, e.g. Qwen/Qwen3-1.7B")
+    parser.add_argument("--four-bit", action="store_true", help="hold the base model in 4 bits (QLoRA), for a model "
+                        "too large for the card in 16 bits; the adapter is merged into the 16-bit model on the CPU")
     args = parser.parse_args()
     torch.manual_seed(args.seed)
     random.seed(args.seed)
     assert torch.cuda.is_available(), "A CUDA GPU is needed."
 
     # Uses the copy already on disk, so training runs with no internet; downloads only the first time.
-    local = Path("ml/artifacts/qwen3-0.6b")
-    base_dir = str(local) if (local / "model.safetensors").exists() else snapshot_download(BASE, local_dir=str(local))
+    local = Path("ml/artifacts") / args.base.split("/")[-1].lower()
+    have = (local / "config.json").exists() and any(local.glob("*.safetensors"))
+    base_dir = str(local) if have else snapshot_download(args.base, local_dir=str(local))
     tokenizer = AutoTokenizer.from_pretrained(base_dir)
     val = load_rows(f"{args.data}/val.jsonl")
 
+    def load(path):
+        if not args.four_bit:
+            return AutoModelForCausalLM.from_pretrained(path, dtype=torch.bfloat16).cuda()
+        from transformers import BitsAndBytesConfig
+        quant = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_use_double_quant=True,
+                                   bnb_4bit_compute_dtype=torch.bfloat16)
+        return AutoModelForCausalLM.from_pretrained(path, quantization_config=quant, dtype=torch.bfloat16,
+                                                    device_map={"": 0})
+
     if args.check_only:
-        model = AutoModelForCausalLM.from_pretrained(Path(args.run) / "merged", dtype=torch.bfloat16).cuda()
+        model = load(Path(args.run) / "merged")
         print(json.dumps(check(model, tokenizer, val, args.check), indent=2))
         hard_path = Path(f"{args.data}/hard.jsonl")
         if hard_path.exists():
@@ -160,9 +173,12 @@ def main():
     for row in real:
         train += [row] * (args.real_weight * (2 if row.get("corrected") else 1))
     print(f"Training on {len(train)} examples ({len(real)} from real reports)", flush=True)
-    model = AutoModelForCausalLM.from_pretrained(base_dir, dtype=torch.bfloat16).cuda()
+    model = load(base_dir)
     before = check(model, tokenizer, val, 20) if not done_updates else {"resumed_at_update": done_updates}
     print("Before training:", json.dumps(before), flush=True)
+    if args.four_bit:
+        from peft import prepare_model_for_kbit_training
+        model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
     model.gradient_checkpointing_enable()
     model.enable_input_require_grads()
     if done_updates:
@@ -203,9 +219,20 @@ def main():
                 model.save_pretrained(run / "checkpoint")
                 state_path.write_text(json.dumps({"update": update}))
     model.save_pretrained(run / "adapter")
-    merged = model.merge_and_unload()
-    merged.save_pretrained(run / "merged", safe_serialization=True)
-    tokenizer.save_pretrained(run / "merged")
+    if args.four_bit:
+        # Merged into the 16-bit model, not the 4-bit copy trained against, then checked in 4 bits on the card.
+        del model, optimiser
+        torch.cuda.empty_cache()
+        full = AutoModelForCausalLM.from_pretrained(base_dir, dtype=torch.bfloat16)
+        PeftModel.from_pretrained(full, run / "adapter").merge_and_unload().save_pretrained(
+            run / "merged", safe_serialization=True)
+        del full
+        tokenizer.save_pretrained(run / "merged")
+        merged = load(run / "merged")
+    else:
+        merged = model.merge_and_unload()
+        merged.save_pretrained(run / "merged", safe_serialization=True)
+        tokenizer.save_pretrained(run / "merged")
     result = check(merged, tokenizer, val, args.check)
     hard_path = Path(f"{args.data}/hard.jsonl")
     if hard_path.exists():
@@ -213,7 +240,7 @@ def main():
     real_test = Path(f"{args.real}/test.jsonl")
     if real_test.exists() and real_test.stat().st_size:
         result["real"] = check(merged, tokenizer, load_rows(real_test), 1000)
-    result |= {"base": BASE, "before": before, "train_examples": len(train), "epochs": args.epochs,
+    result |= {"base": args.base, "four_bit": args.four_bit, "before": before, "train_examples": len(train), "epochs": args.epochs,
                "seconds": round(time.time() - started), "data": "synthetic only; real photos are the test"}
     (run / "result.json").write_text(json.dumps(result, indent=2))
     print("After training:", json.dumps(result, indent=2), flush=True)
