@@ -342,6 +342,42 @@ allowance used up) for every model, and no Gemini key is set locally. How the as
 it asks is covered without the AI by `tests/integration/report-chat-samples.test.ts`, which gives each photo the
 reading a careful reader makes of it.
 
+### Typed answers in the report assistant
+
+`samples/chat-answers-benchmark.json` holds 12 fictional reporters, each a full conversation: clean sentences,
+hospital shorthand, everything in the first answer, an infant, typing mistakes, month-and-year dates, "not known"
+answers, prescription notation. `npm run ai:evaluate-chat-answers` holds each conversation with the real assistant
+(the chat model and every fixed rule after it) and scores the filled-in form. It needs the local database, never
+the hosted one:
+
+```bash
+DATABASE_URL=postgresql://adr:...@127.0.0.1:54330/adr_test npm run ai:evaluate-chat-answers [-- --only=<id>]
+```
+
+Results with `OLLAMA_CHAT_MODEL=qwen3:4b` (29 November 2026), about 10 s per answer on the laptop:
+
+| | Fields right | Questions not expected | Asked again |
+|---|---|---|---|
+| First run | 136/168 | 14 | 4 |
+| After the fixes below | 168/168 | 0 | 0 |
+
+What the model got wrong, now settled by fixed rules:
+
+- Short option answers ("better now", "not recovered yet", "not given again", "stopped it") are read from their
+  words when exactly one option fits and nothing negates it. The model had read "not given again" as the suspected
+  medicine being a treatment.
+- "Not applicable" is the answer, not "not known", where it is a listed option.
+- "Amoxicillin stopped." (written from the action taken) no longer counts as the treatment: treatment and history
+  are asked together, and what was given is added to the stop ("Amoxicillin stopped; Cetirizine 10 mg given.").
+- In that answer, a medicine named outside the history part ("Inj Avil 1 amp IM stat. Known hypertensive.") was
+  given for the reaction, without a role question; one after "allergic to" is not a medicine in the report.
+- A first answer with everything in it ("A.K. 24 M, nose bleed after Flutifer nasal spray, started 3 days ago"):
+  the patient part is read by the fixed reader (the model had said female) and the reaction is kept.
+- "Baby P.D., 8 months old girl" is initials P.D., 8 months. "In October 2026" is the month, not a day.
+
+The fixes were found on these 12 conversations, so 168/168 overstates how well new phrasing is read; new
+conversations are added to the file as they are found.
+
 ## Practical limits
 
 Narrative numeric/date checks are heuristics and do not prove semantic correctness; matching numbers can still be

@@ -27,7 +27,7 @@ export function parseIndianDate(text: string, today = new Date()): string | null
     .replace(/(\d)(st|nd|rd|th)\b/g, "$1")
     .replace(/[,]/g, " ")
     .replace(/\s+/g, " ")
-    .replace(/^(?:on|from|since|by|around|about)\s+/, "")
+    .replace(/^(?:on|in|from|since|by|around|about)\s+/, "")
     .replace(/\.$/, "");
   let iso: string | null = null;
   let m: RegExpMatchArray | null;
@@ -42,6 +42,19 @@ export function parseIndianDate(text: string, today = new Date()): string | null
   else if ((m = v.match(/^([a-z]+) (\d{2}|\d{4})$/)) && monthOf(m[1]))
     iso = `${fullYear(m[2], today)}-${pad(monthOf(m[1]))}`;
   return iso && isValidPartialDate(iso) ? iso : null;
+}
+
+/**
+ * The month ("2026-10") when a quote dates something by month and year only ("in October 2026", "from Sept 2026",
+ * "since 09/2026"), or null when it also gives a day or no such date.
+ */
+export function monthYearOnly(quote: string): string | null {
+  const named = quote.match(/\b([a-z]{3,9})\.?,?\s+(\d{4})\b/i);
+  if (named && monthOf(named[1]) && !/\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?$/i.test(quote.slice(0, named.index)))
+    return `${named[2]}-${pad(monthOf(named[1]))}`;
+  const numeric = quote.match(/(?<![\d/.-])(\d{1,2})[/.-](\d{4})\b/);
+  if (numeric && Number(numeric[1]) >= 1 && Number(numeric[1]) <= 12) return `${numeric[2]}-${pad(Number(numeric[1]))}`;
+  return null;
 }
 
 export interface PatientLine {
@@ -65,7 +78,7 @@ export function parsePatientLine(text: string): PatientLine {
     rest = rest.replace(weight[0], " ");
   }
   const initials = rest.match(
-    /^\s*(?:[Pp][Tt]\.?|[Pp]atient)?\s*([A-Za-z](?:\s?\.\s?[A-Za-z]){1,2}\.?|[A-Z]{2,3}|[A-Z]\s[A-Z])(?=[\s,;:/-])/,
+    /^\s*(?:[Pp][Tt]\.?|[Pp]atient|[Bb]aby(?:\s+of)?|[Ii]nfant|[Bb]\/[Oo])?\s*([A-Za-z](?:\s?\.\s?[A-Za-z]){1,2}\.?|[A-Z]{2,3}|[A-Z]\s[A-Z])(?=[\s,;:/-])/,
   );
   if (initials) {
     const letters = initials[1].replace(/[^A-Za-z]/g, "").toUpperCase();
@@ -106,7 +119,7 @@ export function onlyPatientWords(text: string): boolean {
     .replace(/\d+(?:\.\d+)?/g, " ")
     .toLowerCase()
     .replace(
-      /\b(?:pt|patient|aged?|old|years?|yrs?|yr|y|y\/o|yo|months?|mos?|weeks?|wks?|days?|kgs?|kilos?|weighs?|weight|m|f|male|female|man|woman|boy|girl|lady|gentleman|mr|mrs|ms|miss|other|and)\b/g,
+      /\b(?:pt|patient|baby|infant|b\/o|of|aged?|old|years?|yrs?|yr|y|y\/o|yo|months?|mos?|weeks?|wks?|days?|kgs?|kilos?|weighs?|weight|m|f|male|female|man|woman|boy|girl|lady|gentleman|mr|mrs|ms|miss|other|and)\b/g,
       " ",
     )
     .replace(/[^a-z]+/g, " ")

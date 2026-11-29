@@ -892,15 +892,15 @@ describe.skipIf(!hasTestDb)("report assistant: automatic filling with one final 
       outcome: "RECOVERED",
       seriousness: "NOT_SERIOUS",
       actionTaken: "DRUG_WITHDRAWN",
-      medicalHistory: "none",
+      treatmentHistory: "none",
     };
     const asked: string[] = [];
     while (view.question && !view.question.optional && asked.length < 15) {
       asked.push(view.question.field);
       view = await say(user, id, view, answers[view.question.field] ?? "I don't know");
     }
-    // Was 18 questions. Now: patient, start date, outcome, seriousness, medicine details, action taken, history
-    // (treatment is filled in from "drug withdrawn").
+    // Was 18 questions. Now: patient, start date, outcome, seriousness, medicine details, action taken, then
+    // treatment and history together ("Crosin stopped" says nothing of treatment given, so it is still asked).
     expect(asked).toEqual([
       "patient",
       "reactionStartDate",
@@ -908,9 +908,9 @@ describe.skipIf(!hasTestDb)("report assistant: automatic filling with one final 
       "seriousness",
       "details",
       "actionTaken",
-      "medicalHistory",
+      "treatmentHistory",
     ]);
-    expect((await loadCase(user, id)).c.reactionManagement).toBe("Crosin stopped.");
+    expect((await loadCase(user, id)).c.reactionManagement).toBe("Crosin stopped; no other treatment given.");
     const done = (await loadCase(user, id)).c;
     expect([done.patientInitials, done.ageValue, done.gender, done.reactionStartDate]).toEqual([
       "R.K.",
@@ -921,6 +921,109 @@ describe.skipIf(!hasTestDb)("report assistant: automatic filling with one final 
     expect([done.seriousAnswer, done.outcome, done.medicalHistory]).toEqual(["NO", "RECOVERED", "None"]);
     expect(view.completeness.missing).toEqual([]);
   }, 60_000);
+  // Seen in the conversation test with the local chat model (29 November 2026).
+  it("corrects what the chat model got wrong in real conversations", async () => {
+    const { user, id } = await setup();
+    let view = await getReportChat(user, id);
+    // Everything in the first answer; the model read "24 M" as female and left out the reaction.
+    mockChat([
+      { entity: "case", entityName: "", field: "patientInitials", value: "A.K.", sourceText: "A.K." },
+      { entity: "case", entityName: "", field: "gender", value: "FEMALE", sourceText: "24 M" },
+      { entity: "case", entityName: "", field: "weightKg", value: "", sourceText: "A.K." },
+      {
+        entity: "medicine",
+        entityName: "Flutifer nasal spray",
+        field: "name",
+        value: "Flutifer nasal spray",
+        sourceText: "Flutifer nasal spray",
+      },
+    ]);
+    view = await say(user, id, view, "A.K. 24 M, nose bleed after Flutifer nasal spray, started 3 days ago");
+    vi.restoreAllMocks();
+    let c = (await loadCase(user, id)).c;
+    expect([c.patientInitials, c.ageValue, c.gender, c.weightKg]).toEqual(["A.K.", 24, "MALE", null]);
+    expect(c.reactionTerms).toBe("nose bleed");
+    expect(view.question?.field).not.toBe("reaction");
+
+    // Plain option answers are read without the model.
+    const spy = vi.spyOn(provider, "generateWithFallback");
+    const answers: Record<string, string> = {
+      outcome: "better now",
+      seriousness: "not serious",
+      actionTaken: "stopped it",
+      rechallenge: "Not given again",
+    };
+    for (let i = 0; i < 12 && view.question && view.question.field !== "treatmentHistory"; i++)
+      view = await say(user, id, view, answers[view.question.field] ?? "not known");
+    expect(spy).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
+    // "Stopped" is not treatment: what was given is still asked, and kept with the stop.
+    expect(view.question?.field).toBe("treatmentHistory");
+    mockChat([
+      {
+        entity: "case",
+        entityName: "",
+        field: "reactionManagement",
+        value: "Cetirizine 10 mg given",
+        sourceText: "Cetirizine 10 mg given",
+      },
+    ]);
+    view = await say(user, id, view, "Cetirizine 10 mg given. No other illness.");
+    vi.restoreAllMocks();
+    c = (await loadCase(user, id)).c;
+    expect(c.outcome).toBe("RECOVERING");
+    expect(c.suspectedMedicines[0].actionTaken).toBe("DRUG_WITHDRAWN");
+    expect(c.reactionManagement).toBe("Flutifer nasal spray stopped; Cetirizine 10 mg given.");
+  }, 60_000);
+
+  it("places medicines named as treatment without asking, and never adds one the patient is allergic to", async () => {
+    const { user, id } = await setup();
+    let view = await getReportChat(user, id);
+    const answers: Record<string, string> = {
+      patient: "S.M., 45, M",
+      outcome: "recovering",
+      seriousness: "not serious",
+      actionTaken: "stopped",
+    };
+    view = await giveReaction(user, id, view);
+    for (let i = 0; i < 12 && view.question && view.question.field !== "treatmentHistory"; i++) {
+      if (view.question.kind === "suspect") view = await say(user, id, view, "Augmentin 625");
+      else view = await say(user, id, view, answers[view.question.field] ?? "not known");
+    }
+    expect(view.question?.field).toBe("treatmentHistory");
+    // As the chat model read it: Avil only as a medicine, penicillin as a medicine too, no treatment, no role.
+    mockChat([
+      { entity: "medicine", entityName: "Inj Avil", field: "name", value: "Inj Avil", sourceText: "Inj Avil" },
+      { entity: "medicine", entityName: "Inj Avil", field: "dose", value: "1 amp", sourceText: "1 amp" },
+      { entity: "medicine", entityName: "penicillin", field: "name", value: "penicillin", sourceText: "penicillin" },
+      {
+        entity: "case",
+        entityName: "",
+        field: "medicalHistory",
+        value: "Hypertension",
+        sourceText: "Known hypertensive",
+      },
+    ]);
+    view = await say(user, id, view, "Inj Avil 1 amp IM stat. Known hypertensive, allergic to penicillin.");
+    vi.restoreAllMocks();
+    const c = (await loadCase(user, id)).c;
+    expect(c.concomitantProducts.map((m) => [m.name, m.usedToTreatReaction])).toEqual([["Inj Avil", true]]);
+    expect(c.reactionManagement).toBe("Augmentin 625 stopped; Inj Avil 1 amp IM stat.");
+    expect(view.question?.kind).not.toBe("role");
+    expect(view.question?.kind).not.toBe("suspect");
+  }, 60_000);
+
+  it("takes 'not applicable' as the answer where it is an option", async () => {
+    const { user, id } = await setup();
+    await saveDraft(user, id, 0, form());
+    let view = await getReportChat(user, id);
+    for (let i = 0; i < 12 && view.question && view.question.field !== "actionTaken"; i++)
+      view = await say(user, id, view, "not known");
+    expect(view.question?.field).toBe("actionTaken");
+    view = await say(user, id, view, "not applicable");
+    expect((await loadCase(user, id)).c.suspectedMedicines[0].actionTaken).toBe("NOT_APPLICABLE");
+  }, 60_000);
+
   // Requested 25 November 2026: dates given in words must be understood and entered correctly.
   it("enters dates given in words: yesterday, days ago, and counted from the prescription date", async () => {
     const shift = (days: number) => {

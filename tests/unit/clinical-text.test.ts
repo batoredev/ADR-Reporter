@@ -1,5 +1,35 @@
 import { describe, expect, it } from "vitest";
-import { onlyPatientWords, parseIndianDate, parsePatientLine, resolveRelativeDate } from "@/lib/domain/clinical-text";
+import {
+  monthYearOnly,
+  onlyPatientWords,
+  parseIndianDate,
+  parsePatientLine,
+  resolveRelativeDate,
+} from "@/lib/domain/clinical-text";
+
+describe("chat answers seen in the conversation test", () => {
+  it("keeps a month-and-year date as the month", () => {
+    expect(monthYearOnly("from September 2026")).toBe("2026-09");
+    expect(monthYearOnly("Jaundice noticed in October 2026")).toBe("2026-10");
+    expect(monthYearOnly("since 09/2026")).toBe("2026-09");
+    expect(monthYearOnly("on 12 October 2026")).toBeNull();
+    expect(monthYearOnly("12/10/2026")).toBeNull();
+    expect(monthYearOnly("3 days ago")).toBeNull();
+    expect(parseIndianDate("in October 2026")).toBe("2026-10");
+  });
+
+  it("reads a baby's line, without 'Baby' in the initials", () => {
+    expect(onlyPatientWords("Baby P.D., 8 months old girl, 7.5 kg")).toBe(true);
+    expect(parsePatientLine("Baby P.D., 8 months old girl, 7.5 kg")).toEqual({
+      initials: "P.D.",
+      age: "8",
+      ageUnit: "MONTHS",
+      gender: "FEMALE",
+      weightKg: "7.5",
+    });
+    expect(parsePatientLine("A.K. 24 M")).toMatchObject({ initials: "A.K.", age: "24", gender: "MALE" });
+  });
+});
 
 describe("dates as written in Indian hospitals", () => {
   const today = new Date("2026-11-24");

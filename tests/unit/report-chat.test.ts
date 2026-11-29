@@ -8,6 +8,7 @@ import {
   nextQuestion,
   deferQuestion,
   isUnknownAnswer,
+  cuedOption,
   noneAnswer,
   normalizeChatValue,
   quoteFound,
@@ -399,5 +400,19 @@ describe("fewer, clearer questions (25 November 2026)", () => {
     expect(q?.text).toBe(
       "Amoxicillin (prescribed 22 October 2026 for 2 weeks): dose, route, how often, start date, stop date and what it was for?",
     );
+  });
+});
+
+describe("short answers to a listed-option question", () => {
+  it("takes the one option the words say, and nothing when negated or unclear", () => {
+    expect(cuedOption("outcome", "not recovered yet")).toBe("NOT_RECOVERED");
+    expect(cuedOption("outcome", "better now")).toBe("RECOVERING");
+    expect(cuedOption("outcome", "recovering, still has swelling")).toBeNull();
+    expect(cuedOption("rechallenge", "Not given again")).toBe("NOT_REINTRODUCED");
+    expect(cuedOption("rechallenge", "it did not come back")).toBe("NO");
+    expect(cuedOption("actionTaken", "We stopped it")).toBe("DRUG_WITHDRAWN");
+    expect(cuedOption("actionTaken", "not stopped")).toBeNull();
+    expect(cuedOption("actionTaken", "dose reduced to 5 mg")).toBe("DOSE_REDUCED");
+    expect(cuedOption("reactionTerms", "rash")).toBeNull();
   });
 });

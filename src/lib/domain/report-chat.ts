@@ -327,6 +327,20 @@ const ENUM_CUES: Record<string, RegExp> = {
   "seriousnessCriteria:OTHER_MEDICALLY_IMPORTANT": /\b(?:medically important|important medical)\b/i,
 };
 
+/**
+ * The one listed option a short answer clearly says ("better now": Recovering; "not given again": Not reintroduced;
+ * "stopped it": Drug withdrawn), or null when none or several fit, or the cue is negated ("not stopped").
+ */
+export function cuedOption(field: string, text: string): string | null {
+  const v = text.trim();
+  if (!v || v.split(/\s+/).length > 8 || !FIELD_OPTIONS[field]) return null;
+  const fits = Object.keys(FIELD_OPTIONS[field]).filter((option) => {
+    const found = ENUM_CUES[`${field}:${option}`]?.exec(v);
+    return found && !/(?:\b(?:not|never|no)|n't)\s*$/i.test(v.slice(0, found.index));
+  });
+  return fits.length === 1 ? fits[0] : null;
+}
+
 /** Conservative quote checks flag transformations; they never certify what an image says. */
 export function needsEvidenceCheck(field: string, value: string, quote: string): boolean {
   if (!quote.trim()) return true;
@@ -1044,9 +1058,15 @@ export function nextQuestion(
       questions.push(ask("medicine", m.name, "actionTaken", `What was done with ${m.name} after the reaction?`));
   }
 
-  // 6. Treatment and history. Treatment is usually filled in from the medicines given for the reaction.
+  // 6. Treatment and history. Treatment is usually filled in from the medicines given for the reaction. Written
+  // only from the medicines stopped ("Amoxicillin stopped."), it says nothing of treatment given, so it is still asked.
+  const inferredManagement = state.notes.find((n) => n.key === "reactionManagement" && n.kind === "INFERRED")?.value;
+  const onlyStopped =
+    !!inferredManagement &&
+    inferredManagement === values.reactionManagement &&
+    !/\bgiven\b/i.test(values.reactionManagement);
   const historyMissing = [
-    empty("reactionManagement") && !unknown.has("reactionManagement") ? "reactionManagement" : "",
+    (empty("reactionManagement") || onlyStopped) && !unknown.has("reactionManagement") ? "reactionManagement" : "",
     empty("medicalHistory") && !unknown.has("medicalHistory") ? "medicalHistory" : "",
   ].filter(Boolean);
   if (asked("case.treatmentHistory")) {
