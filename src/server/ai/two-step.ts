@@ -240,7 +240,8 @@ function brandWord(line: string | undefined, next: string | undefined, lines: st
     .replace(/[.,;:]+$/, "")
     .trim();
   if (!/^[A-Za-z][A-Za-z-]{3,}$/.test(t)) return null;
-  if (looksGeneric(t) || SALT.test(t) || isCategory(t) || NOT_BRAND_WORD.test(t) || PACKAGING_START.test(t)) return null;
+  if (looksGeneric(t) || SALT.test(t) || isCategory(t) || NOT_BRAND_WORD.test(t) || PACKAGING_START.test(t))
+    return null;
   return isCompany(t, next, lines) ? null : t;
 }
 /**
@@ -439,7 +440,10 @@ export function reviseReading(compact: CompactReading, transcript: string): Comp
       const name = sticker[1].trim();
       const printed = lines
         .map((l) => plain(fold(l)))
-        .find((l) => /^[A-Za-z][A-Za-z-]{4,}$/.test(l) && [1, 2].includes(editDistance(l.toLowerCase(), name.toLowerCase())));
+        .find(
+          (l) =>
+            /^[A-Za-z][A-Za-z-]{4,}$/.test(l) && [1, 2].includes(editDistance(l.toLowerCase(), name.toLowerCase())),
+        );
       m.name = printed ?? name;
       RULE_NAMED.add(m);
     }

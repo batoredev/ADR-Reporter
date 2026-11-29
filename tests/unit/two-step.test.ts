@@ -615,7 +615,10 @@ describe("pack names: what a reader never takes for the name", () => {
 
   it("takes the brand, not the company printed on the box, and shows it for checking", () => {
     expect(
-      named("DIAMOND EGYPT", "BENOGEN\nhelp in the healthiness of joints\nWeight of Package 100g\n10 Sachet\nDIAMOND EGYPT\nPHARMA"),
+      named(
+        "DIAMOND EGYPT",
+        "BENOGEN\nhelp in the healthiness of joints\nWeight of Package 100g\n10 Sachet\nDIAMOND EGYPT\nPHARMA",
+      ),
     ).toMatchObject({ name: "BENOGEN", flagged: true });
     expect(
       named(
@@ -623,10 +626,17 @@ describe("pack names: what a reader never takes for the name", () => {
         "MINAPHARM\nCiprofloxacin HCI—500 mg\nMetronidazole — 500 mg\nCiprodi azole\n20 film coated tablets\nManufactured by\nFor Pharmaceuticals & Chemical Industries",
         { composition: "Ciprofloxacin HCI—500 mg; Metronidazole — 500 mg; Ciprodi azole" },
       ),
-    ).toEqual({ name: "Ciprodi azole", flagged: true, composition: "Ciprofloxacin HCI—500 mg; Metronidazole — 500 mg" });
+    ).toEqual({
+      name: "Ciprodi azole",
+      flagged: true,
+      composition: "Ciprofloxacin HCI—500 mg; Metronidazole — 500 mg",
+    });
     // The word marked ® is the brand.
     expect(
-      named("LEO", "LEO\nFucidin®\nPRESCRIPTION MEDICINE (NZ)\nEach g contains:\nFusidic acid Ph.Eur. 20 mg\nAntibiotic"),
+      named(
+        "LEO",
+        "LEO\nFucidin®\nPRESCRIPTION MEDICINE (NZ)\nEach g contains:\nFusidic acid Ph.Eur. 20 mg\nAntibiotic",
+      ),
     ).toMatchObject({ name: "Fucidin", flagged: true });
   });
 

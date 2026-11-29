@@ -234,6 +234,16 @@ down. A small detector finds that block so the reader can read it a second time,
   in 4 GB and partly runs on the processor; on a GPU that holds it, it takes seconds. On the laptop, set
   `AI_TOTAL_TIMEOUT_MS` and `OLLAMA_TIMEOUT_MS` to 600000: the local API server allows long readings (and keeps the
   reading job's lease longer than the reading), while the deployed Edge Function stays at 140 s.
+- Long readings on a laptop (29 November 2026). Two causes stopped some photos with "Could not reach Ollama" well
+  inside those limits:
+  - Node's `fetch` gives up when a server sends nothing for 5 minutes, and Ollama used to send nothing until its
+    whole answer was ready. The app now asks Ollama for a streamed answer (`readOllamaReply` in
+    `src/server/ai/ollama.ts`), which starts arriving within seconds; an error sent part-way is still an error.
+  - With little free memory, Ollama's model runner can spend 5 to 16 minutes saving and restoring its RAM prompt
+    cache before it starts reading (seen here with about 1 GB of 15 GB free). On such a machine, turn that cache
+    off: set the Windows user environment variable `LLAMA_ARG_CACHE_RAM=0`
+    (`[Environment]::SetEnvironmentVariable("LLAMA_ARG_CACHE_RAM", "0", "User")`), then quit and restart Ollama.
+    A server with plenty of free memory does not need it.
 
 ### The double-read check
 
