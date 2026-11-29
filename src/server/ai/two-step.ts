@@ -493,6 +493,9 @@ export function reviseReading(compact: CompactReading, transcript: string): Comp
       m.batch &&
       (/^\d+(?:\.\d+)?\s*(?:g|gm|kg|ml|mg|mcg|l|tablets?|capsules?|vials?|doses?)$/i.test(m.batch.trim()) ||
         /^\d{3}\s\d{3}$/.test(m.batch.trim()) ||
+        // a date or price line ("MFG.11/2022 PER 10 CAPS.", "EXP 10/2024", "M.R.P. Rs. 45.00")
+        /^(?:mfg|mfd|mfr|exp|m\.?\s*r\.?\s*p|use before)\b/i.test(m.batch.trim()) ||
+        /\b\d+\s*(?:caps?|capsules?|tabs?|tablets?)\.?$/i.test(m.batch.trim()) ||
         (licence && m.batch.trim() === licence))
     )
       m.batch = null;

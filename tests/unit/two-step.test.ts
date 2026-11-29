@@ -217,6 +217,11 @@ describe("two-step local reading: the fixed part", () => {
     expect(batchOf("BN12345", "BN12345")).toBe("BN12345");
     expect(batchOf("PTA/02-03", "B.No.PTA/02-03")).toBe("PTA/02-03");
     expect(batchOf("B..STC23196", "B..STC23196 M.R.P.Rs.67.65")).toBe("STC23196");
+    // The manufacturing date and pack count read as the batch (real strip, 58-strip test): no batch, not a wrong one.
+    expect(batchOf("MFG.11/2022 PER 10 CAPS.", "MFG.11/2022 PER 10 CAPS.\nEXP.10/2024")).toBeNull();
+    expect(batchOf("EXP 10/2024", "EXP 10/2024")).toBeNull();
+    expect(batchOf("M.R.P. Rs. 45.00", "M.R.P. Rs. 45.00")).toBeNull();
+    expect(batchOf("MFG123A", "B.No. MFG123A")).toBe("MFG123A");
   });
 
   it("reads dates day first, month-year on packs, and month first only on a US form", () => {

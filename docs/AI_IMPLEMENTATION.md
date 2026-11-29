@@ -269,6 +269,22 @@ down. A small detector finds that block so the reader can read it a second time,
     off: set the Windows user environment variable `LLAMA_ARG_CACHE_RAM=0`
     (`[Environment]::SetEnvironmentVariable("LLAMA_ARG_CACHE_RAM", "0", "User")`), then quit and restart Ollama.
     A server with plenty of free memory does not need it.
+- 58 strips (29 November 2026). 28 more strip photos were read by hand (ids 30-57 in
+  `samples/pack-dates-benchmark.json`; `--ids=30-57` scores only them). With the 8B model, `adr-structurer:v2`,
+  the helper running and the cache setting above:
+
+  | Strips | Expiry | Batch | Wrong shown as certain |
+  |---|---|---|---|
+  | First 30 (same as before) | 28/30 | 16/18 | 0 |
+  | New 28 | 25/28 | 14/17 | 0 |
+  | All 58 | 53/58 | 30/35 | 0 |
+
+  Every miss is a blank or a value marked for checking, never a confident wrong one. Five expiries are missing:
+  in three the date was not found, and two photos were refused because their two readings disagreed. The batch
+  misses are a letter or digit dropped or added (DSB103008AS read as DB103008AS, CP21124 as CP211124), a suffix
+  lost ("BT-197 J"), and one manufacturing-date line read as the batch ("MFG.11/2022 PER 10 CAPS."). A batch that
+  begins with Mfg, Mfd, Exp, M.R.P. or "Use before", or ends in a tablet or capsule count, is now left blank. About
+  6 minutes per photo on this laptop.
 
 ### The double-read check
 
