@@ -347,11 +347,25 @@ async function loadChatContext(user: CurrentUser, caseId: string, client: Client
       );
     });
   }
-  // A nameless pack photo belongs to the one medicine on the photo next to it (the other side of the pack), or
-  // to the only medicine in the report. Otherwise it is listed for the reporter instead of guessed.
+  // A nameless pack photo belongs, as a person would decide: to the medicine whose named photo shows the same batch
+  // number (whatever the upload order); else to the one medicine on the photo next to it (the other side of the
+  // pack); else to the only medicine from the same maker; else to the only medicine in the report. Otherwise it is
+  // listed for the reporter instead of guessed.
   const documentOrder = [...new Set(jobs.map((j) => j.documentId))];
   const unmatchedPacks: { documentId: string; documentName: string; details: string; reason?: string }[] = [];
   const packCode = (v: string) => v.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const company = (v: string) =>
+    packCode(v.replace(/\b(?:pvt|private|ltd|limited|inc|co|company|india)\b\.?/gi, ""));
+  const medicinesWith = (field: "batchLot" | "manufacturer", value: string | null, code: (v: string) => string) =>
+    value && code(value)
+      ? [
+          ...new Set(
+            facts
+              .filter((f) => f.entity === "medicine" && f.field === field && code(f.value) === code(value))
+              .map((f) => f.entityKey),
+          ),
+        ]
+      : [];
   for (const o of orphans) {
     const at = documentOrder.indexOf(o.documentId);
     const beside = [
@@ -362,7 +376,18 @@ async function loadChatContext(user: CurrentUser, caseId: string, client: Client
       ),
     ];
     const everywhere = [...namesByKey.keys()];
-    let target = beside.length === 1 ? beside[0] : everywhere.length === 1 ? everywhere[0] : null;
+    const sameBatch = medicinesWith("batchLot", o.med.batchLot.value, packCode);
+    const sameMaker = medicinesWith("manufacturer", o.med.manufacturer.value, company);
+    let target =
+      sameBatch.length === 1
+        ? sameBatch[0]
+        : beside.length === 1
+          ? beside[0]
+          : sameMaker.length === 1
+            ? sameMaker[0]
+            : everywhere.length === 1
+              ? everywhere[0]
+              : null;
     // A photo of another pack is not the back of this one: if the medicine already has a different batch or
     // expiry from its own pack photo, these details belong to something else.
     let reason: string | undefined;

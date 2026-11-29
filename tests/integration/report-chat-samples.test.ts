@@ -347,6 +347,49 @@ describe.skipIf(!hasTestDb)("report assistant with the reporter's sample photos"
     expect(flagged?.message).toMatch(/already has batch A7AEZ002 .* so this is a different pack/);
   }, 60_000);
 
+  it.each([
+    ["DOLO 650", "DT2201", "2026-12", "Micro Labs Ltd."],
+    ["PAN 40", "PX7781", "2027-05", "Alkem Laboratories Ltd."],
+  ])("a nameless box back joins the strip with the same batch number, whatever the upload order (%s)", async (suspect, ...pack) => {
+    const user = await userFor("pharmacist@demo.test");
+    const { id } = await createDraft(user);
+    const strip = (name: string, batch: string) =>
+      reading({ documentType: "MEDICINE_PACK", medications: [med({ name: read(name), batchLot: read(batch, `B.No. ${batch}`) })] });
+    const back = (batch: string, expiry: string, maker: string) =>
+      reading({
+        documentType: "MEDICINE_PACK",
+        medications: [
+          med({
+            batchLot: read(batch, `Batch No. ${batch}`),
+            expiryDate: read(expiry, `EXP. ${expiry.slice(5)}/${expiry.slice(0, 4)}`),
+            manufacturer: read(maker, `Mfd. by: ${maker}`),
+          }),
+        ],
+      });
+    // The Pan 40 back sits beside the Dolo strip, and the Dolo back beside no named photo.
+    let view = await readDocuments(user, id, [
+      strip("DOLO 650", "DT2201"),
+      back("PX7781", "2027-05", "Alkem Laboratories Ltd."),
+      back("DT2201", "2026-12", "Micro Labs Ltd."),
+      strip("PAN 40", "PX7781"),
+    ]);
+    expect(view.summary.attention.filter((n) => n.key.startsWith("pack:"))).toEqual([]);
+    const spy = mockChat(
+      [
+        { entity: "case", entityName: "", field: "patientInitials", value: "A.K.", sourceText: "A.K." },
+        { entity: "case", entityName: "", field: "ageValue", value: "30", sourceText: "30" },
+      ],
+      [{ entityName: suspect, role: "SUSPECTED", sourceText: `${suspect} caused it` }],
+    );
+    view = await say(user, id, view, `A.K., 30. ${suspect} caused it.`);
+    spy.mockRestore();
+    const c = (await loadCase(user, id)).c;
+    // The suspected medicine carries the batch, expiry and maker of its own box back, not of the other one.
+    expect(c.suspectedMedicines.map((m) => [m.name, m.batchLot, m.expiryDate, m.manufacturer])).toEqual([
+      [suspect, ...pack],
+    ]);
+  }, 60_000);
+
   it("a patient answer that also names the reaction and medicine is read in full, not cut to the patient line", async () => {
     const user = await userFor("pharmacist@demo.test");
     const { id } = await createDraft(user);
