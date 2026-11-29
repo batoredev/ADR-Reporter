@@ -1,0 +1,257 @@
+{
+ "about": "Brand names of 50 medicine packs photographed with phones (one photo each; every third product, tape left out) from the Kaggle dataset \"Mobile Captured Pharmaceutical Medication Packages\" by aryashah2k (https://www.kaggle.com/datasets/aryashah2k/mobile-captured-pharmaceutical-medication-packages, CC BY-SA 4.0). The brand is the product folder's name without its pack size and form, checked by eye against each photo (28 November 2026). The photos are downloaded with ml/kaggle_download.py and are not stored here. Never used for training.",
+ "licence": "CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/)",
+ "folder": "ml/data/kaggle-mobile-captured-pharmaceutical-medication-packages/dataset/Mobile-Captured Pharmaceutical Medication Packages",
+ "photos": [
+  {
+   "id": 0,
+   "file": "Acretin 30 g cream/1.jpg",
+   "brand": "Acretin"
+  },
+  {
+   "id": 1,
+   "file": "All-Vent 125 ml syrup/huawei cn 46.jpg",
+   "brand": "All-Vent"
+  },
+  {
+   "id": 2,
+   "file": "Amrizole 20 tablets/huawei cn 15.jpg",
+   "brand": "Amrizole"
+  },
+  {
+   "id": 3,
+   "file": "Apidone nan syrup/huawei cn 56.jpg",
+   "brand": "Apidone"
+  },
+  {
+   "id": 4,
+   "file": "Augmentin 14 tablets/huawei cn 85.jpg",
+   "brand": "Augmentin"
+  },
+  {
+   "id": 5,
+   "file": "Benogen 10 sachets/huawei cn 62.jpg",
+   "brand": "Benogen"
+  },
+  {
+   "id": 6,
+   "file": "Betadine 120 ml solution/huawei cn 9.jpg",
+   "brand": "Betadine"
+  },
+  {
+   "id": 7,
+   "file": "Bronchicum Elixir 100 ml nan/huawei cn 1.jpg",
+   "brand": "Bronchicum"
+  },
+  {
+   "id": 8,
+   "file": "Brufen 30 tablets/huawei cn 140.jpg",
+   "brand": "Brufen"
+  },
+  {
+   "id": 9,
+   "file": "C-vit 15 ml oral drops/huawei cn 26.jpg",
+   "brand": "C-vit"
+  },
+  {
+   "id": 10,
+   "file": "Catafast 9 sachets/huawei cn 82.jpg",
+   "brand": "Catafast"
+  },
+  {
+   "id": 11,
+   "file": "Celebrex 15 capsules/huawei cn 113.jpg",
+   "brand": "Celebrex"
+  },
+  {
+   "id": 12,
+   "file": "Cetal Sinus 20 capsules/huawei cn 96.jpg",
+   "brand": "Cetal Sinus"
+  },
+  {
+   "id": 13,
+   "file": "Ciprodiazole 20 tablets/huawei cn 97.jpg",
+   "brand": "Ciprodiazole"
+  },
+  {
+   "id": 14,
+   "file": "Clarinase 14 repetabs/huawei cn 16.jpg",
+   "brand": "Clarinase"
+  },
+  {
+   "id": 15,
+   "file": "Comfort Massage Gel 50 gm gel/huawei cn 76.jpg",
+   "brand": "Comfort"
+  },
+  {
+   "id": 16,
+   "file": "Corasore 25 oral drops/huawei cn 19.jpg",
+   "brand": "Corasore"
+  },
+  {
+   "id": 17,
+   "file": "Dalacin C 10 capsules/huawei cn 7.jpg",
+   "brand": "Dalacin C"
+  },
+  {
+   "id": 18,
+   "file": "Diclac 30  gm gel/huawei cn 49.jpg",
+   "brand": "Diclac"
+  },
+  {
+   "id": 19,
+   "file": "Diflucan 7 capsules/huawei cn 120.jpg",
+   "brand": "Diflucan"
+  },
+  {
+   "id": 20,
+   "file": "Enrich 30 ml oral drops/huawei cn 21.jpg",
+   "brand": "Enrich"
+  },
+  {
+   "id": 21,
+   "file": "Fenistil 15 ml oral drops/huawei cn 142.jpg",
+   "brand": "Fenistil"
+  },
+  {
+   "id": 22,
+   "file": "Flagyl 20 tablets/AADV.jpg",
+   "brand": "Flagyl"
+  },
+  {
+   "id": 23,
+   "file": "Floxabact 10 tablets/huawei cn 63.jpg",
+   "brand": "Floxabact"
+  },
+  {
+   "id": 24,
+   "file": "Foradil 30 capsules/huawei cn 87.jpg",
+   "brand": "Foradil"
+  },
+  {
+   "id": 25,
+   "file": "Fucicort 15 g cream/huawei cn 119.jpg",
+   "brand": "Fucicort"
+  },
+  {
+   "id": 26,
+   "file": "Fucidin 30 g cream/huawei cn 121.jpg",
+   "brand": "Fucidin"
+  },
+  {
+   "id": 27,
+   "file": "Gengigel nan hydrogel/huawei cn 5.jpg",
+   "brand": "Gengigel"
+  },
+  {
+   "id": 28,
+   "file": "Haemostop 20 tablets/huawei cn 102.jpg",
+   "brand": "Haemostop"
+  },
+  {
+   "id": 29,
+   "file": "Histazine-1 20 tablets/huawei cn 18.jpg",
+   "brand": "Histazine"
+  },
+  {
+   "id": 30,
+   "file": "Janumet 56 tablets/huawei cn 92.jpg",
+   "brand": "Janumet"
+  },
+  {
+   "id": 31,
+   "file": "La-vie nan gel/huawei cn 77.jpg",
+   "brand": "La-vie"
+  },
+  {
+   "id": 32,
+   "file": "Lamisil 15 g cream/huawei cn 112.jpg",
+   "brand": "Lamisil"
+  },
+  {
+   "id": 33,
+   "file": "Megamox 14 tablets/huawei cn 101.jpg",
+   "brand": "Megamox"
+  },
+  {
+   "id": 34,
+   "file": "Milga 40 tablets/huawei cn 88.jpg",
+   "brand": "Milga"
+  },
+  {
+   "id": 35,
+   "file": "Mucophylline 125 ml syrup/huawei cn 2.jpg",
+   "brand": "Mucophylline"
+  },
+  {
+   "id": 36,
+   "file": "Mupirax 10 g ointment/huawei cn 69.jpg",
+   "brand": "Mupirax"
+  },
+  {
+   "id": 37,
+   "file": "Oracure 30  gm oral gel/huawei cn 20.jpg",
+   "brand": "Oracure"
+  },
+  {
+   "id": 38,
+   "file": "Osteocare 120 ml liquid/huawei cn 141.jpg",
+   "brand": "Osteocare"
+  },
+  {
+   "id": 39,
+   "file": "Paramol 20 tablets/huawei cn 70.jpg",
+   "brand": "Paramol"
+  },
+  {
+   "id": 40,
+   "file": "Phenadone 100 ml syrup/huawei cn 13.jpg",
+   "brand": "Phenadone"
+  },
+  {
+   "id": 41,
+   "file": "Pridocaine 15 g cream/huawei cn 68.jpg",
+   "brand": "Pridocaine"
+  },
+  {
+   "id": 42,
+   "file": "Remowax 15 ml ear drops/huawei cn 125.jpg",
+   "brand": "Remowax"
+  },
+  {
+   "id": 43,
+   "file": "Rheumatizen 60 g cream/huawei cn 59.jpg",
+   "brand": "Rheumatizen"
+  },
+  {
+   "id": 44,
+   "file": "Sediproct 20 g cream/huawei cn 93.jpg",
+   "brand": "Sediproct"
+  },
+  {
+   "id": 45,
+   "file": "Steronate 20 tablets/huawei cn 24.jpg",
+   "brand": "Steronate"
+  },
+  {
+   "id": 46,
+   "file": "Tears Guard 15 ml eye drops/huawei cn 71.jpg",
+   "brand": "Tears Guard"
+  },
+  {
+   "id": 47,
+   "file": "Visceralgine 120 ml syrup/huawei cn 33.jpg",
+   "brand": "Visceralgine"
+  },
+  {
+   "id": 48,
+   "file": "Zantac 20 tablets/huawei cn 110.jpg",
+   "brand": "Zantac"
+  },
+  {
+   "id": 49,
+   "file": "Zyrtec 20 tablets/huawei cn 27.jpg",
+   "brand": "Zyrtec"
+  }
+ ]
+}

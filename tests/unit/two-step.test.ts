@@ -600,3 +600,72 @@ describe("two-step local reading: the close-up of a pack's batch/date block", ()
     }
   });
 });
+
+describe("pack names: what a reader never takes for the name", () => {
+  // Transcripts the 8B vision model wrote for real phone photos of boxes (pack-names benchmark), with the name the
+  // trained structurer picked.
+  const named = (picked: string, transcript: string, extra: Partial<CompactReading["medicines"][number]> = {}) => {
+    const revised = reviseReading(
+      blank({ documentType: "MEDICINE_PACK", medicines: [medicine({ name: picked, ...extra })] }),
+      transcript,
+    );
+    const m = expandReading(revised, transcript).medications[0];
+    return { name: m.name.value, flagged: m.name.uncertain, composition: revised.medicines[0].composition };
+  };
+
+  it("takes the brand, not the company printed on the box, and shows it for checking", () => {
+    expect(
+      named("DIAMOND EGYPT", "BENOGEN\nhelp in the healthiness of joints\nWeight of Package 100g\n10 Sachet\nDIAMOND EGYPT\nPHARMA"),
+    ).toMatchObject({ name: "BENOGEN", flagged: true });
+    expect(
+      named(
+        "MINAPHARM",
+        "MINAPHARM\nCiprofloxacin HCI—500 mg\nMetronidazole — 500 mg\nCiprodi azole\n20 film coated tablets\nManufactured by\nFor Pharmaceuticals & Chemical Industries",
+        { composition: "Ciprofloxacin HCI—500 mg; Metronidazole — 500 mg; Ciprodi azole" },
+      ),
+    ).toEqual({ name: "Ciprodi azole", flagged: true, composition: "Ciprofloxacin HCI—500 mg; Metronidazole — 500 mg" });
+    // The word marked ® is the brand.
+    expect(
+      named("LEO", "LEO\nFucidin®\nPRESCRIPTION MEDICINE (NZ)\nEach g contains:\nFusidic acid Ph.Eur. 20 mg\nAntibiotic"),
+    ).toMatchObject({ name: "Fucidin", flagged: true });
+  });
+
+  it("never cuts a brand at an accented letter", () => {
+    const transcript = "BAYER\nClarínase™\nLORATADINE AND PSEUDOEPHEDRINE\n• Long-Acting\n14 Repetabs™";
+    expect(named("Clarínase™", transcript).name).toBe("Clarinase");
+    expect(named("BAYER", transcript)).toMatchObject({ name: "Clarinase", flagged: true });
+  });
+
+  it("takes the brand, not a volume or strength", () => {
+    expect(
+      named(
+        "15ml",
+        "15ml\nOral administration\n1mg / 1ml\nDIMETHINDENE MALEATE\nAntipruritic,\nAntihistaminic,\nAntiallergic.\nDrops\nFenistil",
+      ),
+    ).toMatchObject({ name: "Fenistil", flagged: true });
+  });
+
+  it("drops a 'medicine' that is only what the pack is for", () => {
+    const transcript =
+      "Bronchodilator\n2 - adrenergic stimulant\n30 capsules of 12 g with\n1 inhaler\nNOVARTIS\nFOradil® 12 mcg\nformoterol fumarate dihydrate";
+    const revised = reviseReading(
+      blank({
+        documentType: "MEDICINE_PACK",
+        medicines: [
+          medicine({ name: "Bronchodilator", composition: "adrenergic stimulant" }),
+          medicine({ name: "Foradil 12 mcg", composition: "formoterol fumarate dihydrate" }),
+        ],
+      }),
+      transcript,
+    );
+    expect(revised.medicines.map((m) => m.name)).toEqual(["Foradil 12 mcg"]);
+  });
+
+  it("keeps a good brand as the model read it, unflagged", () => {
+    expect(named("All-Vent Syrup", "All-Vent\nSyrup\n125 ml\nMucolytic")).toMatchObject({ flagged: false });
+    expect(named("AMRIZOLE 500 mg", "AMRIZOLE 500 mg\nMetronidazole 500 mg\n20 Tablets")).toMatchObject({
+      name: "AMRIZOLE 500 mg",
+      flagged: false,
+    });
+  });
+});
