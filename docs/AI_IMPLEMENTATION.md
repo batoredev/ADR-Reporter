@@ -179,6 +179,31 @@ On the drawn packs, v2 showed one wrong value as certain out of about 170 (a com
 in "eq. to"). The other miss was a misread brand, which was flagged for checking. Synthetic held-out set (brands,
 reactions and wording never trained on): field accuracy 99.6%.
 
+#### Brand names on real boxes (29 November 2026)
+
+`npm run ai:evaluate-pack-names` reads 50 phone photos of real medicine boxes (Kaggle "Mobile Captured
+Pharmaceutical Medication Packages" by aryashah2k, CC BY-SA 4.0; never used for training) and checks the brand
+(`samples/pack-names-benchmark.json`). A different name that is not flagged counts as wrong shown as certain.
+
+`adr-structurer:v3` was trained like v2 but on 6,000 examples, with 70% of packs drawn from 158,000 real Indian
+products (Kaggle "Indian Pharmaceutical Products", MIT licence; `ml/structurer/catalogue.py`), about 4 h 27 min.
+On synthetic held-out examples it beat v2 (exact readings 99.5% against 95.5%; hard set 84.7% against 79.0%), but
+not on real boxes. Same day, both with `qwen3-vl:8b-instruct` and the pack rules:
+
+| | adr-structurer:v2 (in use) | adr-structurer:v3 |
+|---|---|---|
+| Brand right, 50 real boxes | 46/50 | 41/50 |
+| Wrong brand shown as certain | 2 | 5 |
+| No name | 1 | 2 |
+| Composition read | 33/50 | 32/50 |
+| Reporter's 8 real photos | 82/84 | 82/84 |
+
+v3 often put a category or the generic where the brand goes ("MOUTHRINSE FOR GUMS" for Gengigel, "Mucolytic
+Bronchodilator" for Mucophylline, "Norethisterone Acetate 5mg" for Steronate). v2 stays in use. Both missed the same
+four boxes: Acretin read as "ACRETTINO" and Visceralgine as "VISERALGINE" (shown as certain), Megamox with no name,
+and Mupirax read as "GLOBAL NAPI" (flagged). A structurer change is kept only when it does better on the real-photo
+tests, not on synthetic scores alone.
+
 ### Running the models in production
 
 `deploy/model-server/` runs everything on one GPU machine with Docker: Ollama with the vision, structurer and chat
