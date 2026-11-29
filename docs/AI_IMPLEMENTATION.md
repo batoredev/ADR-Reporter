@@ -375,8 +375,25 @@ What the model got wrong, now settled by fixed rules:
   the patient part is read by the fixed reader (the model had said female) and the reaction is kept.
 - "Baby P.D., 8 months old girl" is initials P.D., 8 months. "In October 2026" is the month, not a day.
 
-The fixes were found on these 12 conversations, so 168/168 overstates how well new phrasing is read; new
-conversations are added to the file as they are found.
+The fixes were found on these 12 conversations, so 168/168 overstates how well new phrasing is read. A second set,
+`samples/chat-answers-new.json` (8 conversations: a death, pregnancy, a child, long sentences, little known, a
+shorthand ward note, "for 2 weeks", a regular medicine), was written after those fixes and run with
+`-- --file=samples/chat-answers-new.json`:
+
+| Second set | Fields right | Questions not expected | Asked again |
+|---|---|---|---|
+| First run, before any change for it | 117/124 | 2 | 4 |
+| After the fixes below (30 November 2026) | 124/124 | 0 | 2 |
+
+The first 12 stayed at 168/168 throughout. Fixed from the second set: "unknown" for the outcome is not known again
+(the "not applicable" change had broken it); "not restarted" is not reintroduced; "Master R.V." is a boy; "for 2
+weeks" started about two weeks ago; pregnancy, allergy, liver and kidney are ticked from the history text (once, so
+a box the reporter clears stays clear; alcohol is left to the reporter); a shorthand first note keeps its history,
+reaction, date and suspected medicine; "Iron sucrose injection" keeps "Iron"; and a medicine's details written the
+usual way ("40 mg once daily at night by mouth, started on 3rd October 2026, for high cholesterol") are read by a
+fixed reader whenever the AI reading misses or misquotes them. The two answers asked again in the last run were of
+that last kind and are fixed after it. The test takes "today" when each conversation ends, so a run past midnight
+scores relative dates as the app saw them.
 
 ## Practical limits
 
