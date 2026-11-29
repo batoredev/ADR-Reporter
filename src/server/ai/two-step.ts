@@ -6,6 +6,7 @@ import { medicineKey } from "@/lib/domain/medicines";
 import { parseIndianDate } from "@/lib/domain/clinical-text";
 import { isValidPartialDate } from "@/lib/domain/partial-date";
 import { replyJsonSchema, toBase64 } from "./json-schema";
+import { readOllamaReply } from "./ollama";
 import { AiError, parseReply, type AiProvider, type GenerateRequest } from "./types";
 
 /**
@@ -826,15 +827,18 @@ async function chat(config: Config, body: Record<string, unknown>, signal: Abort
     response = await (config.fetchImpl ?? fetch)(`${config.baseUrl.replace(/\/+$/, "")}/api/chat`, {
       method: "POST",
       headers: { "content-type": "application/json", ...authorization(config) },
-      body: JSON.stringify({ stream: false, think: false, ...body }),
+      // Streamed, so a reading longer than 5 minutes on a laptop is not cut off by fetch (see readOllamaReply).
+      body: JSON.stringify({ stream: true, think: false, ...body }),
       signal,
     });
   } catch {
     throw new AiError(signal?.aborted ? "Ollama took too long to answer." : "Could not reach Ollama.");
   }
-  const reply = (await response.json().catch(() => ({}))) as { message?: { content?: string }; eval_count?: number };
+  const reply = await readOllamaReply(response);
+  if (signal?.aborted) throw new AiError("Ollama took too long to answer.");
   if (response.status === 404) throw new AiError(`The Ollama model "${String(body.model)}" was not found.`);
   if (!response.ok) throw new AiError(`Ollama returned an error (${response.status}).`);
+  if (reply.error) throw new AiError(`Ollama stopped with an error: ${reply.error.slice(0, 200)}`);
   return { content: reply.message?.content ?? "", tokens: reply.eval_count ?? 0 };
 }
 

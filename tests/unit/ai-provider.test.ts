@@ -160,6 +160,25 @@ describe("provider request compatibility", () => {
       expect(p.canRead("application/pdf")).toBe(false);
     },
   );
+  it("asks for a streamed reply and puts it together, so a long local reading is not cut off by fetch", async () => {
+    const lines = [
+      { message: { content: '{"ans' }, done: false },
+      { message: { content: 'wer":"ok"}' }, done: false },
+      { message: { content: "" }, done: true, done_reason: "stop", eval_count: 7 },
+    ];
+    const streamed = () => new Response(lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async () => streamed());
+    const p = createOllamaProvider({ baseUrl: "http://localhost:11434", model: "test", fetchImpl });
+    const { output, meta } = await p.generate(request);
+    expect(output.answer).toBe("ok");
+    expect(meta.outputTokens).toBe(7);
+    expect(JSON.parse(fetchImpl.mock.calls[0][1]!.body as string).stream).toBe(true);
+    // An error part-way through the stream is an error, not a short answer.
+    fetchImpl.mockImplementation(
+      async () => new Response(`${JSON.stringify(lines[0])}\n${JSON.stringify({ error: "model runner stopped" })}\n`),
+    );
+    await expect(p.generate(request)).rejects.toThrow(/model runner stopped/);
+  });
   it("rejects malformed or cut-off replies so another provider can be tried", async () => {
     const fetchImpl = vi
       .fn<typeof fetch>()

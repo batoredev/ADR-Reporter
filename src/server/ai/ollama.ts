@@ -14,6 +14,40 @@ interface OllamaReply {
 }
 
 /**
+ * Ollama's reply, asked for as a stream so the response starts with the first word: Node's fetch gives up when a
+ * server sends nothing for 5 minutes, and a laptop can take longer than that to read a photo. Reads one plain JSON
+ * reply too.
+ */
+export async function readOllamaReply(response: Response): Promise<OllamaReply> {
+  const text = await response.text().catch(() => "");
+  try {
+    return JSON.parse(text) as OllamaReply;
+  } catch {
+    // A stream: one JSON object per line.
+  }
+  const reply: OllamaReply = {};
+  let content = "";
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    let chunk: OllamaReply & { done?: boolean };
+    try {
+      chunk = JSON.parse(line) as OllamaReply & { done?: boolean };
+    } catch {
+      continue;
+    }
+    content += chunk.message?.content ?? "";
+    if (chunk.error) reply.error = chunk.error;
+    if (chunk.done) {
+      reply.done_reason = chunk.done_reason;
+      reply.prompt_eval_count = chunk.prompt_eval_count;
+      reply.eval_count = chunk.eval_count;
+    }
+  }
+  reply.message = { content };
+  return reply;
+}
+
+/**
  * Ollama's /api/chat over plain fetch: Ollama Cloud (https://ollama.com, with
  * OLLAMA_API_KEY) or any Ollama server the Edge Function can reach. A
  * function in the cloud cannot reach Ollama on someone's own computer.
@@ -53,7 +87,7 @@ export function createOllamaProvider(config: {
           },
           body: JSON.stringify({
             model: config.model,
-            stream: false,
+            stream: true,
             think: false,
             // Cloud does not support constrained structured outputs. Supply the
             // schema in the prompt and validate locally; invalid JSON falls back.
@@ -76,7 +110,8 @@ export function createOllamaProvider(config: {
       } catch {
         throw new AiError(signal?.aborted ? "Ollama took too long to answer." : "Could not reach Ollama.");
       }
-      const reply = (await response.json().catch(() => ({}))) as OllamaReply;
+      const reply = await readOllamaReply(response);
+      if (signal?.aborted) throw new AiError("Ollama took too long to answer.");
       if (!response.ok) {
         const status = response.status;
         if (status === 401 || status === 403) throw new AiError("Ollama rejected the API key (OLLAMA_API_KEY).");
@@ -86,6 +121,7 @@ export function createOllamaProvider(config: {
           throw new AiError("Ollama needs payment: the account's usage allowance for this model is used up (402).");
         throw new AiError(`Ollama returned an error (${status}).`);
       }
+      if (reply.error) throw new AiError(`Ollama stopped with an error: ${reply.error.slice(0, 200)}`);
       if (reply.done_reason === "length") throw new AiError("Ollama's reply was cut off.");
       return {
         output: parseReply(schema, reply.message?.content, "Ollama"),
