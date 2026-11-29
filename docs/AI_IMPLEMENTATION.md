@@ -384,6 +384,7 @@ shorthand ward note, "for 2 weeks", a regular medicine), was written after those
 |---|---|---|---|
 | First run, before any change for it | 117/124 | 2 | 4 |
 | After the fixes below (30 November 2026) | 124/124 | 0 | 2 |
+| After the last two (same day; first 12 still 168/168) | 124/124 | 0 | 0 |
 
 The first 12 stayed at 168/168 throughout. Fixed from the second set: "unknown" for the outcome is not known again
 (the "not applicable" change had broken it); "not restarted" is not reintroduced; "Master R.V." is a boy; "for 2
@@ -391,8 +392,8 @@ weeks" started about two weeks ago; pregnancy, allergy, liver and kidney are tic
 a box the reporter clears stays clear; alcohol is left to the reporter); a shorthand first note keeps its history,
 reaction, date and suspected medicine; "Iron sucrose injection" keeps "Iron"; and a medicine's details written the
 usual way ("40 mg once daily at night by mouth, started on 3rd October 2026, for high cholesterol") are read by a
-fixed reader whenever the AI reading misses or misquotes them. The two answers asked again in the last run were of
-that last kind and are fixed after it. The test takes "today" when each conversation ends, so a run past midnight
+fixed reader whenever the AI reading misses or misquotes them, and a suspected medicine the AI quoted wrongly is
+taken as the reporter wrote it (the two answers asked again had these causes). The test takes "today" when each conversation ends, so a run past midnight
 scores relative dates as the app saw them.
 
 ## Practical limits
