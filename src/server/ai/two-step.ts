@@ -190,15 +190,36 @@ const COMPANIES = new Set(
     " ",
   ),
 );
-/** A company printed on the pack ("MINAPHARM", "DIAMOND EGYPT" above "PHARMA", "LEO", "BAYER"), not a medicine. */
-function isCompany(text: string, nextLine = ""): boolean {
-  const t = fold(text).replace(/[®™.,]/g, "").trim();
-  return COMPANY_WORDS.test(t) || COMPANIES.has(t.toLowerCase()) || /^pharma\w*$/i.test(nextLine.trim());
+/**
+ * A company printed on the pack, not a medicine: "MINAPHARM", "LEO", "BAYER", "DIAMOND EGYPT" above "PHARMA",
+ * "Orchidia" above "Pharmaceutical Ind.", or "GLOBAL NAPI" where another line reads "GLOBAL NAPI PHARMACEUTICALS".
+ */
+function isCompany(text: string, nextLine = "", lines: string[] = []): boolean {
+  const t = fold(text)
+    .replace(/[®™.,]/g, "")
+    .trim();
+  if (COMPANY_WORDS.test(t) || COMPANIES.has(t.toLowerCase()) || /^pharma/i.test(nextLine.trim())) return true;
+  const lower = t.toLowerCase();
+  return (
+    t.length >= 3 &&
+    lines.some((l) => {
+      const other = fold(l).trim();
+      return other.toLowerCase().startsWith(`${lower} `) && COMPANY_WORDS.test(other.slice(t.length));
+    })
+  );
 }
-/** What a medicine is for ("Bronchodilator", "Antipruritic", "Dietary Supplement"), printed on packs; never its name. */
+/**
+ * What a medicine is for or which range it belongs to ("Bronchodilator", "Nerve Tonic", "Broad Spectrum Antibiotic",
+ * "DERMA", "Dietary Supplement"), printed on packs; never its name.
+ */
 const CATEGORY =
-  /^(?:anti[a-z-]*(?:ic|al|ant|ive)|bronchodilator|analgesic|antipyretic|(?:nasal\s+)?decongestant|antacid|laxative|diuretic|expectorant|mucolytic|sedative|hypnotic|(?:[\w-]+\s+)?stimulant|(?:dietary|food|nutritional)\s+supplement)s?$/i;
-const isCategory = (text: string) => CATEGORY.test(fold(text).replace(/[.,;:]+/g, "").trim());
+  /^(?:(?:broad[\s-]+spectrum\s+)?anti[a-z-]*(?:ic|al|ant|ive)|bronchodilator|analgesic|antipyretic|spasmolytic|(?:nasal\s+)?decongestant|antacid|laxative|diuretic|expectorant|mucolytic|sedative|hypnotic|derma|(?:[\w-]+\s+)?(?:stimulant|tonic)|artificial\s+tears(?:\s*&\s*lubricant)?|(?:dietary|food|nutritional)\s+supplement)s?$/i;
+const isCategory = (text: string) =>
+  CATEGORY.test(
+    fold(text)
+      .replace(/[.,;:]+/g, "")
+      .trim(),
+  );
 const SALT =
   /\b(?:hydrochloride|hcl|maleate|fumarate|dihydrate|trihydrate|monohydrate|sulphate|sulfate|sodium|potassium|citrate|acetate|tartrate|mesylate|besylate|bromide|phosphate|succinate)\b/i;
 const NOT_BRAND_WORD =
@@ -209,7 +230,17 @@ const PACKAGING_START =
 function notAName(name: string, lines: string[]): boolean {
   const at = lines.findIndex((l) => fold(l).includes(fold(name).trim()));
   const letters = fold(name).replace(/\b\d*(?:mg|mcg|ml|gm?|iu|kg|l)\b/gi, "");
-  return isCompany(name, at >= 0 ? lines[at + 1] : "") || isCategory(name) || !/[A-Za-z]{3,}/.test(letters);
+  return isCompany(name, at >= 0 ? lines[at + 1] : "", lines) || isCategory(name) || !/[A-Za-z]{3,}/.test(letters);
+}
+/** A line that could be (part of) a brand: one short word, not generic text, a category, a company or packaging. */
+function brandWord(line: string | undefined, next: string | undefined, lines: string[]): string | null {
+  const t = fold(line ?? "")
+    .replace(/[®™]/g, "")
+    .replace(/[.,;:]+$/, "")
+    .trim();
+  if (!/^[A-Za-z][A-Za-z-]{3,}$/.test(t)) return null;
+  if (looksGeneric(t) || SALT.test(t) || isCategory(t) || NOT_BRAND_WORD.test(t) || PACKAGING_START.test(t)) return null;
+  return isCompany(t, next, lines) ? null : t;
 }
 /**
  * The brand on a pack face, as a reader finds it when the picked name was not one: the word marked ® or ™ (with the
@@ -223,14 +254,44 @@ function brandOnPack(lines: string[]): string | null {
       return isStrengthTail(` ${marked[2].trim()}`) ? `${marked[1]} ${marked[2].trim()}` : marked[1];
   }
   for (const [i, line] of lines.entries()) {
-    const t = fold(line).replace(/[®™]/g, "").replace(/\s+/g, " ").replace(/[.,;:]+$/, "").trim();
+    const t = fold(line)
+      .replace(/[®™]/g, "")
+      .replace(/\s+/g, " ")
+      .replace(/[.,;:]+$/, "")
+      .trim();
     if (!t || t.length > 30 || t.split(" ").length > 3 || !/^[A-Za-z]/.test(t) || !/[A-Za-z]{4,}/.test(t)) continue;
     if (looksGeneric(t) || SALT.test(t) || isCategory(t) || NOT_BRAND_WORD.test(t) || PACKAGING_START.test(t)) continue;
-    if (isCompany(t, lines[i + 1])) continue;
-    return t;
+    if (isCompany(t, lines[i + 1], lines)) continue;
+    // A two-word brand printed one word to a line ("Tears" / "Guard").
+    const second = !t.includes(" ") ? brandWord(lines[i + 1], lines[i + 2], lines) : null;
+    return second ? `${t} ${second}` : t;
   }
   return null;
 }
+/** The brand printed in front of the generic name on one line: "Megamox Amoxicillin +" is "Megamox". */
+function brandBeforeGeneric(lines: string[]): string | null {
+  for (const [i, line] of lines.entries()) {
+    const words = fold(line).trim().split(/\s+/);
+    if (words.length < 2 || genericness(words.slice(1).join(" ")) < 2) continue;
+    const brand = brandWord(words[0], lines[i + 1], lines);
+    if (brand && !ingredientsIn(brand).length) return brand;
+  }
+  return null;
+}
+/** Letters two words differ by, for a brand read twice on one photo ("VISERALGINE" and "VISCERALGINE"). */
+function editDistance(a: string, b: string): number {
+  let row = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++)
+      next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    row = next;
+  }
+  return row[b.length];
+}
+// A pharmacy's price sticker: the brand, then the form, the pack size and the price ("VISERALGINE SYRUP 120 ML 11.25").
+const STICKER_TAIL =
+  /^(.+?)\s+(?:tablets?|tabs?|capsules?|caps?|syrup|suspension|cream|ointment|gel|drops|solution|spray)\s+\d+(?:\.\d+)?\s*(?:ml|g|gm|tabs?|caps?)\s+\d+(?:[.,]\d+)?$/i;
 /** Medicines whose name a rule took from the transcript instead of the model: shown for checking. */
 const RULE_NAMED = new WeakSet<object>();
 
@@ -355,8 +416,31 @@ export function reviseReading(compact: CompactReading, transcript: string): Comp
       if (brand) {
         RULE_NAMED.add(m);
         if (m.composition?.includes(brand))
-          m.composition = m.composition.replace(brand, "").replace(/[\s;,]+$/, "").trim() || null;
+          m.composition =
+            m.composition
+              .replace(brand, "")
+              .replace(/[\s;,]+$/, "")
+              .trim() || null;
       }
+    }
+    // No name picked, but the brand is printed in front of the generic name: "Megamox Amoxicillin +".
+    if (!m.name) {
+      const brand = brandBeforeGeneric(lines);
+      if (brand) {
+        m.name = brand;
+        RULE_NAMED.add(m);
+      }
+    }
+    // A name read off a pharmacy's price sticker loses the form, size and price; when the pack itself prints the brand
+    // a letter or two differently ("VISERALGINE" on the sticker, "VISCERALGINE" on the box), the box is right.
+    const sticker = m.name?.match(STICKER_TAIL);
+    if (m.name && sticker) {
+      const name = sticker[1].trim();
+      const printed = lines
+        .map((l) => plain(fold(l)))
+        .find((l) => /^[A-Za-z][A-Za-z-]{4,}$/.test(l) && [1, 2].includes(editDistance(l.toLowerCase(), name.toLowerCase())));
+      m.name = printed ?? name;
+      RULE_NAMED.add(m);
     }
     // Brand and generic text read the wrong way round.
     if (genericness(m.name) === 2 && m.composition && genericness(m.composition) < 2)

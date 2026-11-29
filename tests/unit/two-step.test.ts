@@ -645,6 +645,60 @@ describe("pack names: what a reader never takes for the name", () => {
     ).toMatchObject({ name: "Fenistil", flagged: true });
   });
 
+  it("takes the brand, not a category, a range or a company named on another line", () => {
+    expect(
+      named(
+        "Nerve Tonic",
+        "Milga\nNerve Tonic\n40\nFilm coated tablets\nBenfotiamine 40 mg + Vitamin B12 250 mcg\nEVA\nGROUP LIMITED",
+      ),
+    ).toMatchObject({ name: "Milga", flagged: true });
+    // "Orchidia" above "Pharmaceutical Ind." is the maker; the brand is printed one word to a line.
+    expect(
+      named(
+        "Orchidia",
+        "Tears\nGuard\nHydroxypropyl methyl-\ncellulose 0.3%\nArtificial Tears & Lubricant\nSterile Ophthalmic Solution\n15 ml\nOrchidia\nPharmaceutical Ind.",
+      ),
+    ).toMatchObject({ name: "Tears Guard", flagged: true });
+    // "DERMA" is the range; "GLOBAL NAPI" is the company, printed in full further down.
+    expect(
+      named(
+        "DERMA",
+        "15 g Cream\nDERMA\nGLOBAL NAPI\nPridocaine\nLidocaine/Prilocaine\nGLOBAL NAPI PHARMACEUTICALS\nwww.globalnapi.com\nGNP",
+        { composition: "Lidocaine/Prilocaine Pridocaine" },
+      ),
+    ).toEqual({ name: "Pridocaine", flagged: true, composition: "Lidocaine/Prilocaine" });
+  });
+
+  it("finds a brand printed in front of the generic name when none was picked", () => {
+    expect(
+      named(
+        "",
+        "Megamox Amoxicillin +\nClavulanic Acid\n625 mg\nBroad Spectrum Antibiotic\n14 Film coated tablets\nhikma.",
+        { name: null, composition: "Amoxicillin + Clavulanic Acid 625 mg" },
+      ),
+    ).toMatchObject({ name: "Megamox", flagged: true });
+    // A face with only the generic text still has no brand.
+    expect(
+      named("", "Paracetamol Tablets IP\n500 mg\nEach uncoated tablet contains:\nParacetamol IP 500 mg", {
+        name: null,
+        composition: "Paracetamol IP 500 mg",
+      }).name,
+    ).toBeNull();
+  });
+
+  it("takes the brand off a price sticker as the box prints it", () => {
+    expect(
+      named(
+        "VISERALGINE SYRUP 120 ML 11.25",
+        "120 ml\nSyrup\nVISCERALGINE\nTiemonium methyl sulfate\nSpasmolytic\nVISERALGINE SYRUP 120 ML 11.25\n03/2024 996",
+      ),
+    ).toMatchObject({ name: "VISCERALGINE", flagged: true });
+    // A strength after the form is part of the name, not a sticker.
+    expect(named("Augmentin Tablets 625", "Augmentin Tablets 625\nAmoxycillin and Potassium Clavulanate").name).toBe(
+      "Augmentin Tablets 625",
+    );
+  });
+
   it("drops a 'medicine' that is only what the pack is for", () => {
     const transcript =
       "Bronchodilator\n2 - adrenergic stimulant\n30 capsules of 12 g with\n1 inhaler\nNOVARTIS\nFOradil® 12 mcg\nformoterol fumarate dihydrate";

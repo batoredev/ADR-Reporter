@@ -354,8 +354,7 @@ async function loadChatContext(user: CurrentUser, caseId: string, client: Client
   const documentOrder = [...new Set(jobs.map((j) => j.documentId))];
   const unmatchedPacks: { documentId: string; documentName: string; details: string; reason?: string }[] = [];
   const packCode = (v: string) => v.toUpperCase().replace(/[^A-Z0-9]/g, "");
-  const company = (v: string) =>
-    packCode(v.replace(/\b(?:pvt|private|ltd|limited|inc|co|company|india)\b\.?/gi, ""));
+  const company = (v: string) => packCode(v.replace(/\b(?:pvt|private|ltd|limited|inc|co|company|india)\b\.?/gi, ""));
   const medicinesWith = (field: "batchLot" | "manufacturer", value: string | null, code: (v: string) => string) =>
     value && code(value)
       ? [
