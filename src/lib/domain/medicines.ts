@@ -504,7 +504,7 @@ const NOT_NAMES = new Set(
 );
 /** First words that belong to a two-word name ("Insulin glargine", "Sodium valproate"). */
 const NAME_PREFIXES = new Set(
-  "insulin vitamin ferrous folic calcium magnesium zinc sodium potassium human isosorbide".split(" "),
+  "insulin vitamin iron ferric ferrous folic calcium magnesium zinc sodium potassium human isosorbide".split(" "),
 );
 const UNITS = new Set(["mg", "mcg", "µg", "gm", "g", "ml", "iu", "unit", "units", "%"]);
 const PREFIX_FORMS = [

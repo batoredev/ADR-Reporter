@@ -54,9 +54,10 @@ async function main() {
   const { todayInAppZone } = await import("../src/lib/format");
 
   const only = process.argv.find((a) => a.startsWith("--only="))?.slice(7);
-  const cases = (
-    JSON.parse(readFileSync("samples/chat-answers-benchmark.json", "utf8")) as { cases: Case[] }
-  ).cases.filter((c) => !only || c.id === only);
+  const file = process.argv.find((a) => a.startsWith("--file="))?.slice(7) ?? "samples/chat-answers-benchmark.json";
+  const cases = (JSON.parse(readFileSync(file, "utf8")) as { cases: Case[] }).cases.filter(
+    (c) => !only || c.id === only,
+  );
   const u = await db.user.findUniqueOrThrow({
     where: { email: "pharmacist@demo.test" },
     include: { institution: true },
@@ -74,7 +75,7 @@ async function main() {
     department: u.institution.department,
   };
   mkdirSync(OUT, { recursive: true });
-  const today = todayInAppZone();
+
   const total = { right: 0, fields: 0, unexpected: 0, again: 0, turns: 0, seconds: 0 };
 
   for (const c of cases) {
@@ -108,6 +109,8 @@ async function main() {
       const reply = view.messages.filter((m) => m.role !== "USER").at(-1)?.content ?? "";
       turns.push({ question: q.text, key: q.key, answer, reply });
     }
+    // Taken when the conversation ends: a run that crosses midnight scores "today" as the app saw it.
+    const today = todayInAppZone();
     const misses: string[] = [];
     for (const [path, want] of Object.entries(c.expect)) {
       const actual = valueAt(view.values, path);

@@ -138,3 +138,16 @@ describe("a patient line that says nothing else", () => {
       expect(onlyPatientWords(line), line).toBe(false);
   });
 });
+
+describe("a boy written the Indian way", () => {
+  it("reads 'Master R.V.' as a boy with initials R.V.", () => {
+    expect(onlyPatientWords("Master R.V., 6 years, boy, 20 kg")).toBe(true);
+    expect(parsePatientLine("Master R.V., 6 years, 20 kg")).toEqual({
+      initials: "R.V.",
+      age: "6",
+      ageUnit: "YEARS",
+      gender: "MALE",
+      weightKg: "20",
+    });
+  });
+});

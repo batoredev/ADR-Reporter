@@ -310,7 +310,7 @@ const ENUM_CUES: Record<string, RegExp> = {
     "serious|hospital\\w*|admitted|life[- ]threatening|death|died|disab\\w*|icu",
   ),
   "rechallenge:NOT_REINTRODUCED":
-    /\b(?:not (?:given|restarted|re-?started|reintroduced|used|taken) again|not reintroduced|never (?:given|restarted|used|taken) again|no rechallenge|not re-?challenged)\b/i,
+    /\b(?:not (?:given|restarted|re-?started|reintroduced|used|taken) again|not (?:reintroduced|re-?started|resumed)|never (?:given|restarted|used|taken) again|never (?:restarted|resumed)|no rechallenge|not re-?challenged)\b/i,
   "rechallenge:YES": unless("did not|didn'?t|no recurrence", "came back|recurred|reappeared|returned|happened again"),
   "rechallenge:NO":
     /\b(?:did not (?:come back|recur|reappear|return)|didn'?t (?:come back|recur|reappear|return)|no recurrence)\b/i,
@@ -339,6 +339,18 @@ export function cuedOption(field: string, text: string): string | null {
     return found && !/(?:\b(?:not|never|no)|n't)\s*$/i.test(v.slice(0, found.index));
   });
   return fits.length === 1 ? fits[0] : null;
+}
+
+/**
+ * The history flags a history text states ("10 weeks pregnant", "CKD on dialysis", "allergic to sulfa drugs"), each
+ * part read on its own so "no allergies, known CKD" gives renal only. Occasional alcohol is not addiction, so that
+ * flag is left to the reporter.
+ */
+export function historyFlagsIn(text: string): string[] {
+  const parts = text.split(/[.;,]|\band\b|\bbut\b/i);
+  return ["ALLERGY", "PREGNANCY", "HEPATIC_DYSFUNCTION", "RENAL_DYSFUNCTION"].filter((flag) =>
+    parts.some((p) => ENUM_CUES[`historyFlags:${flag}`].test(p)),
+  );
 }
 
 /** Conservative quote checks flag transformations; they never certify what an image says. */

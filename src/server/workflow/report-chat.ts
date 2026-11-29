@@ -2,6 +2,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { Prisma } from "@/generated/prisma/client";
+import type { HistoryFlag } from "@/generated/prisma/enums";
 import { chatExtractionSchema, type ChatExtraction } from "@/lib/domain/chat-extraction";
 import {
   SINGLE_FIELD_ORDER,
@@ -55,6 +56,7 @@ import {
   setNote,
   isUnknownAnswer,
   cuedOption,
+  historyFlagsIn,
   noneAnswer,
   normalizeChatValue,
   quoteFound,
@@ -911,6 +913,29 @@ async function applyFacts(
       name: "",
     });
   }
+  // The history flags the history text states. Each is added once: one the reporter later clears stays cleared.
+  const flagNote = state.notes.find((n) => n.key === "historyFlags" && n.kind === "INFERRED");
+  const flagsAdded: string[] = flagNote ? (JSON.parse(flagNote.value) as string[]) : [];
+  const newFlags = historyFlagsIn(values.medicalHistory).filter(
+    (f) => !values.historyFlags.includes(f as HistoryFlag) && !flagsAdded.includes(f),
+  ) as HistoryFlag[];
+  if (newFlags.length && !values.unknownFields.includes("historyFlags")) {
+    values.historyFlags = [...values.historyFlags, ...newFlags];
+    result.inferred.push({ label: "Relevant history", to: displayValue("historyFlags", JSON.stringify(newFlags)) });
+    pendingNotes.push({
+      note: {
+        key: "",
+        kind: "INFERRED",
+        label: "",
+        value: JSON.stringify([...flagsAdded, ...newFlags]),
+        message: "Ticked from the medical history written in the report.",
+      },
+      location: null,
+      field: "historyFlags",
+      entity: "case",
+      name: "",
+    });
+  }
   // How the reaction was managed, from what the report already says (stopped medicines, treatment given).
   const managementNote = state.notes.find((n) => n.key === "reactionManagement" && n.kind === "INFERRED");
   const managementOpen =
@@ -1197,16 +1222,19 @@ function constrainedAnswer(question: ChatQuestion | null, content: string, ancho
   // "Itchy rash on 14/10/2026", "rash since 2 days", "rash yesterday": the reaction and its start, without the AI.
   if (question.field === "reaction") {
     const m = value.match(
-      /^(.{2,80}?)(?:\s*,\s*|\s+(?=(?:on|from|since|started|starting|noticed|seen|began|developed|yesterday|today|last|day before|\d+\s*(?:days?|weeks?)|an?\s+(?:day|week))\b))(.+?)\.?$/i,
+      /^(.{2,80}?)(?:\s*,\s*|\s+(?=(?:on|from|since|started|starting|noticed|seen|began|developed|for\s+(?:\d+|an?|one|two|three)\s+(?:days?|weeks?|months?)|yesterday|today|last|day before|\d+\s*(?:days?|weeks?)|an?\s+(?:day|week))\b))(.+?)\.?$/i,
     );
     // "Nose bleed after flutifer, on 24/10" names a medicine and its link to the reaction: the full reading keeps both.
     if (
       m &&
       !/\d/.test(m[1]) &&
-      !/\b(?:after|due to|following|because|caused|taking|took|using|used|from|with|post)\b/i.test(m[1]) &&
+      !/\b(?:after|due to|following|because|caused|taking|took|using|used|from|with|within|post)\b/i.test(m[1]) &&
       !findMedicineMentions(m[1]).length
     ) {
-      const dateText = m[2].replace(/^(?:start(?:ed|ing)|noticed|seen|began|developed)\s+(?:(?:on|in)\s+)?/i, "");
+      // "for 2 weeks" says how long it has lasted: it began about 2 weeks ago.
+      const dateText = m[2]
+        .replace(/^(?:start(?:ed|ing)|noticed|seen|began|developed)\s+(?:(?:on|in)\s+)?/i, "")
+        .replace(/^for\s+(.+)$/i, "about $1 ago");
       const exact = parseIndianDate(dateText);
       const counted = exact ? null : anchors ? resolveRelativeDate(dateText, anchors) : null;
       const date = exact ?? counted?.date;
@@ -1284,6 +1312,43 @@ const caseAnswer = (field: string, value: string, sourceText: string): Answer =>
   approximate: false,
   uncertain: false,
 });
+
+type Detail = "dose" | "route" | "frequency" | "startDate" | "stopDate" | "indication";
+/**
+ * A medicine's details written the usual way ("40 mg once daily at night by mouth, started on 3rd October 2026, for
+ * high cholesterol"), as value and quote, to fill what the AI reading leaves out.
+ */
+function detailsFromAnswer(content: string): Partial<Record<Detail, { value: string; quote: string }>> {
+  const out: Partial<Record<Detail, { value: string; quote: string }>> = {};
+  const take = (field: Detail, m: RegExpMatchArray | null, value?: string | null) => {
+    if (m && (value ?? m[1] ?? m[0])) out[field] = { value: (value ?? m[1] ?? m[0]).trim(), quote: m[0].trim() };
+  };
+  take(
+    "dose",
+    content.match(
+      /\b\d+(?:\.\d+)?\s*(?:mg|mcg|g|gm|ml|units?|iu|tabs?|tablets?|caps?|capsules?|sprays?|puffs?|drops?)\b/i,
+    ),
+  );
+  const route = content.match(
+    /\b(?:by mouth|orally|oral|p\.?o|intravenous(?:ly)?|i\.?v|intramuscular(?:ly)?|i\.?m|subcutaneous(?:ly)?|s\.?c|topical(?:ly)?|nasal(?:ly)?|inhaled)\b/i,
+  );
+  take("route", route, route ? normalizeRoute(route[0]) : null);
+  take(
+    "frequency",
+    content.match(
+      /\b(?:once (?:a |per )?day|once daily|twice (?:a |per )?day|twice daily|thrice (?:a |per )?day|thrice daily|(?:three|four|3|4) times (?:a |per )?day|(?:three|four) times daily|od|bd|bid|tds|tid|qid|hs|sos|stat|every \d+ hours?)\b/i,
+    ),
+  );
+  const start = content.match(
+    /\b(?:from|since|started(?:\s+on)?|starting(?:\s+on)?)\s+([^,;]+?)(?=\s+(?:to|till|until|for)\b|[,;]|$)/i,
+  );
+  if (start) take("startDate", start, parseIndianDate(start[1]) ?? monthYearOnly(start[1]));
+  const stop = content.match(/\b(?:to|till|until|stopped on)\s+(\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4})\b/i);
+  if (stop) take("stopDate", stop, parseIndianDate(stop[1]));
+  const reason = content.match(/\bfor\s+(?:an?\s+|the\s+)?([a-z][a-z\s'-]{2,40}?)\s*(?=[,;.]|$)/i);
+  if (reason && !/^(?:\d|days?|weeks?|months?)/i.test(reason[1])) take("indication", reason);
+  return out;
+}
 
 type Role = z.infer<typeof chatAnswerSchema>["roles"][number];
 // Parts of a treatment-and-history answer that are about the patient's history, not the reaction's treatment.
@@ -1497,9 +1562,8 @@ export async function sendReportChatMessage(user: CurrentUser, caseId: string, i
     : nextQuestion(data.values, data.state, data.facts, data.reporter, data.hints);
   const question = currentQuestion && currentQuestion.key === body.questionKey ? currentQuestion : null;
   // "Not applicable" is an answer, not "not known", where it is one of the options (action taken).
-  const isOption = Boolean(
-    question?.options && Object.hasOwn(question.options, normalizeChatValue(question.field, body.content)),
-  );
+  const chosen = question?.options ? normalizeChatValue(question.field, body.content) : "";
+  const isOption = Boolean(question?.options && chosen !== "UNKNOWN" && Object.hasOwn(question.options, chosen));
   const unknown = Boolean(question && !isOption && isUnknownAnswer(body.content));
   let updates: Answer[] = [];
   let roles: z.infer<typeof chatAnswerSchema>["roles"] = [];
@@ -1610,10 +1674,12 @@ export async function sendReportChatMessage(user: CurrentUser, caseId: string, i
         // "A.K. 24 M, nose bleed after Flutifer nasal spray, started 3 days ago": the patient part is read by the
         // fixed reader, whatever the AI made of it, and the reaction is kept if the AI left it out.
         if (question?.field === "patient") {
+          // The longest start that holds only patient details ("A.K. 24 M,", "pt S.T. 33F k/c/o ...").
           let end = 0;
-          for (const part of body.content.matchAll(/[^,;]+[,;]?/g)) {
-            if (!onlyPatientWords(part[0].replace(/[,;]$/, ""))) break;
-            end = part.index + part[0].length;
+          for (const word of body.content.matchAll(/\S+\s*/g)) {
+            const upto = word.index + word[0].length;
+            if (!onlyPatientWords(body.content.slice(0, upto).replace(/[\s,;]+$/, ""))) break;
+            end = upto;
           }
           const lead = body.content.slice(0, end).replace(/[\s,;]+$/, "");
           const p = lead ? parsePatientLine(lead) : {};
@@ -1629,25 +1695,44 @@ export async function sendReportChatMessage(user: CurrentUser, caseId: string, i
             updates = updates.filter((u) => !(u.entity === "case" && u.field === field));
             updates.push({ ...caseAnswer(field, value, lead) });
           }
-          const rest = body.content.slice(end).trim();
-          const said = rest.match(/^(.{2,60}?)\s+(?:after|following|due to|post)\s+(.+)$/i);
-          if (
-            said &&
-            !/\d/.test(said[1]) &&
-            !findMedicineMentions(said[1]).length &&
-            !updates.some((u) => u.field === "reactionTerms")
-          ) {
+          const rest = body.content.slice(end).replace(/^[\s,;]+/, "");
+          // "nose bleed after Flutifer ...", or "... developed bronchospasm after T. Ibuprofen 400 today".
+          const said = [
+            /(?<![\w/])(?:developed|presented with|complains? of|c\/o|had|has)\s+(.{2,60}?)\s+(?:after|following|due to|post)\s+(.+)$/i,
+            /^(.{2,60}?)\s+(?:after|following|due to|post)\s+(.+)$/i,
+          ]
+            .map((pattern) => rest.match(pattern))
+            .find((m) => m && !/\d/.test(m[1]) && !findMedicineMentions(m[1]).length && !/[,;]/.test(m[1]));
+          if (said && !updates.some((u) => u.field === "reactionTerms")) {
             updates.push(caseAnswer("reactionTerms", said[1].trim(), said[1]));
+            // The medicine the reaction followed is the suspected one, unless the AI placed it.
+            for (const mention of findMedicineMentions(said[2])) {
+              const name =
+                updates.find((u) => u.entity === "medicine" && sameMedicine(u.entityName, mention.name))?.entityName ??
+                mention.name;
+              if (!roles.some((r) => sameMedicine(r.entityName, name)))
+                roles.push({ entityName: name, role: "SUSPECTED", sourceText: said[0].trim() });
+            }
             const when = said[2].split(/[,;]/).at(-1)?.trim() ?? "";
-            const dateText = when.replace(/^(?:start(?:ed|ing)|noticed|seen|began|since)\s+(?:(?:on|from)\s+)?/i, "");
+            const tail = when.match(
+              /(today|yesterday|(?:\d+|an?|one|two|three)\s+(?:days?|weeks?)\s+ago|\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?)\.?$/i,
+            )?.[1];
+            const dateText =
+              tail ?? when.replace(/^(?:start(?:ed|ing)|noticed|seen|began|since)\s+(?:(?:on|from)\s+)?/i, "");
             const exact = parseIndianDate(dateText);
             const counted = exact ? null : resolveRelativeDate(dateText, anchorsNow);
             if ((exact || counted) && !updates.some((u) => u.field === "reactionStartDate"))
               updates.push({
-                ...caseAnswer("reactionStartDate", exact ?? counted!.date, when),
+                ...caseAnswer("reactionStartDate", exact ?? counted!.date, tail ?? when),
                 approximate: Boolean(counted?.approximate),
               });
           }
+          // "k/c/o asthma": known illnesses are the history.
+          const known = rest.match(
+            /(?:^|[\s,;])(?:k\/c\/o|known case of|h\/o|history of)\s+([a-z][a-z\s-]{1,40}?)(?=\s+(?:on|with|since|for)\b|[,;.]|$)/i,
+          );
+          if (known && !updates.some((u) => u.field === "medicalHistory"))
+            updates.push(caseAnswer("medicalHistory", known[1].trim(), known[0].replace(/^[\s,;]+/, "")));
         }
         // Dose, route and frequency written prescription-style ("T. Cetrizine 10mg HS", "Inj. Avil 1 amp IM stat")
         // fill what the AI reading left empty.
@@ -1684,7 +1769,11 @@ export async function sendReportChatMessage(user: CurrentUser, caseId: string, i
         if (!updates.length && !roles.length) updates = plainAnswer(question, body.content);
       }
       if (question?.kind === "suspect") {
-        // A medicine named in answer to "which medicine do you suspect" is the reporter's decision.
+        // A medicine named in answer to "which medicine do you suspect" is the reporter's decision. A name the AI
+        // quoted wrongly is dropped later, so it does not count here.
+        updates = updates.filter(
+          (u) => !(u.entity === "medicine" && u.field === "name" && !quoteFound(body.content, u.sourceText)),
+        );
         const named = updates.filter((u) => u.entity === "medicine" && u.field === "name");
         if (!named.length && body.content.trim().split(/\s+/).length <= 6)
           updates.push({
@@ -1701,17 +1790,16 @@ export async function sendReportChatMessage(user: CurrentUser, caseId: string, i
         if (names.length === 1 && !roles.some((r) => sameMedicine(r.entityName, names[0].entityName)))
           roles.push({ entityName: names[0].entityName, role: "SUSPECTED", sourceText: names[0].sourceText });
       }
-      updates = updates
-        .map((u) => ({ ...u, value: normalizeChatValue(u.field, u.value) }))
-        .filter(
-          (u) =>
-            permittedField(u.entity, u.field) &&
-            quoteFound(body.content, u.sourceText) &&
-            (u.entity === "case" || u.entityName.trim().length > 0) &&
-            u.value.trim().length > 0 &&
-            !isUnknownAnswer(u.value),
+      const usable = (u: Answer, all: Answer[]) => {
+        if (
+          !permittedField(u.entity, u.field) ||
+          !quoteFound(body.content, u.sourceText) ||
+          (u.entity !== "case" && !u.entityName.trim()) ||
+          !u.value.trim() ||
+          isUnknownAnswer(u.value)
         )
-        .filter((u) => {
+          return false;
+        {
           const values = structuredClone(data.values),
             state = structuredClone(data.state);
           const key = data.resolveMedicine(u.entityName || "x");
@@ -1720,7 +1808,7 @@ export async function sendReportChatMessage(user: CurrentUser, caseId: string, i
             state.roles[key] =
               roles.find((r) => sameMedicine(r.entityName, u.entityName))?.role ??
               (u.field === "usedToTreatReaction" ||
-              updates.some((o) => o.field === "usedToTreatReaction" && sameMedicine(o.entityName, u.entityName))
+              all.some((o) => o.field === "usedToTreatReaction" && sameMedicine(o.entityName, u.entityName))
                 ? "TREATMENT"
                 : "SUSPECTED");
           try {
@@ -1744,7 +1832,29 @@ export async function sendReportChatMessage(user: CurrentUser, caseId: string, i
           } catch {
             return false;
           }
-        });
+        }
+      };
+      const normalized = updates.map((u) => ({ ...u, value: normalizeChatValue(u.field, u.value) }));
+      updates = normalized.filter((u) => usable(u, normalized));
+      // A medicine's details in the usual words fill whatever is still missing after the AI reading's own were
+      // checked (seen: a reading whose every detail was dropped, so the answer was asked again).
+      if (question?.field === "details" && question.entity === "medicine") {
+        const read = detailsFromAnswer(body.content);
+        for (const field of question.fields ?? []) {
+          const found = read[field as Detail];
+          if (!found || updates.some((u) => u.entity === "medicine" && u.field === field)) continue;
+          const u: Answer = {
+            entity: "medicine",
+            entityName: question.entityName,
+            field,
+            value: normalizeChatValue(field, found.value),
+            sourceText: found.quote,
+            approximate: false,
+            uncertain: false,
+          };
+          if (usable(u, [...updates, u])) updates.push(u);
+        }
+      }
       // "Amoxicillin stopped." was written from the action taken: the treatment the reporter gives is added to it.
       const stoppedOnly = data.state.notes.find((n) => n.key === "reactionManagement" && n.kind === "INFERRED")?.value;
       if (stoppedOnly && stoppedOnly === data.values.reactionManagement)

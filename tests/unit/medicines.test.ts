@@ -141,6 +141,7 @@ describe("medicines written in a message", () => {
       "Sodium valproate 200 mg",
       "insulin glargine 10 units",
     ]);
+    expect(findMedicineMentions("Iron sucrose injection")[0]?.name).toBe("Iron sucrose injection");
   });
 
   it("ignores lab values, negations and words that are not medicine names", () => {

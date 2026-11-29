@@ -1013,6 +1013,126 @@ describe.skipIf(!hasTestDb)("report assistant: automatic filling with one final 
     expect(view.question?.kind).not.toBe("suspect");
   }, 60_000);
 
+  it("reads a shorthand first note: patient, history, reaction, its start and the suspected medicine", async () => {
+    const { user, id } = await setup();
+    let view = await getReportChat(user, id);
+    // As the chat model read it: only the patient.
+    mockChat([
+      { entity: "case", entityName: "", field: "patientInitials", value: "S.T.", sourceText: "S.T." },
+      { entity: "case", entityName: "", field: "gender", value: "FEMALE", sourceText: "33F" },
+    ]);
+    view = await say(
+      user,
+      id,
+      view,
+      "pt S.T. 33F k/c/o asthma on salbutamol inhaler, developed bronchospasm after T. Ibuprofen 400 today",
+    );
+    vi.restoreAllMocks();
+    const c = (await loadCase(user, id)).c;
+    expect([c.patientInitials, c.ageValue, c.gender]).toEqual(["S.T.", 33, "FEMALE"]);
+    expect([c.reactionTerms, c.reactionStartDate, c.medicalHistory]).toEqual([
+      "bronchospasm",
+      todayInAppZone(),
+      "asthma",
+    ]);
+    expect(c.suspectedMedicines.map((m) => (m.name ?? "").toLowerCase())).toEqual([expect.stringMatching(/ibuprofen/)]);
+    expect(view.question?.field).not.toBe("reaction");
+    expect(view.question?.kind).not.toBe("suspect");
+  }, 60_000);
+
+  it("takes 'unknown' for the outcome as not known, and ticks pregnancy from the history", async () => {
+    const { user, id } = await setup();
+    await saveDraft(user, id, 0, form({ outcome: "" }));
+    let view = await getReportChat(user, id);
+    for (let i = 0; i < 12 && view.question && view.question.field !== "outcome"; i++)
+      view = await say(user, id, view, "not known");
+    expect(view.question?.field).toBe("outcome");
+    const key = view.question!.key;
+    view = await say(user, id, view, "unknown");
+    expect(view.question?.key).not.toBe(key);
+    expect(lastReply(view)).not.toMatch(/No report detail found/);
+    const { id: other } = await setup();
+    await saveDraft(user, other, 0, form({ medicalHistory: "", reactionManagement: "None" }));
+    view = await getReportChat(user, other);
+    for (let i = 0; i < 12 && view.question && view.question.field !== "medicalHistory"; i++)
+      view = await say(user, other, view, "not known");
+    expect(view.question?.field).toBe("medicalHistory");
+    mockChat([
+      { entity: "case", entityName: "", field: "medicalHistory", value: "Pregnant", sourceText: "10 weeks pregnant" },
+    ]);
+    await say(user, other, view, "She is 10 weeks pregnant.");
+    vi.restoreAllMocks();
+    expect((await loadCase(user, other)).c.historyFlags).toEqual(["PREGNANCY"]);
+  }, 60_000);
+
+  it("reads a medicine's details written the usual way when the AI reading finds nothing", async () => {
+    const { user, id } = await setup();
+    let view = await getReportChat(user, id);
+    view = await giveReaction(user, id, view);
+    for (let i = 0; i < 12 && view.question && view.question.field !== "details"; i++) {
+      if (view.question.kind === "suspect") view = await say(user, id, view, "Atorvastatin 40 mg");
+      else view = await say(user, id, view, "not known");
+    }
+    expect(view.question?.field).toBe("details");
+    mockChat([]);
+    await say(user, id, view, "40 mg once daily at night by mouth, started on 3rd October 2026, for high cholesterol");
+    vi.restoreAllMocks();
+    const m = (await loadCase(user, id)).c.suspectedMedicines[0];
+    expect([m.route, m.frequency, m.startDate, m.indication]).toEqual([
+      "Oral",
+      "once daily",
+      "2026-10-03",
+      "high cholesterol",
+    ]);
+  }, 60_000);
+
+  it("keeps an answer whose AI reading quoted words the reporter did not write", async () => {
+    const { user, id } = await setup();
+    let view = await getReportChat(user, id);
+    view = await giveReaction(user, id, view);
+    for (let i = 0; i < 12 && view.question && view.question.kind !== "suspect"; i++)
+      view = await say(user, id, view, "not known");
+    expect(view.question?.kind).toBe("suspect");
+    mockChat([
+      {
+        entity: "medicine",
+        entityName: "IV iron sucrose",
+        field: "name",
+        value: "IV iron sucrose",
+        sourceText: "IV iron sucrose",
+      },
+    ]);
+    view = await say(user, id, view, "Iron sucrose injection");
+    vi.restoreAllMocks();
+    expect((await loadCase(user, id)).c.suspectedMedicines.map((m) => m.name)).toEqual(["Iron sucrose injection"]);
+    for (let i = 0; i < 12 && view.question && view.question.field !== "details"; i++)
+      view = await say(user, id, view, "not known");
+    expect(view.question?.field).toBe("details");
+    // Every detail the AI read is quoted wrongly, so all are dropped; the fixed reader still fills them.
+    mockChat([
+      {
+        entity: "medicine",
+        entityName: "Iron sucrose injection",
+        field: "route",
+        value: "Intravenous",
+        sourceText: "IV",
+      },
+      {
+        entity: "medicine",
+        entityName: "Iron sucrose injection",
+        field: "indication",
+        value: "Anaemia",
+        sourceText: "anaemia",
+      },
+    ]);
+    const key = view.question!.key;
+    view = await say(user, id, view, "200 mg intravenous infusion once, from 18/11/2026, for iron deficiency");
+    vi.restoreAllMocks();
+    const m = (await loadCase(user, id)).c.suspectedMedicines[0];
+    expect([m.route, m.startDate, m.indication]).toEqual(["Intravenous", "2026-11-18", "iron deficiency"]);
+    expect(view.question?.key).not.toBe(key);
+  }, 60_000);
+
   it("takes 'not applicable' as the answer where it is an option", async () => {
     const { user, id } = await setup();
     await saveDraft(user, id, 0, form());

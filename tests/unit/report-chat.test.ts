@@ -9,6 +9,7 @@ import {
   deferQuestion,
   isUnknownAnswer,
   cuedOption,
+  historyFlagsIn,
   noneAnswer,
   normalizeChatValue,
   quoteFound,
@@ -414,5 +415,17 @@ describe("short answers to a listed-option question", () => {
     expect(cuedOption("actionTaken", "not stopped")).toBeNull();
     expect(cuedOption("actionTaken", "dose reduced to 5 mg")).toBe("DOSE_REDUCED");
     expect(cuedOption("reactionTerms", "rash")).toBeNull();
+  });
+});
+
+describe("found in the second conversation test", () => {
+  it("reads 'not restarted' as not reintroduced, and ticks the history the text states", () => {
+    expect(cuedOption("rechallenge", "not restarted")).toBe("NOT_REINTRODUCED");
+    expect(cuedOption("rechallenge", "never resumed")).toBe("NOT_REINTRODUCED");
+    expect(historyFlagsIn("She is 10 weeks pregnant.")).toEqual(["PREGNANCY"]);
+    expect(historyFlagsIn("CKD on dialysis")).toEqual(["RENAL_DYSFUNCTION"]);
+    expect(historyFlagsIn("No allergies, known case of liver cirrhosis")).toEqual(["HEPATIC_DYSFUNCTION"]);
+    expect(historyFlagsIn("allergic to sulfa drugs")).toEqual(["ALLERGY"]);
+    expect(historyFlagsIn("No known allergies. Occasional alcohol.")).toEqual([]);
   });
 });

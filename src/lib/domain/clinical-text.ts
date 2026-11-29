@@ -78,7 +78,7 @@ export function parsePatientLine(text: string): PatientLine {
     rest = rest.replace(weight[0], " ");
   }
   const initials = rest.match(
-    /^\s*(?:[Pp][Tt]\.?|[Pp]atient|[Bb]aby(?:\s+of)?|[Ii]nfant|[Bb]\/[Oo])?\s*([A-Za-z](?:\s?\.\s?[A-Za-z]){1,2}\.?|[A-Z]{2,3}|[A-Z]\s[A-Z])(?=[\s,;:/-])/,
+    /^\s*(?:[Pp][Tt]\.?|[Pp]atient|[Bb]aby(?:\s+of)?|[Ii]nfant|[Bb]\/[Oo]|[Mm]aster)?\s*([A-Za-z](?:\s?\.\s?[A-Za-z]){1,2}\.?|[A-Z]{2,3}|[A-Z]\s[A-Z])(?=[\s,;:/-])/,
   );
   if (initials) {
     const letters = initials[1].replace(/[^A-Za-z]/g, "").toUpperCase();
@@ -100,6 +100,8 @@ export function parsePatientLine(text: string): PatientLine {
     rest = rest.replace(age[0], " ");
   }
   if (!out.gender) {
+    // "Master R.V." is how a boy is written in India.
+    if (/^\s*master\b/i.test(text)) rest += " boy ";
     if (/\b(?:male|man|boy|m|gentleman|mr)\b/i.test(rest) && !/\b(?:female|woman|girl|lady)\b/i.test(rest))
       out.gender = "MALE";
     else if (/\b(?:female|woman|girl|lady|f|mrs|ms|miss)\b/i.test(rest)) out.gender = "FEMALE";
@@ -119,7 +121,7 @@ export function onlyPatientWords(text: string): boolean {
     .replace(/\d+(?:\.\d+)?/g, " ")
     .toLowerCase()
     .replace(
-      /\b(?:pt|patient|baby|infant|b\/o|of|aged?|old|years?|yrs?|yr|y|y\/o|yo|months?|mos?|weeks?|wks?|days?|kgs?|kilos?|weighs?|weight|m|f|male|female|man|woman|boy|girl|lady|gentleman|mr|mrs|ms|miss|other|and)\b/g,
+      /\b(?:pt|patient|baby|infant|master|b\/o|of|aged?|old|years?|yrs?|yr|y|y\/o|yo|months?|mos?|weeks?|wks?|days?|kgs?|kilos?|weighs?|weight|m|f|male|female|man|woman|boy|girl|lady|gentleman|mr|mrs|ms|miss|other|and)\b/g,
       " ",
     )
     .replace(/[^a-z]+/g, " ")
