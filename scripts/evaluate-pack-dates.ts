@@ -1,13 +1,21 @@
-// Does zooming into a strip's batch/date block help the reader? Scores the app's reading path on 30 real strip and
+// Does zooming into a strip's batch/date block help the reader? Scores the app's reading path on 58 real strip and
 // pack photos (Roboflow "major project", CC BY 4.0) whose batch, manufacturing and expiry dates were read by hand,
 // once on the whole photo and once on the cut-out block (ml/detector/crops.py), keeping the orientation whose
 // reading has the most of batch and expiry.
 //   npm run ai:evaluate-pack-dates -- --full --crops=truth      (or --crops=detector)
+//   --ids=0-29 scores only those photos (0-29 is the first set, results before 29 November 2026 are on it).
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { chatExtractionSchema } from "../src/lib/domain/chat-extraction";
 import { configuredProviders } from "../src/server/ai/provider";
 
-type Photo = { id: number; file: string; batch: string | null; mfg: string; expiry: string; upside_down: boolean };
+type Photo = {
+  id: number;
+  file: string;
+  batch: string | null;
+  mfg: string | null;
+  expiry: string;
+  upside_down: boolean;
+};
 type Read = { batch: string | null; expiry: string | null; uncertain: boolean; error?: string };
 const TEST = "ml/data/pack-dates-test";
 const PHOTOS = "ml/data/roboflow-major-project/dataset/valid";
@@ -17,7 +25,14 @@ async function main() {
   const provider = configuredProviders()[0];
   const full = process.argv.includes("--full");
   const crops = process.argv.find((a) => a.startsWith("--crops="))?.slice(8);
-  const photos = (JSON.parse(readFileSync("samples/pack-dates-benchmark.json", "utf8")) as { photos: Photo[] }).photos;
+  const ids = process.argv
+    .find((a) => a.startsWith("--ids="))
+    ?.slice(6)
+    .split("-")
+    .map(Number);
+  const photos = (
+    JSON.parse(readFileSync("samples/pack-dates-benchmark.json", "utf8")) as { photos: Photo[] }
+  ).photos.filter((p) => !ids || (p.id >= ids[0] && p.id <= (ids[1] ?? ids[0])));
 
   const read = async (path: string): Promise<Read> => {
     try {

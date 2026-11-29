@@ -1,5 +1,5 @@
 {
- "about": "Batch, manufacturing and expiry dates read by hand (27 November 2026) from 30 photos of medicine strips and packs in the 'valid' split of the Roboflow Universe dataset \"major project\" by college-hxirw (https://universe.roboflow.com/college-hxirw/major-project-8anow, CC BY 4.0, version 5). batch is null where the box cut it off or it is not fully legible, so it is not scored. box is the dataset's date box [x, y, w, h] in pixels. The photos are downloaded with ml/detector/download.py and are not stored here.",
+ "about": "Batch, manufacturing and expiry dates read by hand from photos of medicine strips and packs in the 'valid' split of the Roboflow Universe dataset \"major project\" by college-hxirw (https://universe.roboflow.com/college-hxirw/major-project-8anow, CC BY 4.0, version 5): ids 0-29 on 27 November 2026, ids 30-57 on 29 November 2026 (picked at random from photos with one date box, at least 3 photo numbers away from any other photo here, since the same strip was often photographed in a row; two picks were left out, one whose expiry is hidden by the foil pattern and one whose date box covers the ingredient list). batch is null where the box cut it off or any character is not fully legible, so it is not scored; mfg is null where it is not legible. box is the dataset's date box [x, y, w, h] in pixels. The photos are downloaded with ml/detector/download.py and are not stored here.",
  "licence": "CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)",
  "photos": [
   {
@@ -420,6 +420,398 @@
    "batch": null,
    "mfg": "2022-12",
    "expiry": "2025-11",
+   "upside_down": false
+  },
+  {
+   "id": 30,
+   "file": "tab_930_jpg.rf.b0217a60925a83b3f4bc8883c46b65d4.jpg",
+   "box": [
+    412,
+    1623,
+    395,
+    250
+   ],
+   "batch": "CPZD 3001E",
+   "mfg": "2023-01",
+   "expiry": "2024-12",
+   "upside_down": false
+  },
+  {
+   "id": 31,
+   "file": "tab_909_jpg.rf.1a9d036bce6823069d00b8388f2356f2.jpg",
+   "box": [
+    545,
+    949,
+    991,
+    166
+   ],
+   "batch": "BT-197 J",
+   "mfg": "2022-10",
+   "expiry": "2024-09",
+   "upside_down": false
+  },
+  {
+   "id": 32,
+   "file": "tab_965_jpg.rf.10d005b7c51b10760c37030d46b84bf4.jpg",
+   "box": [
+    230,
+    1070,
+    545,
+    175
+   ],
+   "batch": null,
+   "mfg": "2022-12",
+   "expiry": "2024-11",
+   "upside_down": false
+  },
+  {
+   "id": 33,
+   "file": "tab_614_jpg.rf.89724cd7336a7a0e072e011e3c263b81.jpg",
+   "box": [
+    1694,
+    274,
+    206,
+    397
+   ],
+   "batch": null,
+   "mfg": "2023-01",
+   "expiry": "2024-12",
+   "upside_down": false
+  },
+  {
+   "id": 34,
+   "file": "tab_825_jpg.rf.1ea5bb84c3972fb60c299db6402a0765.jpg",
+   "box": [
+    599,
+    959,
+    746,
+    214
+   ],
+   "batch": "S220833L",
+   "mfg": "2022-12",
+   "expiry": "2025-11",
+   "upside_down": false
+  },
+  {
+   "id": 35,
+   "file": "tab_919_jpg.rf.c290d4e29d1fcd334feaac9043201864.jpg",
+   "box": [
+    578,
+    1104,
+    1123,
+    290
+   ],
+   "batch": "LPL 22262",
+   "mfg": "2022-11",
+   "expiry": "2024-10",
+   "upside_down": false
+  },
+  {
+   "id": 36,
+   "file": "tab_584_jpg.rf.425b73256e233342b795e1605f22e472.jpg",
+   "box": [
+    340,
+    982,
+    903,
+    176
+   ],
+   "batch": null,
+   "mfg": "2022-11",
+   "expiry": "2024-10",
+   "upside_down": false
+  },
+  {
+   "id": 37,
+   "file": "tab_79_jpg.rf.5dbe3574fed81e657e2ca17df5e19f05.jpg",
+   "box": [
+    638,
+    315,
+    130,
+    1048
+   ],
+   "batch": "BT0588",
+   "mfg": "2021-12",
+   "expiry": "2023-11",
+   "upside_down": false
+  },
+  {
+   "id": 38,
+   "file": "tab_736_jpg.rf.c13f2cdbc5852645f4a480fd652bc10c.jpg",
+   "box": [
+    1518,
+    424,
+    267,
+    842
+   ],
+   "batch": null,
+   "mfg": "2021-10",
+   "expiry": "2023-09",
+   "upside_down": false
+  },
+  {
+   "id": 39,
+   "file": "tab_95_jpg.rf.6bc2180b7c7d5a24f1b3cedda690da35.jpg",
+   "box": [
+    683,
+    517,
+    160,
+    793
+   ],
+   "batch": "YT-22950",
+   "mfg": "2022-12",
+   "expiry": "2024-11",
+   "upside_down": false
+  },
+  {
+   "id": 40,
+   "file": "tab_600_jpg.rf.61dc533573880b1a1e974dc38fc3d684.jpg",
+   "box": [
+    1583,
+    189,
+    260,
+    1064
+   ],
+   "batch": "PT-22241",
+   "mfg": "2022-10",
+   "expiry": "2024-09",
+   "upside_down": false
+  },
+  {
+   "id": 41,
+   "file": "tab_665_jpg.rf.3ddf67af82cfa739030eda783847d726.jpg",
+   "box": [
+    110,
+    1702,
+    691,
+    199
+   ],
+   "batch": null,
+   "mfg": "2023-01",
+   "expiry": "2025-12",
+   "upside_down": false
+  },
+  {
+   "id": 42,
+   "file": "tab_88_jpg.rf.69679826b4050c3b2ebaa54fdd658b96.jpg",
+   "box": [
+    183,
+    1130,
+    548,
+    168
+   ],
+   "batch": "NT-0196",
+   "mfg": "2022-04",
+   "expiry": "2024-03",
+   "upside_down": false
+  },
+  {
+   "id": 43,
+   "file": "tab_993_jpg.rf.c048d8ef46f2d105a530bfca4348a1f8.jpg",
+   "box": [
+    344,
+    1803,
+    855,
+    245
+   ],
+   "batch": "07332",
+   "mfg": "2022-07",
+   "expiry": "2024-06",
+   "upside_down": false
+  },
+  {
+   "id": 44,
+   "file": "tab_903_jpg.rf.5c13e720d9229435b3c8d5dcf82b5792.jpg",
+   "box": [
+    554,
+    877,
+    993,
+    224
+   ],
+   "batch": "BT-202",
+   "mfg": "2022-11",
+   "expiry": "2024-10",
+   "upside_down": false
+  },
+  {
+   "id": 45,
+   "file": "tab_588_jpg.rf.839917f3a37ce9b67e0e87650fb72866.jpg",
+   "box": [
+    247,
+    346,
+    136,
+    1437
+   ],
+   "batch": "CP21124",
+   "mfg": "2022-08",
+   "expiry": "2025-07",
+   "upside_down": false
+  },
+  {
+   "id": 46,
+   "file": "tab_813_jpg.rf.47ddd705ecdf38633b0fb7188094afdf.jpg",
+   "box": [
+    207,
+    1436,
+    1141,
+    325
+   ],
+   "batch": null,
+   "mfg": "2022-12",
+   "expiry": "2024-11",
+   "upside_down": false
+  },
+  {
+   "id": 47,
+   "file": "tab_718_jpg.rf.c0b197238db528d722b2e1f48fe14419.jpg",
+   "box": [
+    501,
+    572,
+    1034,
+    221
+   ],
+   "batch": "AT2212015E",
+   "mfg": "2022-12",
+   "expiry": "2024-11",
+   "upside_down": false
+  },
+  {
+   "id": 48,
+   "file": "tab_839_jpg.rf.431829827d2148d12e12da45c5cde593.jpg",
+   "box": [
+    150,
+    1535,
+    1266,
+    328
+   ],
+   "batch": "C1213",
+   "mfg": "2021-11",
+   "expiry": "2023-10",
+   "upside_down": false
+  },
+  {
+   "id": 49,
+   "file": "tab_861_jpg.rf.1aca805f3358be657b6f75ff79235baa.jpg",
+   "box": [
+    1593,
+    200,
+    313,
+    543
+   ],
+   "batch": null,
+   "mfg": "2022-07",
+   "expiry": "2026-06",
+   "upside_down": false
+  },
+  {
+   "id": 50,
+   "file": "tab_713_jpg.rf.064d24c686935d8559a35d2acab5ccc8.jpg",
+   "box": [
+    1640,
+    249,
+    288,
+    539
+   ],
+   "batch": null,
+   "mfg": null,
+   "expiry": "2023-12",
+   "upside_down": false
+  },
+  {
+   "id": 51,
+   "file": "tab_550_jpg.rf.f9ba6a8e90bedb69d5bcc5ca34929453.jpg",
+   "box": [
+    136,
+    187,
+    665,
+    284
+   ],
+   "batch": null,
+   "mfg": "2022-12",
+   "expiry": "2024-11",
+   "upside_down": false
+  },
+  {
+   "id": 52,
+   "file": "tab_53_jpg.rf.3c36aa6e42774be30fb9fe92a4033d80.jpg",
+   "box": [
+    130,
+    1105,
+    662,
+    182
+   ],
+   "batch": "ASF22009",
+   "mfg": "2022-01",
+   "expiry": "2023-12",
+   "upside_down": false
+  },
+  {
+   "id": 53,
+   "file": "tab_708_jpg.rf.0374374531cae5541162fcc9820b6d9e.jpg",
+   "box": [
+    291,
+    1626,
+    787,
+    210
+   ],
+   "batch": "ACZ-22201",
+   "mfg": "2022-08",
+   "expiry": "2024-07",
+   "upside_down": false
+  },
+  {
+   "id": 54,
+   "file": "tab_849_jpg.rf.980e5ced9a501e34b079a7eba83fe771.jpg",
+   "box": [
+    278,
+    1686,
+    536,
+    146
+   ],
+   "batch": "ZPG142202",
+   "mfg": "2022-06",
+   "expiry": "2024-05",
+   "upside_down": false
+  },
+  {
+   "id": 55,
+   "file": "tab_960_jpg.rf.b7aa1b402558ae306e4f60dd385661d2.jpg",
+   "box": [
+    1651,
+    226,
+    178,
+    797
+   ],
+   "batch": null,
+   "mfg": "2022-11",
+   "expiry": "2024-10",
+   "upside_down": false
+  },
+  {
+   "id": 56,
+   "file": "tab_542_jpg.rf.108ca0fc70c8e3d09a24bf096a03cb84.jpg",
+   "box": [
+    906,
+    448,
+    173,
+    1106
+   ],
+   "batch": null,
+   "mfg": "2021-11",
+   "expiry": "2023-10",
+   "upside_down": false
+  },
+  {
+   "id": 57,
+   "file": "tab_755_jpg.rf.7b06dccd23e095c761dce2041f3677a0.jpg",
+   "box": [
+    588,
+    1392,
+    991,
+    257
+   ],
+   "batch": "23441721",
+   "mfg": "2023-05",
+   "expiry": "2025-04",
    "upside_down": false
   }
  ]
