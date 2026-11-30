@@ -1,6 +1,13 @@
 # Start here: project handoff
 
-Latest checkpoint: 1 November 2026, before the official prototype testing. The report assistant fills the report
+Latest checkpoint: 30 November 2026, local reader finished and handed to the user for testing on the laptop
+(`docs/LOCAL_TESTING.md`). Reading runs locally: `qwen3-vl:8b-instruct` transcribes, `adr-structurer:v2` structures,
+fixed rules correct, the pack-date helper zooms into batch/expiry blocks, and every photo is read twice (refused under
+0.5 agreement, every value flagged under 0.9). Final results are in `docs/AI_IMPLEMENTATION.md`, "Final check": 8 real
+photos 83/84, 50 boxes 46/50, 58 strips 57/58 expiry, both chat sets perfect, 249/249 tests. A 1.7B structurer (v4)
+was trained and rejected on the real boxes. Production deployment waits until the user has tested.
+
+Earlier checkpoint: 1 November 2026, before the official prototype testing. The report assistant fills the report
 directly with one final confirmation (see `docs/CHATBOT_SETUP.md`, "How the assistant fills the report"); it was
 re-tested on the live site with the reporter's own cases (duplicate medicines, misspelt nasal spray, missing roles).
 Branding: the supplied sparkle logo and favicon, accent `#e24704` (buttons and link text `#c63e04` for WCAG AA
