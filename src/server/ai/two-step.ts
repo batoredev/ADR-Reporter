@@ -242,7 +242,7 @@ const SALT =
 const NOT_BRAND_WORD =
   /\b(?:for|of|in|the|with|and|use|only|oral|administration|tablets?|capsules?|drops|sachets?|film|coated|prescription|medicine|keep|store|each|contains|cream|gel|syrup|ointment|solution|spray|injection|powder|inhaler|repetabs|treatment|external|topical|weight|package)\b/i;
 const PACKAGING_START =
-  /^(?:excipients?|composition|each\b|contains|schedule|mfg|mfd|batch|b\.\s*no|lot\b|store|keep|dosage|colou?r|approved|exp|use before|m\.?r\.?p)/i;
+  /^(?:excipients?|composition|each\b|contains|eq\.|eq\b|equiv|schedule|mfg|mfd|batch|b\.\s*no|lot\b|store|keep|dosage|colou?r|approved|exp|use before|m\.?r\.?p)/i;
 /** Not a name at all: a company, a category, or only a size or strength ("15ml", "1mg / 1ml"). */
 function notAName(name: string, lines: string[]): boolean {
   const at = lines.findIndex((l) => fold(l).includes(fold(name).trim()));

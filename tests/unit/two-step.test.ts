@@ -201,6 +201,12 @@ describe("two-step local reading: the fixed part", () => {
       "Each film coated tablet contains:\nAspirin IP 75 mg\nExcipients q.s.",
     );
     expect(back.medicines[0]).toMatchObject({ name: null, composition: "Aspirin IP 75 mg" });
+    // "equivalent to Clavulanic Acid" (the reporter's Moxikind back, 30 November 2026): not a name either.
+    const moxikind = reviseReading(
+      blank({ documentType: "MEDICINE_PACK", medicines: [medicine({ name: "equivalent", batch: "A7AEZ002" })] }),
+      "Each film coated tablet contains :\nAmoxycillin Trihydrate IP\neq. to Amoxyccilin\n875 mg\nPotassium Clavulanate Diluted IP\nequivalent to Clavulanic Acid\n125 mg\nBatch No.: A7AEZ002",
+    );
+    expect(moxikind.medicines[0].name).toBeNull();
   });
 
   it("never takes a pack size, PIN code or licence number as the batch", () => {
@@ -482,7 +488,8 @@ describe("two-step local reading: the double-read check", () => {
   });
 
   it("flags every value when the two readings only partly agree", async () => {
-    const partly = "22/10/2026. 54kg\nA. Kumar, 24, M. 111/69 mmHg.\nRx\nPlutifer Nand spray - 0-0-1\nTwo puffs daily x 10 days";
+    const partly =
+      "22/10/2026. 54kg\nA. Kumar, 24, M. 111/69 mmHg.\nRx\nPlutifer Nand spray - 0-0-1\nTwo puffs daily x 10 days";
     const { output, meta } = await ollama(FIRST, partly, compactReply).read();
     const agreement = (meta as { agreement: number }).agreement;
     expect(agreement).toBeGreaterThanOrEqual(AGREEMENT_LOW);
