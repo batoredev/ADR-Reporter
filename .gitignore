@@ -77,3 +77,4 @@ __pycache__/
 /deploy/model-server/.env
 /.local-db/
 /.claude/settings.local.json
+.gbrain-source
