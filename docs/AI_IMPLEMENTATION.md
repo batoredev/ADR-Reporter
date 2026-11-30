@@ -302,6 +302,10 @@ down. A small detector finds that block so the reader can read it a second time,
   lost ("BT-197 J"), and one manufacturing-date line read as the batch ("MFG.11/2022 PER 10 CAPS."). A batch that
   begins with Mfg, Mfd, Exp, M.R.P. or "Use before", or ends in a tablet or capsule count, is now left blank. About
   6 minutes per photo on this laptop.
+- 58 strips again (30 November 2026), with that batch rule and refusal off: expiry 57/58, batch 32/35, wrong
+  shown as certain 0. The two strips refused before (ids 24 and 52) were both read right, and the new refusal line
+  (0.5, see the double-read check below) refuses none of the 58, so these are the scores the app gives now. The one
+  missing expiry (id 06) was not found; the batch misses are DSB103008AS, BT-197 J and CP21124, all flagged.
 
 ### The double-read check
 
@@ -312,15 +316,29 @@ text that is really on the page does not. So the two-step reader reads every pho
 differently worded instructions (`CHECK_PROMPT`, temperature 0, right after the first reading while the model
 is still loaded) and compares the two readings word by word:
 
-- under 70% agreement nothing is filled in, and the reporter is asked to retake the photo or type the details;
-- under 90% the reading is marked partly readable;
+- under 50% agreement nothing is filled in, and the reporter is asked to retake the photo or type the details;
+- under 90% the reading is marked partly readable and every value in it is marked uncertain;
 - any value that the second reading does not contain, and whose line it does not mostly contain, is marked
   uncertain, so the reporter checks it at the final confirmation.
 
-Measured on 26 November 2026: drawn photos below 0.7 kept at most 22% of their values, photos at 0.95 or above
-had an average character error of 2.7%, and the reporter's 8 real photos scored 0.91 to 1.00. The check adds one
-vision call (about 5 seconds). If that call fails, the first reading is used as before.
-`OLLAMA_DOUBLE_READ=off` turns it off. It cannot catch a misreading the model makes the same way both times.
+The thresholds were set for `qwen3-vl:8b-instruct` on 30 November 2026, with refusal off
+(`OLLAMA_AGREEMENT_LOW=0`) so every photo's agreement was recorded, on the 58 real strips and on 60 drawn photos
+of hurried handwriting and poor phone shots (`ml/data/vision-hard`, `npm run ai:evaluate-synthetic`):
+
+| Agreement | 58 real strips | 60 drawn hard photos |
+|---|---|---|
+| under 0.5 | none | 3, all invented: wrong document type and wrong medicine |
+| 0.5 to 0.7 | 2, both read right (0.555, 0.634) | 1, medicine name wrong but flagged |
+| 0.7 to 0.9 | 6, every expiry right | 5 medicine names wrong and not flagged (Lorazepam for Levocetirizine, Omeprazole for Pantoprazole) |
+| 0.9 or more | 50 | the rest; misreadings made the same way both times |
+
+The earlier 0.7 refusal (set for the 2B model) turned away two real strips the 8B read right. Flagging everything
+under 0.9 turns those five unflagged wrong names into flagged ones. With refusal off the 58 strips scored expiry
+57/58 and batch 32/35, with no wrong value shown as certain. The check adds one vision call. If that call fails,
+the first reading is used as before. `OLLAMA_DOUBLE_READ=off` turns it off. It cannot catch a misreading the model
+makes the same way both times: on the drawn photos 7 medicine names at 0.9 or more were wrong and not flagged
+("Glyconet" for Glycomet, "Amiodipine" for Amlodipine), which is why every reading is shown to the reporter to
+confirm.
 
 ### Learning from submitted reports
 

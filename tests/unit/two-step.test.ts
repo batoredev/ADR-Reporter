@@ -3,10 +3,13 @@ import { z } from "zod";
 import { chatExtractionSchema } from "@/lib/domain/chat-extraction";
 import { AiError } from "@/server/ai/provider";
 import {
+  AGREEMENT_CLEAR,
+  AGREEMENT_LOW,
   cleanTranscript,
   combineReadings,
   confirmedBy,
   createTwoStepProvider,
+  flagEverything,
   sharedWords,
   expandReading,
   ingredientsIn,
@@ -476,6 +479,22 @@ describe("two-step local reading: the double-read check", () => {
     expect(output.medications[0].name.uncertain).toBe(true);
     expect(output.medications[0].frequency.uncertain).toBe(false);
     expect(meta).toMatchObject({ steps: 3 });
+  });
+
+  it("flags every value when the two readings only partly agree", async () => {
+    const partly = "22/10/2026. 54kg\nA. Kumar, 24, M. 111/69 mmHg.\nRx\nPlutifer Nand spray - 0-0-1\nTwo puffs daily x 10 days";
+    const { output, meta } = await ollama(FIRST, partly, compactReply).read();
+    const agreement = (meta as { agreement: number }).agreement;
+    expect(agreement).toBeGreaterThanOrEqual(AGREEMENT_LOW);
+    expect(agreement).toBeLessThan(AGREEMENT_CLEAR);
+    expect(output.readability).toBe("PARTIAL");
+    // The frequency is in both readings, but neither reading can be trusted as it is.
+    expect(output.medications[0].frequency).toMatchObject({ value: "0-0-1", uncertain: true });
+  });
+
+  it("flags only values that are there", () => {
+    const reading = flagEverything({ a: { value: "x", uncertain: false }, b: [{ value: null, uncertain: false }] });
+    expect(reading).toEqual({ a: { value: "x", uncertain: true }, b: [{ value: null, uncertain: false }] });
   });
 
   it("fills nothing in when the two readings disagree: the model was inventing", async () => {

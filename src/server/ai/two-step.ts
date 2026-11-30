@@ -44,11 +44,27 @@ export function confirmedBy(second: string) {
   return (value: string, line: string | null) =>
     sharedWords(value, second) === 1 || (line !== null && sharedWords(line, second) >= 0.8);
 }
-// Of the first reading's words, the share the second reading also has. Measured on 26 November 2026: drawn photos
-// below 0.7 kept at most 22% of their values (the model was inventing), while the reporter's 8 real photos all
-// scored 0.91 or more. Below LOW nothing is filled in; below CLEAR the photo is marked partly readable.
-export const AGREEMENT_LOW = 0.7;
+// Of the first reading's words, the share the second reading also has. Below LOW nothing is filled in; below CLEAR
+// the photo is marked partly readable and every value is flagged for checking. Set for qwen3-vl:8b-instruct on
+// 30 November 2026: the 3 drawn hard-handwriting photos below 0.5 were invented (wrong document type and medicine),
+// and none of 58 real strips was; real strips at 0.555 and 0.634 were read right. Between 0.7 and 0.9, 5 drawn
+// handwritten medicine names were misread with nothing flagged (Lorazepam for Levocetirizine), so all are flagged.
+export const AGREEMENT_LOW = 0.5;
 export const AGREEMENT_CLEAR = 0.9;
+
+/** Flag every value in a reading for checking: the two readings disagree too much to trust any of it as it is. */
+export function flagEverything<T>(reading: T): T {
+  const walk = (node: unknown): void => {
+    if (Array.isArray(node)) node.forEach(walk);
+    else if (node && typeof node === "object") {
+      const o = node as Record<string, unknown>;
+      if (typeof o.uncertain === "boolean" && o.value !== null && o.value !== undefined) o.uncertain = true;
+      Object.values(o).forEach(walk);
+    }
+  };
+  walk(reading);
+  return reading;
+}
 
 const text = z.string().nullable();
 export const compactSchema = z.object({
@@ -903,7 +919,10 @@ export function createTwoStepProvider(config: Config): AiProvider {
           zoom = { found: true, score: closeUp.score, angle: closeUp.angle };
         }
       }
-      if (agreement !== null && agreement < AGREEMENT_CLEAR) expanded.readability = "PARTIAL";
+      if (agreement !== null && agreement < AGREEMENT_CLEAR) {
+        expanded.readability = "PARTIAL";
+        flagEverything(expanded);
+      }
       const parsed = schema.safeParse(expanded);
       if (!parsed.success) throw new AiError("Ollama replied in the wrong format.");
       // The raw transcript is never kept: it can hold the patient's name. Only a de-identified copy is, to learn from.

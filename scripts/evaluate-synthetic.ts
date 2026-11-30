@@ -46,15 +46,18 @@ async function main() {
       manufacturer: expected.medications[0]?.manufacturer.value ?? null,
     };
     let got: Record<string, Reading> = {};
+    let agreement: number | undefined;
     try {
       const bytes = new Uint8Array(readFileSync(`${data}/${row.image}`));
-      const { output } = await provider.generate({
+      const { output, meta } = await provider.generate({
         task: "extract-document",
         system: "",
         prompt: "",
         document: { bytes, mimeType: "image/jpeg" },
         schema: chatExtractionSchema,
       });
+      // The double read's agreement, to calibrate its thresholds (OLLAMA_AGREEMENT_LOW=0 to see refused photos).
+      agreement = (meta as { agreement?: number } | undefined)?.agreement;
       const m = output.medications[0];
       const comp = output.extraFields.find((e) => e.field === "composition")?.reading;
       got = {
@@ -87,8 +90,10 @@ async function main() {
           `${f}: want ${JSON.stringify(want[f])} got ${JSON.stringify(got[f]?.value)}${got[f]?.uncertain ? " (flagged)" : ""}`,
         );
     }
-    appendFileSync(out, `${JSON.stringify({ image: row.image, style: row.style, want, got, wrong })}\n`);
-    console.log(`${row.image} ${row.style.padEnd(11)} ${wrong.length ? wrong.join(" | ") : "all right"}`);
+    appendFileSync(out, `${JSON.stringify({ image: row.image, style: row.style, agreement, want, got, wrong })}\n`);
+    console.log(
+      `${row.image} ${row.style.padEnd(11)}${agreement !== undefined ? ` [agreement ${agreement}]` : ""} ${wrong.length ? wrong.join(" | ") : "all right"}`,
+    );
   }
 
   console.log(
