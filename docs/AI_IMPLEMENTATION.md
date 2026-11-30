@@ -204,6 +204,23 @@ four boxes: Acretin read as "ACRETTINO" and Visceralgine as "VISERALGINE" (shown
 and Mupirax read as "GLOBAL NAPI" (flagged). A structurer change is kept only when it does better on the real-photo
 tests, not on synthetic scores alone.
 
+`adr-structurer:v4` is a larger base, Qwen3-1.7B, trained on v2's 3,200 examples with 4-bit (QLoRA) training so it
+fits a 4 GB card (`ml/structurer/train.py --base Qwen/Qwen3-1.7B --four-bit`, about 3 h 25 min, about 2.3 GB of GPU).
+On synthetic held-out examples it tied v2 (exact readings 96.7% both) and did better on the hard set (93.3% against
+88.3%). On the real photos it did worse, so v2 stays in use:
+
+| | adr-structurer:v2 (in use) | adr-structurer:v4 (1.7B) |
+|---|---|---|
+| Brand right, 50 real boxes | 46/50 | 43/50 |
+| Wrong brand shown as certain | 2 | 3 |
+| No name | 1 | 3 |
+| Composition read | 33/50 | 33/50 |
+| Reporter's 8 photos: Moxikind back (pack) | 8/8 (v3 run) | amoxicillin not found |
+| Reporter's 8 photos: US practice script | 8/9 (v3 run) | 9/9 |
+
+v4 got none of v2's four missed boxes right and missed three more: no name on Celebrex and Zantac, and "RAPID
+RELIEF" shown as certain for La-vie. It also put the brand Megamox into the composition.
+
 ### Running the models in production
 
 `deploy/model-server/` runs everything on one GPU machine with Docker: Ollama with the vision, structurer and chat
