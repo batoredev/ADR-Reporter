@@ -215,11 +215,29 @@ On synthetic held-out examples it tied v2 (exact readings 96.7% both) and did be
 | Wrong brand shown as certain | 2 | 3 |
 | No name | 1 | 3 |
 | Composition read | 33/50 | 33/50 |
-| Reporter's 8 photos: Moxikind back (pack) | 8/8 (v3 run) | amoxicillin not found |
-| Reporter's 8 photos: US practice script | 8/9 (v3 run) | 9/9 |
+| Reporter's 8 photos | 78/80 | 78/80 |
 
 v4 got none of v2's four missed boxes right and missed three more: no name on Celebrex and Zantac, and "RAPID
-RELIEF" shown as certain for La-vie. It also put the brand Megamox into the composition.
+RELIEF" shown as certain for La-vie. It also put the brand Megamox into the composition. On the 8 photos both missed
+the same two: the nasal spray on the handwritten Flutifer prescription, and the Moxikind back, where both took
+"equivalent" (from "equivalent to Clavulanic Acid") as the name. A name beginning "eq." or "equivalent" is now
+treated as composition text, and the Moxikind back scores 8/8 again.
+
+### Final check (30 November 2026)
+
+The finished local setup (`qwen3-vl:8b-instruct`, `adr-structurer:v2`, the pack-date helper, the double read at
+0.5/0.9), the day's last runs:
+
+| Test | Result |
+|---|---|
+| Reporter's 8 real photos | 83/84 (only the Flutifer nasal spray missed) |
+| 50 real boxes | brand 46/50, wrong shown as certain 2, no name 1, composition 33/50 |
+| 58 real strips | expiry 57/58, batch 32/35, wrong shown as certain 0 |
+| Typed answers, first 12 conversations | 168/168 fields, 0 unexpected questions, 0 asked again |
+| Typed answers, second 8 conversations | 124/124 fields, 0 unexpected questions, 0 asked again |
+| Automated tests | 249/249 |
+
+How to run it on this laptop is in `docs/LOCAL_TESTING.md`.
 
 ### Running the models in production
 
