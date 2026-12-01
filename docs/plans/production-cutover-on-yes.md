@@ -386,6 +386,68 @@ PLAN_REALITY: phase=ceo rows=7/7 missing=none unverified=2 verdict=complete
 
 None.
 
+## Eng review (2026-12-01)
+
+Target: this plan (named in the handoff). Report file: this file. Scope Challenge: **scope accepted as-is**; 8+ files,
+so the structure question ran: D3 "Original arrangement" (new `src/server/ai/readiness.ts`, new test files).
+Prior learnings applied: `prisma-sql-migration-drift`, `chat-read-concurrency`.
+
+### Eng decision ledger
+
+| ID | Finding | Approved remedy | Answer |
+|---|---|---|---|
+| E1 | [CRITICAL] (8/10) `chat-documents.ts:281-286`: a count-then-claim cap races under READ COMMITTED; expired RUNNING jobs would hold slots | `pg_advisory_xact_lock` at the start of the claim transaction; count only RUNNING with `leaseUntil >= now`; integration test: 6 concurrent claimers, cap 2, exactly 2 run | D4 A |
+| E2 | [CRITICAL] (8/10) `chat-view.tsx:86-104`: when capped, `{processed:false}` -> refresh -> same due jobs -> immediate retry loop per tab | `processChatJob` returns `{ processed: false, capped: true }` when refused by the cap (`{ processed: true }` unchanged, `report-chat.test.ts:80`); the page waits 10 s before the next try when no request claimed; browser test with a capped fake API: at most 1 request per tab per 10 s | D5 A |
+| E3 | [INFORMATIONAL] (8/10) `new-report-view.tsx:21-22`: `/health` is the site's feature switch; R5's 503 would break it and probe the GPU on every page load | `/health` stays 200 with `features` and the source stamp; new `/health/reader` probes reader and helper (3 s timeout) and answers 503 when either is down; the monitor watches `/health/reader`; unit test per state | D6 A (amends R5's endpoint) |
+| E4 | [INFORMATIONAL] (8/10) `provider.ts:158`: a second key-refusal regex in the worker would be a hand-synced list | export `isKeyRefusal(message)` from `provider.ts`, used by the cooldown and the worker | necessary implementation of R6 (D24); no question |
+| E5 | [INFORMATIONAL] (7/10) `scripts/build-api.mjs`: a commit stamped into a committed bundle is always the tag's parent | stamp git's tree ID of `src/` (`git rev-parse HEAD:src`, plus `-dirty` when src has uncommitted changes); `/health` shows it; checklist compares with `git rev-parse pilot-1:src`; unit test of the stamp | D7 A (amends R11's stamp) |
+
+Design-twice (new readiness module): shape 1 `readiness.ts` probing the server (chosen, D3); shape 2 readiness
+inside `aiStatus()`. Either way readiness takes the URL and token from `configuredProviders()`, never by re-reading env
+(red flag 2, information leakage). Red flag 8 (hand-synced list) resolved by E4. Remaining hand-sync: the cap N in
+Supabase secrets and `OLLAMA_NUM_PARALLEL` in the server `.env` live on two machines and cannot be derived; the T7
+checklist states both must match. [INFORMATIONAL] (6/10)
+
+### Section 2: Code quality
+
+- [INFORMATIONAL] (8/10) `chat-documents.ts:330-334` replaces any non-`WorkflowError` message with generic text; R6's
+  access-key message must pass through (implementation of D24, via `isKeyRefusal`).
+- [INFORMATIONAL] (7/10) `scripts/prepare-chatbot-deploy.mjs:7-12` hard-codes one migration; T1 turns it into a list
+  of (migration, output file) pairs so 007 and 009 come from the same code.
+- Existing return shape `{ processed: true }` is asserted exactly (`report-chat.test.ts:80`); add `capped` only on refusal.
+
+### Section 3: Tests (vitest unit/integration, Playwright e2e)
+
+```
+  CODEPATH                                  TEST                                     TYPE         STATUS
+  009 generation (prepare script)           009 text has Prisma DDL + RLS line        unit         NEW (D25)
+  claim with cap N (advisory lock)          6 concurrent claimers, cap 2 -> 2 RUNNING integration  NEW (D4)
+    expired RUNNING not counted             crashed job + cap 1 -> new claim allowed  integration  NEW (D4)
+  processChatJob capped                     returns {processed:false,capped:true}     integration  NEW (D5)
+  chat page backoff                         capped fake API -> <=1 req/tab/10 s       e2e [->E2E]  NEW (D5)
+  /health/reader states                     ok / unreachable / unauthorised / helper  unit         NEW (D6)
+  /health unchanged + stamp                 200 with features and src stamp           unit         NEW (D7)
+  key refusal -> FAILED at once             fake 401 -> 1 attempt, access-key message integration  NEW (D24)
+  isKeyRefusal shared rule                  table rows: 401 text, 402, quota, other   unit         NEW (E4)
+  AI_PROVIDER list / learning off / AI off  ai-provider.test:45, learning:213, ai-workflow:242  existing ★★★
+  existing 2-way parallel claim             report-chat.test.ts:113                   integration  existing, stays green at cap 2
+```
+
+Value cards:
+- 009: protects=hosted schema has LearningExample with RLS; fails_when=generator drops RLS or the DDL; why_new=no SQL-file test exists; seam=none; no_claim=a live Supabase apply (text check only)
+- cap: protects=at most N readings run at once; fails_when=lock removed or expired leases counted; why_new=report-chat.test.ts:113 tests 2 claimers without a cap; seam=none; no_claim=GPU behaviour (fake reader)
+- capped: protects=tabs back off when capped; fails_when=page retries at once; why_new=no test drives a refused claim; seam=none; no_claim=real network timing (mocked API)
+- readiness: protects=monitor sees reader/helper down; fails_when=probe ignores 401 or helper; why_new=/health has no probe today; seam=none; no_claim=a real GPU server (fake server)
+- key refusal: protects=wrong token fails fast with reason; fails_when=worker retries or hides message; why_new=no 401 test in two-step; seam=none; no_claim=Caddy's real 401 (fake fetch)
+- stamp: protects=/health shows the src tree ID; fails_when=commit ID or a stale value is stamped; why_new=no build stamp exists; seam=none; no_claim=the pasted bundle matches (checked by hand at cutover)
+
+Test gaps after approvals: none.
+
+### Section 4: Performance
+
+- No issues found. The cap count is covered by `@@index([status, nextAttemptAt])` (`schema.prisma`, DocumentExtractionJob);
+  the advisory lock is held for one count and one update; `/health/reader` probes only when the monitor calls (every 5 min).
+
 ## GSTACK REVIEW REPORT
 
 | Review | Trigger | Why | Runs | Status | Findings |
