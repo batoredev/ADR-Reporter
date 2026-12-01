@@ -42,12 +42,14 @@ Ruled out for now:
 By **12 December 2026**, run a timed session at the department, with the head of department present:
 
 - **3 residents**, each filing **one fictional case twice**, once on the paper form and once in the app, timed.
-- In the same meeting, ask for a pilot start date and the names of the residents who will use it.
+- In the same meeting, ask for a pilot start date, the names of the residents who will use it, and who pays the
+  reading server (about Rs 10-30k a month: the lower figure if it runs only in pilot hours) [estimated].
 
 ## KILL/CONTINUE
 
-By 19 December 2026, if the head of department has not named a pilot start date and at least 3 residents, stop all
-production work (no GPU server, no hosted cutover) and rethink the pitch. If the app was not faster than paper for at
+By 19 December 2026, if the head of department has not named a pilot start date, at least 3 residents and who pays
+the reading server, stop all production work (no GPU server, no hosted cutover) and rethink the pitch. (Payer added
+1 December 2026 by the production review, decision D27.) If the app was not faster than paper for at
 least 2 of the 3 residents, fix speed before asking again.
 
 ## First week
