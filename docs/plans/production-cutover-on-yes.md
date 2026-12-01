@@ -448,17 +448,44 @@ Test gaps after approvals: none.
 - No issues found. The cap count is covered by `@@index([status, nextAttemptAt])` (`schema.prisma`, DocumentExtractionJob);
   the advisory lock is held for one count and one update; `/health/reader` probes only when the monitor calls (every 5 min).
 
+### Task amendments from the eng review
+
+- T2 adds E1 (advisory lock, expired leases not counted, 6-claimer test) and E2 (`capped: true`, 10 s page backoff,
+  e2e test); files add `src/app/(app)/reports/chat/chat-view.tsx`, `tests/integration/report-chat.test.ts`,
+  `tests/e2e/chat-report.spec.ts`. Effort becomes human ~5h / CC ~35min.
+- T3 becomes `/health/reader` (E3) in new `src/server/ai/readiness.ts` (D3), with readiness built from
+  `configuredProviders()`; `/health` stays 200.
+- T4 uses `isKeyRefusal()` exported from `provider.ts` (E4).
+- T5 stamps the `src/` tree ID (E5); the T7 checklist compares it with `git rev-parse pilot-1:src` and states that the
+  Supabase cap and `OLLAMA_NUM_PARALLEL` must match.
+
+Outside voice (eng): codex not installed; the native fallback gave no complete report within five minutes and was
+stopped. OUTSIDE_VOICE_UNAVAILABLE: missing coverage, not a clean review.
+
+Approval readiness (eng): PASS. Checked D3 (structure), E1 (D4), E2 (D5), E3 (D6), E4 (D24, implementation of R6),
+E5 (D7). Nothing pending.
+
+```
+REALITY: premise-table pass CEO premise table reused; eng premises quoted with file:line in E1-E5 src/server/workflow/chat-documents.ts:281
+REALITY: already-done pass no commits on the touched files since 25 Nov except c0c2457 src/server/workflow/chat-documents.ts:354
+REALITY: surface-check pass /health route and useApi caller verified src/app/(app)/reports/new/new-report-view.tsx:21
+REALITY: binding-decisions pass CEO ledger R0-R12 honoured; E3/E5 amend R5/R11 by answer D6/D7 docs/plans/production-cutover-on-yes.md:1
+REALITY: numbers pass effort marked as estimates; no measured claims added src/server/workflow/chat-documents.ts:354
+REALITY: deferred-asks pass no linked issue docs/memos/sponsor-pilot-session.md:1
+REALITY: pr-count pass direct pushes to the default branch, one wave, commit 9e6b7ed
+```
+
 ## GSTACK REVIEW REPORT
 
 | Review | Trigger | Why | Runs | Status | Findings |
 |--------|---------|-----|------|--------|----------|
-| CEO Review | `/plan-ceo-review` | Scope & strategy | 1 | CLEAR | mode: HOLD_SCOPE, 0 critical gaps (1 found, fixed by R3) |
-| Outside Review | codex (not installed) → native Claude subagent fallback | Independent 2nd opinion | 1 | unavailable (outside); native completed | 10 findings (native); 10 resolved (6 by decisions D23-D28, 4 by factual corrections); 0 unresolved |
-| Eng Review | `/plan-eng-review` | Architecture & tests (required) | 0 | — | — |
+| CEO Review | `/plan-ceo-review` | Scope & strategy | 1 | CLEAR | mode: HOLD_SCOPE, 0 critical gaps |
+| Outside Review | codex (not installed) → native Claude subagent fallback | Independent 2nd opinion | 2 | unavailable (outside) | CEO phase: 10 findings (native); 10 resolved; 0 unresolved. Eng phase: no completed review (native timed out at 5 min) |
+| Eng Review | `/plan-eng-review` | Architecture & tests (required) | 1 | CLEAR | 5 issues, 2 critical gaps (E1, E2), all resolved by D4-D7 and R6 |
 | Design Review | `/plan-design-review` | UI/UX gaps | 0 | — | — |
 | DX Review | `/plan-devex-review` | Developer experience gaps | 0 | — | — |
 
-- **OUTSIDE COVERAGE:** codex, plan-review phase: not installed, no completed external review. A native Claude subagent (same harness) completed within the 5-minute limit with 10 findings, all integrated. It does not count as outside coverage.
-- **VERDICT:** CEO CLEARED. Eng review required.
+- **OUTSIDE COVERAGE:** codex, plan-review phase, not installed in either review. CEO phase: a native Claude subagent completed (same harness, not outside coverage). Eng phase: the native fallback gave no complete report within five minutes; no completed review.
+- **VERDICT:** CEO + ENG CLEARED — ready to implement after the sponsor's yes (memo kill/continue 19 December 2026).
 
 NO UNRESOLVED DECISIONS
