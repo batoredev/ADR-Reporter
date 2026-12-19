@@ -200,7 +200,7 @@ export function CaseSummary({ snapshot: s, changed, provenance, issueCounts }: C
         </Row>
       </SummarySection>
 
-      <SummarySection title="C. Suspected medicines">
+      <SummarySection title="C. Suspected medicines" ownLists>
         {s.suspectedMedicines.length === 0 ? (
           <p className="px-3 py-2 text-sm text-muted-foreground">None entered.</p>
         ) : null}
@@ -210,49 +210,51 @@ export function CaseSummary({ snapshot: s, changed, provenance, issueCounts }: C
           return (
             <div key={m.id} className="border-t first:border-t-0">
               <p className="bg-secondary px-3 py-1.5 text-[13px] font-medium">Suspected medicine {i + 1}</p>
-              <Row ctx={ctx} label="8. Name" path={`${base}.name`}>
-                {value(m.name, false)}
-              </Row>
-              <Row ctx={ctx} label="Manufacturer" path={`${base}.manufacturer`}>
-                {value(m.manufacturer, mu.has("manufacturer"))}
-              </Row>
-              <Row ctx={ctx} label="Batch / lot" path={`${base}.batchLot`}>
-                {value(m.batchLot, mu.has("batchLot"))}
-              </Row>
-              <Row ctx={ctx} label="Expiry" path={`${base}.expiryDate`}>
-                {dateValue(m.expiryDate, m.expiryDateApprox, mu.has("expiryDate"))}
-              </Row>
-              <Row ctx={ctx} label="Dose" path={`${base}.dose`}>
-                {value(m.dose, mu.has("dose"))}
-              </Row>
-              <Row ctx={ctx} label="Route" path={`${base}.route`}>
-                {value(m.route, mu.has("route"))}
-              </Row>
-              <Row ctx={ctx} label="Frequency" path={`${base}.frequency`}>
-                {value(m.frequency, mu.has("frequency"))}
-              </Row>
-              <Row ctx={ctx} label="Date started" path={`${base}.startDate`}>
-                {dateValue(m.startDate, m.startDateApprox, mu.has("startDate"))}
-              </Row>
-              <Row ctx={ctx} label="Date stopped" path={`${base}.stopDate`}>
-                {m.ongoing ? "Still being taken" : dateValue(m.stopDate, m.stopDateApprox, mu.has("stopDate"))}
-              </Row>
-              <Row ctx={ctx} label="Indication" path={`${base}.indication`}>
-                {value(m.indication, mu.has("indication"))}
-              </Row>
-              <Row ctx={ctx} label="9. Action taken" path={`${base}.actionTaken`}>
-                {value(m.actionTaken ? ACTION_TAKEN_LABELS[m.actionTaken] : null, false)}
-              </Row>
-              <Row ctx={ctx} label="10. Reintroduction" path={`${base}.rechallenge`}>
-                {value(m.rechallenge ? RECHALLENGE_LABELS[m.rechallenge] : null, false)}
-                {m.rechallengeDose ? ` (dose ${m.rechallengeDose})` : ""}
-              </Row>
+              <dl>
+                <Row ctx={ctx} label="8. Name" path={`${base}.name`}>
+                  {value(m.name, false)}
+                </Row>
+                <Row ctx={ctx} label="Manufacturer" path={`${base}.manufacturer`}>
+                  {value(m.manufacturer, mu.has("manufacturer"))}
+                </Row>
+                <Row ctx={ctx} label="Batch / lot" path={`${base}.batchLot`}>
+                  {value(m.batchLot, mu.has("batchLot"))}
+                </Row>
+                <Row ctx={ctx} label="Expiry" path={`${base}.expiryDate`}>
+                  {dateValue(m.expiryDate, m.expiryDateApprox, mu.has("expiryDate"))}
+                </Row>
+                <Row ctx={ctx} label="Dose" path={`${base}.dose`}>
+                  {value(m.dose, mu.has("dose"))}
+                </Row>
+                <Row ctx={ctx} label="Route" path={`${base}.route`}>
+                  {value(m.route, mu.has("route"))}
+                </Row>
+                <Row ctx={ctx} label="Frequency" path={`${base}.frequency`}>
+                  {value(m.frequency, mu.has("frequency"))}
+                </Row>
+                <Row ctx={ctx} label="Date started" path={`${base}.startDate`}>
+                  {dateValue(m.startDate, m.startDateApprox, mu.has("startDate"))}
+                </Row>
+                <Row ctx={ctx} label="Date stopped" path={`${base}.stopDate`}>
+                  {m.ongoing ? "Still being taken" : dateValue(m.stopDate, m.stopDateApprox, mu.has("stopDate"))}
+                </Row>
+                <Row ctx={ctx} label="Indication" path={`${base}.indication`}>
+                  {value(m.indication, mu.has("indication"))}
+                </Row>
+                <Row ctx={ctx} label="9. Action taken" path={`${base}.actionTaken`}>
+                  {value(m.actionTaken ? ACTION_TAKEN_LABELS[m.actionTaken] : null, false)}
+                </Row>
+                <Row ctx={ctx} label="10. Reintroduction" path={`${base}.rechallenge`}>
+                  {value(m.rechallenge ? RECHALLENGE_LABELS[m.rechallenge] : null, false)}
+                  {m.rechallengeDose ? ` (dose ${m.rechallengeDose})` : ""}
+                </Row>
+              </dl>
             </div>
           );
         })}
       </SummarySection>
 
-      <SummarySection title="11. Concomitant products">
+      <SummarySection title="11. Concomitant products" ownLists={others.length + treated.length === 0}>
         {others.length === 0 && treated.length === 0 ? (
           <p className="px-3 py-2 text-sm text-muted-foreground">None entered.</p>
         ) : null}
@@ -309,11 +311,21 @@ export function CaseSummary({ snapshot: s, changed, provenance, issueCounts }: C
   );
 }
 
-function SummarySection({ title, children }: { title: string; children: ReactNode }) {
+/** A <dl> may hold only label and value rows. Sections with headings or text inside bring their own lists. */
+function SummarySection({
+  title,
+  ownLists = false,
+  children,
+}: {
+  title: string;
+  ownLists?: boolean;
+  children: ReactNode;
+}) {
+  const Rows = ownLists ? "div" : "dl";
   return (
     <section className="overflow-hidden rounded-lg border bg-card">
       <h3 className="border-b bg-secondary px-3 py-2 text-sm font-semibold">{title}</h3>
-      <dl className="divide-y">{children}</dl>
+      <Rows className="divide-y">{children}</Rows>
     </section>
   );
 }
