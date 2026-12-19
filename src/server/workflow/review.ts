@@ -10,7 +10,7 @@ import type { CurrentUser } from "@/server/auth/current-user";
 import { db } from "@/server/db";
 import { ddmmyyyy, generatePvpiPdf } from "@/server/pdf/pvpi-form";
 import { saveFile } from "@/server/storage";
-import { loadCase } from "./cases";
+import { lockCase } from "./cases";
 import { WorkflowError } from "./errors";
 import { setLearningStatus } from "./learning";
 
@@ -69,7 +69,7 @@ const backToPool = (status: CaseStatus, version: number): CaseStatus =>
 
 export async function releaseCase(user: CurrentUser, caseId: string, reason: string) {
   return db.$transaction(async (tx) => {
-    const { c, access } = await loadCase(user, caseId, tx);
+    const { c, access } = await lockCase(user, caseId, tx);
     if (!access.release) throw new WorkflowError("You cannot release this case.", "FORBIDDEN");
     await tx.adrCase.update({
       where: { id: c.id },
@@ -99,7 +99,7 @@ export async function releaseCase(user: CurrentUser, caseId: string, reason: str
 export async function reassignCase(user: CurrentUser, caseId: string, toUserId: string, reason: string) {
   if (reason.trim().length < 3) throw new WorkflowError("Give a short reason for the reassignment.");
   return db.$transaction(async (tx) => {
-    const { c, access } = await loadCase(user, caseId, tx);
+    const { c, access } = await lockCase(user, caseId, tx);
     if (!access.reassign) throw new WorkflowError("You cannot reassign this case.", "FORBIDDEN");
     const target = await tx.user.findFirst({
       where: { id: toUserId, institutionId: user.institutionId, isActive: true, roles: { has: "REVIEWER" } },
@@ -148,7 +148,7 @@ export async function recordChecklistItem(
   if (input.outcome === "VERIFIED_WITH_EXCEPTION" && reason.length < 5)
     throw new WorkflowError("Explain the exception, for example which information is genuinely unavailable.");
   return db.$transaction(async (tx) => {
-    const { c, access } = await loadCase(user, caseId, tx);
+    const { c, access } = await lockCase(user, caseId, tx);
     if (!access.decide) throw new WorkflowError("Only the assigned reviewer can complete the checklist.", "FORBIDDEN");
     const key = { caseId_versionNo_item: { caseId: c.id, versionNo: c.currentVersion, item } };
     if (input.outcome === "CLEAR") {
@@ -190,7 +190,7 @@ export async function addComment(
   const fieldPath = input.fieldPath?.trim() || null;
   if (fieldPath && !FIELD_PATH.test(fieldPath)) throw new WorkflowError("Choose a field from the list.");
   return db.$transaction(async (tx) => {
-    const { c, access } = await loadCase(user, caseId, tx);
+    const { c, access } = await lockCase(user, caseId, tx);
     if (input.kind === "ISSUE" ? !access.raiseIssue : !access.comment)
       throw new WorkflowError(
         input.kind === "ISSUE"
@@ -232,7 +232,7 @@ export async function closeIssue(
   if (input.status === "ACKNOWLEDGED_UNAVAILABLE" && note.length < 5)
     throw new WorkflowError("Give the reason the information is unavailable.");
   return db.$transaction(async (tx) => {
-    const { c, access } = await loadCase(user, caseId, tx);
+    const { c, access } = await lockCase(user, caseId, tx);
     if (!access.decide) throw new WorkflowError("Only the assigned reviewer can close issues.", "FORBIDDEN");
     const updated = await tx.reviewComment.updateMany({
       where: { id: commentId, caseId: c.id, kind: "ISSUE", issueStatus: "OPEN" },
@@ -268,7 +268,7 @@ export async function approvalBlockers(
 export async function approveCase(user: CurrentUser, caseId: string) {
   return db.$transaction(
     async (tx) => {
-      const { c, access } = await loadCase(user, caseId, tx);
+      const { c, access } = await lockCase(user, caseId, tx);
       if (c.reporterId === user.id) throw new WorkflowError("You cannot approve a report you wrote.", "FORBIDDEN");
       if (!access.decide) throw new WorkflowError("Only the assigned reviewer can approve this case.", "FORBIDDEN");
       const blockers = await approvalBlockers(c.id, c.currentVersion, tx);
@@ -342,7 +342,7 @@ export async function returnCase(user: CurrentUser, caseId: string, reason: stri
   const text = reason.trim();
   if (text.length < 5) throw new WorkflowError("Explain what the reporter needs to correct.");
   return db.$transaction(async (tx) => {
-    const { c, access } = await loadCase(user, caseId, tx);
+    const { c, access } = await lockCase(user, caseId, tx);
     if (!access.decide) throw new WorkflowError("Only the assigned reviewer can return this case.", "FORBIDDEN");
     await tx.adrCase.update({ where: { id: c.id }, data: { status: "RETURNED", lockVersion: { increment: 1 } } });
     await tx.reviewDecision.create({

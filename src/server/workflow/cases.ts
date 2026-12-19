@@ -267,7 +267,7 @@ export async function escalateCase(user: CurrentUser, caseId: string, note: stri
   const text = note.trim();
   if (text.length < 5) throw new WorkflowError("Add a short urgency note so the urgent contacts know what happened.");
   return db.$transaction(async (tx) => {
-    const { c, access } = await loadCase(user, caseId, tx);
+    const { c, access } = await lockCase(user, caseId, tx);
     if (!c.isPotentiallySerious)
       throw new WorkflowError("Only potentially serious reports can be escalated. Tick a seriousness criterion first.");
     if (!access.escalate) throw new WorkflowError("This report already has an open escalation or cannot be escalated.");

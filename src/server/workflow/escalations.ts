@@ -1,4 +1,5 @@
 import "server-only";
+import type { Prisma } from "@/generated/prisma/client";
 import type { ExternalSubmissionMethod } from "@/generated/prisma/enums";
 import { canHandleEscalations } from "@/lib/domain/access";
 import { writeAudit } from "@/server/audit";
@@ -7,15 +8,23 @@ import { db } from "@/server/db";
 import { WorkflowError } from "./errors";
 import { parseSubmissionInput, type SubmissionInput } from "./submissions";
 
-async function loadEscalation(user: CurrentUser, escalationId: string) {
+type Client = Prisma.TransactionClient | typeof db;
+
+async function loadEscalation(user: CurrentUser, escalationId: string, client: Client = db) {
   if (!canHandleEscalations(user))
     throw new WorkflowError("Only designated urgent contacts can handle escalations.", "FORBIDDEN");
-  const escalation = await db.urgentEscalation.findFirst({
+  const escalation = await client.urgentEscalation.findFirst({
     where: { id: escalationId, adrCase: { institutionId: user.institutionId } },
     include: { adrCase: { select: { id: true } } },
   });
   if (!escalation) throw new WorkflowError("Escalation not found.", "NOT_FOUND");
   return escalation;
+}
+
+/** Urgent contacts often act at the same moment: the second one waits here, then sees what the first one did. */
+async function lockEscalation(user: CurrentUser, escalationId: string, tx: Prisma.TransactionClient) {
+  await tx.$queryRaw`SELECT id FROM "UrgentEscalation" WHERE id = ${escalationId} FOR UPDATE`;
+  return loadEscalation(user, escalationId, tx);
 }
 
 export async function listEscalations(user: CurrentUser) {
@@ -48,39 +57,49 @@ export async function listEscalations(user: CurrentUser) {
 }
 
 export async function acknowledgeEscalation(user: CurrentUser, escalationId: string) {
-  const e = await loadEscalation(user, escalationId);
-  if (e.acknowledgedAt) throw new WorkflowError("Already acknowledged.", "CONFLICT");
-  await db.urgentEscalation.update({
-    where: { id: e.id },
-    data: { acknowledgedById: user.id, acknowledgedAt: new Date() },
-  });
-  await writeAudit({
-    institutionId: user.institutionId,
-    actorId: user.id,
-    caseId: e.adrCase.id,
-    action: "ESCALATION_ACKNOWLEDGED",
+  await db.$transaction(async (tx) => {
+    const e = await lockEscalation(user, escalationId, tx);
+    if (e.acknowledgedAt) throw new WorkflowError("Already acknowledged.", "CONFLICT");
+    await tx.urgentEscalation.update({
+      where: { id: e.id },
+      data: { acknowledgedById: user.id, acknowledgedAt: new Date() },
+    });
+    await writeAudit(
+      {
+        institutionId: user.institutionId,
+        actorId: user.id,
+        caseId: e.adrCase.id,
+        action: "ESCALATION_ACKNOWLEDGED",
+      },
+      tx,
+    );
   });
 }
 
 export async function closeEscalation(user: CurrentUser, escalationId: string, note: string) {
   const text = note.trim();
   if (text.length < 5) throw new WorkflowError("Add a closing note describing what was done.");
-  const e = await loadEscalation(user, escalationId);
-  if (e.closedAt) throw new WorkflowError("Already closed.", "CONFLICT");
-  await db.urgentEscalation.update({
-    where: { id: e.id },
-    data: {
-      closedById: user.id,
-      closedAt: new Date(),
-      closingNote: text.slice(0, 2000),
-      ...(e.acknowledgedAt ? {} : { acknowledgedById: user.id, acknowledgedAt: new Date() }),
-    },
-  });
-  await writeAudit({
-    institutionId: user.institutionId,
-    actorId: user.id,
-    caseId: e.adrCase.id,
-    action: "ESCALATION_CLOSED",
+  await db.$transaction(async (tx) => {
+    const e = await lockEscalation(user, escalationId, tx);
+    if (e.closedAt) throw new WorkflowError("Already closed.", "CONFLICT");
+    await tx.urgentEscalation.update({
+      where: { id: e.id },
+      data: {
+        closedById: user.id,
+        closedAt: new Date(),
+        closingNote: text.slice(0, 2000),
+        ...(e.acknowledgedAt ? {} : { acknowledgedById: user.id, acknowledgedAt: new Date() }),
+      },
+    });
+    await writeAudit(
+      {
+        institutionId: user.institutionId,
+        actorId: user.id,
+        caseId: e.adrCase.id,
+        action: "ESCALATION_CLOSED",
+      },
+      tx,
+    );
   });
 }
 

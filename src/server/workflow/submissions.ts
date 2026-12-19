@@ -4,7 +4,7 @@ import { canCoordinate, canViewSubmissions } from "@/lib/domain/access";
 import { writeAudit } from "@/server/audit";
 import type { CurrentUser } from "@/server/auth/current-user";
 import { db } from "@/server/db";
-import { loadCase } from "./cases";
+import { lockCase } from "./cases";
 import { WorkflowError } from "./errors";
 
 export interface SubmissionInput {
@@ -46,7 +46,7 @@ export function parseSubmissionInput(input: SubmissionInput) {
 export async function recordSubmission(user: CurrentUser, caseId: string, input: SubmissionInput) {
   const data = parseSubmissionInput(input);
   return db.$transaction(async (tx) => {
-    const { c, access } = await loadCase(user, caseId, tx);
+    const { c, access } = await lockCase(user, caseId, tx);
     if (!access.recordSubmission)
       throw new WorkflowError("Only coordinators can record the submission of approved reports.", "FORBIDDEN");
     await tx.externalSubmission.create({ data: { caseId: c.id, kind: "ROUTINE", ...data, recordedById: user.id } });
@@ -78,6 +78,8 @@ export async function recordAcknowledgement(
   if (acknowledgedAt.getTime() > Date.now() + 5 * 60 * 1000)
     throw new WorkflowError("The date and time cannot be in the future.");
   return db.$transaction(async (tx) => {
+    // Two coordinators may record it at the same moment: the second one waits here, then sees the first.
+    await tx.$queryRaw`SELECT id FROM "ExternalSubmission" WHERE id = ${submissionId} FOR UPDATE`;
     const submission = await tx.externalSubmission.findFirst({
       where: { id: submissionId, adrCase: { institutionId: user.institutionId } },
       include: { adrCase: { select: { id: true, status: true } } },
