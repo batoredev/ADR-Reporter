@@ -63,7 +63,10 @@ export function file(bytes: Uint8Array, contentType: string, filename: string, e
 
 export async function readJson(request: Request): Promise<Record<string, unknown>> {
   try {
-    const body = await request.json();
+    // Pasted text can contain invisible null characters, which PostgreSQL cannot store.
+    const body: unknown = JSON.parse(await request.text(), (_key, value) =>
+      typeof value === "string" ? value.replaceAll("\u0000", "") : value,
+    );
     return body && typeof body === "object" ? (body as Record<string, unknown>) : {};
   } catch {
     throw new WorkflowError("The request body must be JSON.");
