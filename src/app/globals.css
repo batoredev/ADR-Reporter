@@ -1,4 +1,5 @@
-@import "tailwindcss";
+/* Class names are collected from src/ only. Without source(), the build also reads ml/, models included (25 GB). */
+@import "tailwindcss" source("../");
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 
