@@ -35,7 +35,9 @@ test("batch photos and multi-page PDFs fill the report directly, without duplica
   await page.getByLabel("Your answer or additional details").fill("Rash on 14/10/2026");
   await page.getByRole("button", { name: "Send answer" }).click();
   // One question for the suspected medicine, with the medicines found as buttons; the other is placed by itself.
-  await expect(page.getByRole("heading", { name: "Which medicine do you suspect caused the reaction?" })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Which medicine is suspected of causing the reaction?" }),
+  ).toBeVisible();
   await page.getByRole("button", { name: "Amoxicillin 500 mg capsule", exact: true }).click();
   await expect(page.getByRole("heading", { name: /How is the patient now/ })).toBeVisible();
   await page.reload();
