@@ -77,7 +77,8 @@
   --secondary: #f8fafc;
   --secondary-foreground: #0f172a;
   --muted: #f8fafc;
-  --muted-foreground: #64748b;
+  /* A touch deeper than slate #64748b, so grey text meets WCAG AA contrast (4.5:1) on every light surface. */
+  --muted-foreground: #606f86;
   --accent: #f1f5f9;
   --accent-foreground: #0f172a;
   --destructive: #b91c1c;
