@@ -19,8 +19,12 @@ function matchRoute(method: string, path: string): { route: Route; params: Recor
     const params: Record<string, string> = {};
     const matches = pattern.every((segment, i) => {
       if (segment.startsWith(":")) {
-        params[segment.slice(1)] = decodeURIComponent(parts[i]);
-        return true;
+        try {
+          params[segment.slice(1)] = decodeURIComponent(parts[i]);
+          return true;
+        } catch {
+          return false; // a malformed address, e.g. "%E0%A4%A", matches nothing
+        }
       }
       return segment === parts[i];
     });
