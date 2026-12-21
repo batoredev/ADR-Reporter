@@ -76,7 +76,8 @@ describe.skipIf(!hasTestDb)("report assistant: automatic filling with one final 
     expect(await db.uploadedDocument.count({ where: { caseId: id } })).toBe(1);
     let view = await getReportChat(user, id);
     expect(view.processing).toBe(true);
-    expect(view.question).toBeNull();
+    // While the photo is read, only what it cannot tell is asked.
+    expect(view.question?.field).toBe("reaction");
     expect(await processChatJob(id, user)).toEqual({ processed: true });
     view = await getReportChat(user, id);
     let c = (await loadCase(user, id)).c;
@@ -105,6 +106,158 @@ describe.skipIf(!hasTestDb)("report assistant: automatic filling with one final 
     const provenance = await db.fieldProvenance.findMany({ where: { caseId: id, source: "DOCUMENT_EXTRACTED" } });
     expect(provenance.length).toBeGreaterThan(8);
     expect(provenance.every((p) => p.verifiedById === null)).toBe(true);
+  }, 30_000);
+
+  it("an answer given while a photo is being read stays with its question when the reading ends first", async () => {
+    const { user, id } = await setup();
+    await uploadChatBatch(user, id, randomUUID(), [await image()]);
+    let view = await getReportChat(user, id);
+    view = await giveReaction(user, id, view);
+    expect(view.processing).toBe(true);
+    // Nothing the photo may show (patient, medicine) is asked yet.
+    expect(view.question?.field).toBe("outcome");
+    await processChatJob(id, user);
+    // The medicine question now comes first, but the reporter is answering "How is the patient now?".
+    expect((await getReportChat(user, id)).question?.kind).toBe("suspect");
+    const ai = vi.spyOn(provider, "generateWithFallback");
+    view = await say(user, id, view, "RECOVERED");
+    expect(ai).not.toHaveBeenCalled();
+    const c = (await loadCase(user, id)).c;
+    expect([c.outcome, c.reactionTerms, c.patientInitials]).toEqual(["RECOVERED", "rash", "R.K."]);
+    expect(view.question?.kind).toBe("suspect");
+  }, 30_000);
+
+  it("a medicine continued after the reaction is recorded as still taken, with no stop date asked", async () => {
+    const { user, id } = await setup();
+    await uploadChatBatch(user, id, randomUUID(), [await image()]);
+    await processChatJob(id, user);
+    let view = await giveReaction(user, id, await getReportChat(user, id));
+    view = await say(user, id, view, "Amoxicillin 500 mg capsule");
+    view = await say(user, id, view, "RECOVERED");
+    view = await say(user, id, view, "NOT_SERIOUS");
+    expect(view.question?.field).toBe("actionTaken");
+    view = await say(user, id, view, "DOSE_NOT_CHANGED");
+    expect(view.question?.fields ?? []).not.toContain("stopDate");
+    const m = (await loadCase(user, id)).c.suspectedMedicines[0];
+    expect([m.ongoing, m.stopDate]).toEqual([true, null]);
+    expect(view.summary.info.some((n) => /continued after the reaction/.test(n.message))).toBe(true);
+  }, 30_000);
+
+  /** A report with amoxicillin suspected and withdrawn, up to the question about its dates. */
+  async function atDetails(user: User, id: string) {
+    await uploadChatBatch(user, id, randomUUID(), [await image()]);
+    await processChatJob(id, user);
+    let view = await giveReaction(user, id, await getReportChat(user, id));
+    for (const answer of ["Amoxicillin 500 mg capsule", "RECOVERED", "NOT_SERIOUS", "DRUG_WITHDRAWN"])
+      view = await say(user, id, view, answer);
+    expect(view.question?.field).toBe("details");
+    return view;
+  }
+
+  it("reads a medicine's details without the AI, and the medicine stays suspected", async () => {
+    const { user, id } = await setup();
+    let view = await atDetails(user, id);
+    const ai = vi.spyOn(provider, "generateWithFallback");
+    view = await say(user, id, view, "started 12/10/2026, stopped on 14/10/2026, for allergic rhinitis");
+    expect(ai).not.toHaveBeenCalled();
+    const m = (await loadCase(user, id)).c.suspectedMedicines[0];
+    expect([m.startDate, m.stopDate]).toEqual(["2026-10-12", "2026-10-14"]);
+    // Buttons and dates as typed are not put up for checking.
+    expect(view.summary.attention.filter((n) => /Understood from your words/.test(n.message))).toEqual([]);
+    // The conversation shows the button's words, not its code.
+    expect(view.messages.filter((x) => x.role === "USER").map((x) => x.text)).toContain("Drug withdrawn");
+  }, 30_000);
+
+  it("does not let the AI move the suspected medicine to treatment or change a typed year", async () => {
+    const { user, id } = await setup();
+    let view = await atDetails(user, id);
+    const name = view.question!.entityName;
+    const message = "started 12/10/2022 from our own pharmacy, stopped on 14/10/2022, for allergic rhinitis";
+    const med = (field: string, value: string, sourceText: string) => ({
+      entity: "medicine",
+      entityName: name,
+      field,
+      value,
+      sourceText,
+    });
+    mockChat(
+      [
+        med("startDate", "2026-10-12", "started 12/10/2022"),
+        med("stopDate", "2026-10-14", "stopped on 14/10/2022"),
+        med("usedToTreatReaction", "true", "for allergic rhinitis"),
+      ],
+      [{ entityName: name, role: "TREATMENT", sourceText: "started 12/10/2022" }],
+    );
+    view = await say(user, id, view, message);
+    vi.restoreAllMocks();
+    const c = (await loadCase(user, id)).c;
+    expect(c.suspectedMedicines.map((m) => [m.name, m.startDate, m.stopDate])).toEqual([
+      ["Amoxicillin 500 mg capsule", "2022-10-12", "2022-10-14"],
+    ]);
+    expect(c.concomitantProducts.some((m) => m.usedToTreatReaction)).toBe(false);
+  }, 30_000);
+
+  it("takes 'no' to 'was it given again' as not given again", async () => {
+    const { user, id } = await setup();
+    let view = await atDetails(user, id);
+    view = await say(user, id, view, "started 12/10/2026, stopped 14/10/2026, for sinusitis");
+    view = await say(user, id, view, "none");
+    view = await say(user, id, view, "18/10/2026");
+    expect(view.question?.field).toBe("rechallenge");
+    view = await say(user, id, view, "no");
+    expect((await loadCase(user, id)).c.suspectedMedicines[0].rechallenge).toBe("NOT_REINTRODUCED");
+  }, 30_000);
+
+  it("never takes a bare 'yes' to 'was it given again' as the reaction coming back", async () => {
+    const atRechallenge = async () => {
+      const { user, id } = await setup();
+      let view = await atDetails(user, id);
+      view = await say(user, id, view, "started 12/10/2026, stopped 14/10/2026, for sinusitis");
+      view = await say(user, id, view, "none");
+      view = await say(user, id, view, "18/10/2026");
+      expect(view.question?.field).toBe("rechallenge");
+      return { user, id, view };
+    };
+    const held = async (user: Awaited<ReturnType<typeof setup>>["user"], id: string) =>
+      (await loadCase(user, id)).c.suspectedMedicines[0].rechallenge;
+    const spy = vi.spyOn(provider, "generateWithFallback");
+    const { user, id, view: before } = await atRechallenge();
+    expect(Object.keys(before.question!.options!)).toContain("REAPPEARED");
+    let view = await say(user, id, before, "YES");
+    expect(await held(user, id)).toBeNull();
+    expect(view.messages.filter((m) => m.role === "USER").at(-1)?.text).toBe("YES");
+    expect(lastReply(view)).toMatch(/did the reaction come back/i);
+    expect(view.question?.field).toBe("rechallenge");
+    // The same answer again: what it does say is kept, marked for a look, and the question ends.
+    view = await say(user, id, view, "yes it was");
+    expect(await held(user, id)).toBe("EFFECT_UNKNOWN");
+    expect(view.question?.field).not.toBe("rechallenge");
+    // The button, and words that say it came back.
+    for (const answer of ["REAPPEARED", "yes, it came back"]) {
+      const other = await atRechallenge();
+      await say(other.user, other.id, other.view, answer);
+      expect(await held(other.user, other.id), answer).toBe("YES");
+    }
+    const never = await atRechallenge();
+    await say(never.user, never.id, never.view, "it never came back");
+    expect(await held(never.user, never.id)).toBe("NO");
+    expect(spy.mock.calls.filter(([call]) => call.task === "chat")).toEqual([]);
+    vi.restoreAllMocks();
+  }, 60_000);
+
+  it("keeps its own description in step with the form, and leaves an edited one alone", async () => {
+    const { user, id } = await setup();
+    await saveDraft(user, id, 0, form());
+    let view = await writeDescription(user, id);
+    expect((await loadCase(user, id)).c.reactionDescription).toContain("The patient is recovering.");
+    expect(view.question?.field).toBe("actionTaken");
+    view = await say(user, id, view, "DOSE_REDUCED");
+    const updated = (await loadCase(user, id)).c;
+    expect(updated.reactionDescription).toContain("The dose of Amoxicillin was reduced.");
+    await saveDraft(user, id, updated.lockVersion, { ...view.values, reactionDescription: "My own description." });
+    view = await getReportChat(user, id);
+    await say(user, id, view, "none");
+    expect((await loadCase(user, id)).c.reactionDescription).toBe("My own description.");
   }, 30_000);
 
   it("claims independent page jobs once when workers overlap", async () => {
@@ -787,6 +940,77 @@ describe.skipIf(!hasTestDb)("report assistant: automatic filling with one final 
       true,
     );
   }, 30_000);
+
+  it("asks once, with two buttons, which batch is printed when two readings of the pack differ", async () => {
+    const fixture = provider.configuredProviders({ AI_PROVIDER: "fixture" })[0];
+    const read = (value: string, sourceText: string) => ({ value, sourceText, uncertain: false, approximate: false });
+    const none = { value: null, sourceText: null, uncertain: false, approximate: false };
+    const atBatch = async () => {
+      const { user, id } = await setup();
+      await uploadChatBatch(user, id, randomUUID(), [await image()]);
+      const base = await fixture.generate({
+        task: "extract-document",
+        system: "",
+        prompt: "",
+        schema: chatExtractionSchema,
+      });
+      base.output.medications = [
+        {
+          ...{ dose: none, route: none, frequency: none, startDate: none, stopDate: none, duration: none },
+          name: read("Flutifer", "Flutifer"),
+          indication: none,
+          manufacturer: read("Sava Healthcare Limited", "Manufactured by: SAVA HEALTHCARE LIMITED"),
+          batchLot: { ...read("NND0361A", "NND0361A"), uncertain: true, alternative: "HND0361A" },
+          expiryDate: read("2027-10", "Expiry Date: 10/2027"),
+        },
+      ];
+      vi.spyOn(provider, "generateWithFallback").mockResolvedValue({
+        ...base,
+        provider: "fixture",
+        model: "test",
+        attempts: [],
+      });
+      await processChatJob(id, user);
+      vi.restoreAllMocks();
+      let view = await giveReaction(user, id, await getReportChat(user, id));
+      const ai = vi.spyOn(provider, "generateWithFallback").mockRejectedValue(new Error("not needed"));
+      for (let i = 0; i < 12 && view.question?.field !== "batchLot"; i++) {
+        const q = view.question!;
+        const answers: Record<string, string> = { suspectedMedicines: "Flutifer", name: "Flutifer" };
+        view = await say(user, id, view, q.kind === "suspect" ? "Flutifer" : (answers[q.field] ?? "not known"));
+      }
+      ai.mockClear();
+      return { user, id, view, ai };
+    };
+    const batchNotes = (view: ReportChatView) => view.summary.attention.filter((n) => /Batch/.test(n.label));
+
+    // The likelier reading is in the report meanwhile, marked for a look.
+    const first = await atBatch();
+    expect(first.view.question?.options).toEqual({ NND0361A: "NND0361A", HND0361A: "HND0361A" });
+    expect(first.view.question?.optional).toBeFalsy();
+    expect(batchNotes(first.view)[0].message).toMatch(/"NND0361A" and "HND0361A"/);
+    // One tap settles it: nothing left to check, and it is not asked again.
+    let view = await say(first.user, first.id, first.view, "NND0361A");
+    expect((await loadCase(first.user, first.id)).c.suspectedMedicines[0].batchLot).toBe("NND0361A");
+    expect(batchNotes(view)).toEqual([]);
+    expect(view.question?.field).not.toBe("batchLot");
+    expect(first.ai).not.toHaveBeenCalled();
+
+    // The other button, a third reading typed from the pack, and "not known" (the value stays, still marked).
+    for (const [answer, stored, left] of [
+      ["HND0361A", "HND0361A", 0],
+      ["nnd0861a", "NND0861A", 0],
+      ["not known", "NND0361A", 1],
+    ] as const) {
+      const { user, id, view: asked } = await atBatch();
+      view = await say(user, id, asked, answer);
+      const m = (await loadCase(user, id)).c.suspectedMedicines[0];
+      expect([m.batchLot, batchNotes(view).length], answer).toEqual([stored, left]);
+      expect(view.question?.field, answer).not.toBe("batchLot");
+      vi.restoreAllMocks();
+    }
+  }, 60_000);
+
   // Live audit, 24 November 2026: this note led to 12 questions and lost "HS" and "stat".
   it("hospital shorthand note: no role questions, prescription details kept, treatment filled in, names kept as written", async () => {
     const { user, id } = await setup();
@@ -857,6 +1081,8 @@ describe.skipIf(!hasTestDb)("report assistant: automatic filling with one final 
     expect([other(/cetrizine/i).name, other(/cetrizine/i).frequency]).toEqual(["Cetrizine 10mg tablet", "HS"]);
     // Treatment is written from the medicines stopped and given.
     expect(r.reactionManagement).toMatch(/Azithromycin 500mg tablet stopped; given Avil/);
+    // The strength in the name is not said again as the dose.
+    expect(r.reactionManagement).not.toMatch(/10 ?mg[^,;]*10 ?mg/i);
     // Kept as written; the recognised medicine is noted.
     expect(
       view.summary.info.some((n) => /Kept as written; recognised as Cetirizine \(cetirizine\)/.test(n.message)),
@@ -869,6 +1095,96 @@ describe.skipIf(!hasTestDb)("report assistant: automatic filling with one final 
       view = await say(user, id, view, "I don't know");
     }
     expect(asked.length).toBeLessThanOrEqual(2);
+  }, 60_000);
+
+  /** A report answered up to "was any treatment given, and is there relevant history". */
+  async function atTreatmentQuestion() {
+    const { user, id } = await setup();
+    let view = await getReportChat(user, id);
+    mockChat(
+      [
+        { entity: "case", entityName: "", field: "reactionTerms", value: "Rash", sourceText: "rash" },
+        { entity: "medicine", entityName: "crosin", field: "name", value: "crosin", sourceText: "crosin" },
+      ],
+      [{ entityName: "crosin", role: "SUSPECTED", sourceText: "rash after taking crosin" }],
+    );
+    view = await say(user, id, view, "rash after taking crosin", false);
+    vi.restoreAllMocks();
+    const answers: Record<string, string> = {
+      patient: "R.K., 30, F",
+      reactionStartDate: "14/11/2026",
+      outcome: "RECOVERED",
+      seriousness: "NOT_SERIOUS",
+      actionTaken: "DRUG_WITHDRAWN",
+    };
+    for (let i = 0; i < 12 && view.question && view.question.field !== "treatmentHistory"; i++)
+      view = await say(user, id, view, answers[view.question.field] ?? "I don't know");
+    expect(view.question?.field).toBe("treatmentHistory");
+    return { user, id, view };
+  }
+  const modelDown = () =>
+    vi.spyOn(provider, "generateWithFallback").mockRejectedValue(new Error("Ollama did not answer in time."));
+
+  // Replay of 20 December 2026: with no reply from the chat model, "known diabetic" was lost and nobody was told.
+  it.each([
+    ["ORS given, known diabetic", /ORS/, "known diabetic"],
+    ["ORS given. Known case of asthma and hypothyroidism", /ORS/, "Known case of asthma and hypothyroidism"],
+    ["k/c/o DM on metformin, ORS given", /ORS/, "k/c/o DM on metformin"],
+    ["Inj Avil given, allergic to penicillin", /Avil/, "allergic to penicillin"],
+  ])(
+    "keeps the history in '%s' when the answer cannot be read in full",
+    async (said, treatment, history) => {
+      const started = await atTreatmentQuestion();
+      const { user, id } = started;
+      modelDown();
+      const view = await say(user, id, started.view, said);
+      const { c } = await loadCase(user, id);
+      expect(c.reactionManagement).toMatch(treatment);
+      expect(c.reactionManagement).not.toMatch(/diabetic|asthma|metformin|penicillin/i);
+      expect(c.medicalHistory).toBe(history);
+      // The reporter is told, in words that name no service.
+      expect(lastReply(view)).toMatch(/could not be read in full/i);
+      expect(lastReply(view)).not.toMatch(/ollama|model|\bAI\b/i);
+      expect(["treatmentHistory", "medicalHistory", "reactionManagement"]).not.toContain(view.question?.field);
+    },
+    60_000,
+  );
+
+  it("takes 'no treatment' as the treatment only, and asks for the history", async () => {
+    const { user, id, view: before } = await atTreatmentQuestion();
+    const view = await say(user, id, before, "no treatment");
+    const { c } = await loadCase(user, id);
+    expect(c.reactionManagement).toMatch(/no (?:other )?treatment given/i);
+    expect(c.medicalHistory ?? "").toBe("");
+    expect(view.question?.field).toBe("medicalHistory");
+  }, 60_000);
+
+  it("takes 'history not known' as an answer, also when the rest cannot be read in full", async () => {
+    const { user, id, view: before } = await atTreatmentQuestion();
+    modelDown();
+    const view = await say(user, id, before, "ORS given, history not known");
+    expect((await loadCase(user, id)).c.medicalHistory ?? "").toBe("");
+    expect(["treatmentHistory", "medicalHistory"]).not.toContain(view.question?.field);
+  }, 60_000);
+
+  it("asks once more for the part that was not read, and never again after that", async () => {
+    const { user, id, view: before } = await atTreatmentQuestion();
+    modelDown();
+    let view = await say(user, id, before, "ORS given, two stents since 2019");
+    expect((await loadCase(user, id)).c.medicalHistory ?? "").toBe("");
+    expect(lastReply(view)).toMatch(/could not be read in full/i);
+    expect(view.question?.field).toBe("medicalHistory");
+    // A short answer to that one question is taken as written, so nothing can be missing from it.
+    view = await say(user, id, view, "two stents since 2019");
+    expect((await loadCase(user, id)).c.medicalHistory).toBe("two stents since 2019");
+    expect(lastReply(view)).not.toMatch(/could not be read in full/i);
+    const asked: string[] = [];
+    for (let i = 0; i < 12 && view.question; i++) {
+      asked.push(view.question.key);
+      view = await say(user, id, view, "xyz");
+    }
+    expect(view.question).toBeNull();
+    for (const key of new Set(asked)) expect(asked.filter((k) => k === key).length, key).toBeLessThanOrEqual(2);
   }, 60_000);
 
   // Live audit, 24 November 2026: this message led to 18 questions and "crosin" was not recognised.
@@ -899,15 +1215,15 @@ describe.skipIf(!hasTestDb)("report assistant: automatic filling with one final 
       asked.push(view.question.field);
       view = await say(user, id, view, answers[view.question.field] ?? "I don't know");
     }
-    // Was 18 questions. Now: patient, start date, outcome, seriousness, medicine details, action taken, then
+    // Was 18 questions. Now: patient, start date, outcome, seriousness, action taken, medicine details, then
     // treatment and history together ("Crosin stopped" says nothing of treatment given, so it is still asked).
     expect(asked).toEqual([
       "patient",
       "reactionStartDate",
       "outcome",
       "seriousness",
-      "details",
       "actionTaken",
+      "details",
       "treatmentHistory",
     ]);
     expect((await loadCase(user, id)).c.reactionManagement).toBe("Crosin stopped; no other treatment given.");
@@ -1039,6 +1355,67 @@ describe.skipIf(!hasTestDb)("report assistant: automatic filling with one final 
     expect(view.question?.field).not.toBe("reaction");
     expect(view.question?.kind).not.toBe("suspect");
   }, 60_000);
+
+  it("never stores or sends a full name typed for the patient", async () => {
+    const { user, id } = await setup();
+    let view = await getReportChat(user, id);
+    const ai = mockChat([
+      { entity: "case", entityName: "", field: "reactionTerms", value: "Itching", sourceText: "itching" },
+    ]);
+    view = await say(user, id, view, "Ravi Kumar 34 M developed itching");
+    expect(JSON.stringify(ai.mock.calls)).toContain("R.K. 34 M developed itching");
+    expect(JSON.stringify(ai.mock.calls)).not.toMatch(/ravi|kumar/i);
+    const { c } = await loadCase(user, id);
+    expect([c.patientInitials, c.ageValue, c.gender]).toEqual(["R.K.", 34, "MALE"]);
+    const stored = await db.reportChatMessage.findMany({ where: { chat: { caseId: id } } });
+    expect(JSON.stringify([stored, view, c.reactionDescription])).not.toMatch(/ravi|kumar/i);
+  }, 30_000);
+
+  it("reads a patient line with only a date of birth without the AI", async () => {
+    const { user, id } = await setup();
+    const ai = vi.spyOn(provider, "generateWithFallback");
+    let view = await getReportChat(user, id);
+    expect(view.question?.field).toBe("patient");
+    view = await say(user, id, view, "RK DOB 12/03/1990 F");
+    expect(ai).not.toHaveBeenCalled();
+    const { c } = await loadCase(user, id);
+    expect([c.patientInitials, c.gender, JSON.stringify(c.dateOfBirth)]).toEqual([
+      "R.K.",
+      "FEMALE",
+      expect.stringContaining("1990"),
+    ]);
+    expect(view.question?.field).not.toBe("ageValue");
+  }, 30_000);
+
+  it("takes 'Dec 28' as the year for an expiry date and as a day for anything that happened", async () => {
+    const { user, id } = await setup();
+    mockChat(
+      [
+        { entity: "medicine", entityName: "Dolo 650", field: "name", value: "Dolo 650", sourceText: "Dolo 650" },
+        // The AI's own arithmetic is wrong on both.
+        {
+          entity: "medicine",
+          entityName: "Dolo 650",
+          field: "expiryDate",
+          value: "2025-12-28",
+          sourceText: "exp Dec 28",
+        },
+        { entity: "medicine", entityName: "Dolo 650", field: "startDate", value: "2028-12", sourceText: "Dec 1" },
+      ],
+      [{ entityName: "Dolo 650", role: "SUSPECTED", sourceText: "suspect Dolo 650" }],
+    );
+    const view = await say(
+      user,
+      id,
+      await getReportChat(user, id),
+      "I suspect Dolo 650, exp Dec 28, taken on Dec 1",
+      false,
+    );
+    const [m] = (await loadCase(user, id)).c.suspectedMedicines;
+    expect(JSON.stringify(m.expiryDate)).toContain("2028-12");
+    expect(JSON.stringify(m.startDate)).toMatch(/20\d\d-12-01/);
+    expect(view.summary.attention.filter((n) => /expiry/i.test(n.label))).toEqual([]);
+  }, 30_000);
 
   it("takes 'unknown' for the outcome as not known, and ticks pregnancy from the history", async () => {
     const { user, id } = await setup();

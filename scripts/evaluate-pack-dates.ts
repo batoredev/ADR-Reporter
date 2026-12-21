@@ -3,7 +3,9 @@
 // once on the whole photo and once on the cut-out block (ml/detector/crops.py), keeping the orientation whose
 // reading has the most of batch and expiry.
 //   npm run ai:evaluate-pack-dates -- --full --crops=truth      (or --crops=detector)
-//   --ids=0-29 scores only those photos (0-29 is the first set, results before 29 November 2026 are on it).
+//   --ids=0-29 or --ids=2,31,45 scores only those photos, in that order (0-29 is the first set; results before
+//   29 November 2026 are on it).
+import "./cached-models";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { chatExtractionSchema } from "../src/lib/domain/chat-extraction";
 import { configuredProviders } from "../src/server/ai/provider";
@@ -16,23 +18,34 @@ type Photo = {
   expiry: string;
   upside_down: boolean;
 };
-type Read = { batch: string | null; expiry: string | null; uncertain: boolean; agreement?: number; error?: string };
+type Read = {
+  batch: string | null;
+  expiry: string | null;
+  uncertain: boolean;
+  /** The other reading offered to the reporter when two readings of the batch differ. */
+  or?: string;
+  agreement?: number;
+  error?: string;
+};
 const TEST = "ml/data/pack-dates-test";
 const PHOTOS = "ml/data/roboflow-major-project/dataset/valid";
 const clean = (s: string | null) => s?.toUpperCase().replace(/[\s.]/g, "") || null;
 
 async function main() {
   const provider = configuredProviders()[0];
+  if (!provider) throw new Error("No reader is configured: set AI_PROVIDER, OLLAMA_MODEL and OLLAMA_TEXT_MODEL.");
   const full = process.argv.includes("--full");
   const crops = process.argv.find((a) => a.startsWith("--crops="))?.slice(8);
   const ids = process.argv
     .find((a) => a.startsWith("--ids="))
     ?.slice(6)
-    .split("-")
-    .map(Number);
-  const photos = (
-    JSON.parse(readFileSync("samples/pack-dates-benchmark.json", "utf8")) as { photos: Photo[] }
-  ).photos.filter((p) => !ids || (p.id >= ids[0] && p.id <= (ids[1] ?? ids[0])));
+    .split(",")
+    .flatMap((part) => {
+      const [first, last = first] = part.split("-").map(Number);
+      return Array.from({ length: last - first + 1 }, (_, i) => first + i);
+    });
+  const all = (JSON.parse(readFileSync("samples/pack-dates-benchmark.json", "utf8")) as { photos: Photo[] }).photos;
+  const photos = ids ? ids.flatMap((id) => all.find((p) => p.id === id) ?? []) : all;
 
   const read = async (path: string): Promise<Read> => {
     try {
@@ -48,6 +61,7 @@ async function main() {
         batch: m?.batchLot.value ?? null,
         expiry: m?.expiryDate.value ?? null,
         uncertain: !!(m?.batchLot.uncertain || m?.expiryDate.uncertain),
+        or: m?.batchLot.alternative ?? undefined,
         // The double read's agreement, to calibrate its thresholds (OLLAMA_AGREEMENT_LOW=0 to see refused photos).
         agreement: (meta as { agreement?: number } | undefined)?.agreement,
       };
@@ -93,6 +107,7 @@ async function main() {
         `${mode} ${String(p.id).padStart(2, "0")}${p.upside_down ? " (upside down)" : ""}: expiry ${r.expiry ?? "-"} ${expiryRight ? "ok" : `want ${p.expiry}`}` +
           (p.batch ? ` | batch ${r.batch ?? "-"} ${batchRight ? "ok" : `want ${p.batch}`}` : "") +
           (r.uncertain ? " (flagged)" : "") +
+          (r.or ? ` [or ${r.or}]` : "") +
           (r.agreement !== undefined ? ` [agreement ${r.agreement}]` : "") +
           (r.error ? ` | ${r.error}` : ""),
       );
@@ -101,7 +116,9 @@ async function main() {
       `== ${mode}: expiry ${tally.expiry}/${photos.length}, batch ${tally.batch}/${tally.batchTotal}, wrong shown as certain ${tally.wrongTrusted}, expiry missed ${tally.missed}, ${Math.round((Date.now() - started) / photos.length / 1000)}s per photo`,
     );
   }
-  writeFileSync(`${TEST}/results-${Object.keys(modes).join("+")}.json`, JSON.stringify(results, null, 1));
+  // Each run keeps its own file, so a later run never replaces an earlier result.
+  const when = new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-");
+  writeFileSync(`${TEST}/results-${Object.keys(modes).join("+")}-${when}.json`, JSON.stringify(results, null, 1));
 }
 
 void main();

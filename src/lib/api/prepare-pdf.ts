@@ -1,3 +1,22 @@
+/**
+ * How long opening a PDF, or drawing one page, may take. A damaged file can keep the PDF reader busy for ever, and the
+ * report's questions wait for it.
+ */
+const SECONDS = 60;
+
+/** Counts only the seconds in which the page is in view: browsers draw nothing in a tab in the background. */
+function withinTime<T>(work: Promise<T>, message: string): Promise<T> {
+  return new Promise((resolve, reject) => {
+    let left = SECONDS;
+    const timer = setInterval(() => {
+      if (document.visibilityState === "hidden" || --left > 0) return;
+      clearInterval(timer);
+      reject(new Error(message));
+    }, 1000);
+    work.then(resolve, reject).finally(() => clearInterval(timer));
+  });
+}
+
 /** Render every page locally; originals and page numbers remain the report's source of record. */
 export async function preparePdfPages(
   blob: Blob,
@@ -9,25 +28,29 @@ export async function preparePdfPages(
   // current browsers (Safari, Firefox, Chrome before 2026 releases) do not have yet.
   const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
   pdfjs.GlobalWorkerOptions.workerSrc = `/pdfjs/pdf.worker-legacy-${pdfjs.version}.js`;
+  const data = new Uint8Array(await blob.arrayBuffer());
+  const worker = new pdfjs.PDFWorker();
   const task = pdfjs.getDocument({
-    data: new Uint8Array(await blob.arrayBuffer()),
+    worker,
+    data,
     cMapUrl: "/pdfjs/cmaps/",
     cMapPacked: true,
     standardFontDataUrl: "/pdfjs/standard_fonts/",
     wasmUrl: "/pdfjs/wasm/",
   });
   try {
-    const pdf = await task.promise;
+    const pdf = await withinTime(task.promise, "It takes too long to open.");
     for (const pageNumber of pageNumbers) {
       if (pageNumber < 1 || pageNumber > pdf.numPages) throw new Error("A saved page number does not match this PDF.");
       progress(`Preparing page ${pageNumber} of ${pdf.numPages}…`);
-      const page = await pdf.getPage(pageNumber);
+      const tooSlow = `Page ${pageNumber} takes too long to draw.`;
+      const page = await withinTime(pdf.getPage(pageNumber), tooSlow);
       const base = page.getViewport({ scale: 1 });
       const viewport = page.getViewport({ scale: Math.min(3, 2400 / Math.max(base.width, base.height)) });
       const canvas = document.createElement("canvas");
       canvas.width = Math.ceil(viewport.width);
       canvas.height = Math.ceil(viewport.height);
-      await page.render({ canvas, viewport, background: "rgb(255,255,255)" }).promise;
+      await withinTime(page.render({ canvas, viewport, background: "rgb(255,255,255)" }).promise, tooSlow);
       let image: Blob | null = null;
       for (const quality of [0.92, 0.84, 0.75]) {
         image = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
@@ -41,6 +64,8 @@ export async function preparePdfPages(
       await save(pageNumber, new File([image], `page-${pageNumber}.jpg`, { type: "image/jpeg" }));
     }
   } finally {
-    await task.destroy();
+    // A stuck PDF reader never confirms that it has stopped, so it is ended after two seconds in any case.
+    await Promise.race([task.destroy().catch(() => undefined), new Promise((done) => setTimeout(done, 2000))]);
+    worker.destroy();
   }
 }

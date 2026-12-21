@@ -4,7 +4,8 @@ One GPU machine runs everything the report assistant uses to read photos and und
 
 - Ollama with three models: `qwen3-vl:2b-instruct` reads photos, `adr-structurer:v2` (trained for this app) turns
   what was read into report fields, and `qwen3:4b` understands chat answers;
-- the pack-date helper (`ml/detector/serve.py`), which finds a pack's batch/date block so it is read close up;
+- the pack helper (`ml/detector/serve.py`), which finds a pack's batch/date block so it is read close up, and reads
+  the printed text with a separate engine (RapidOCR, on the processor) to check the reader;
 - a gateway (Caddy) that serves HTTPS, requires the access key on every request, and lets through only the reading
   requests. Ollama's admin requests (download, create, delete models) can never be reached from outside.
 

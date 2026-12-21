@@ -79,6 +79,8 @@ export function configuredProviders(env: Env = process.env): AiProvider[] {
                 keepForLearning: env.LEARN_FROM_REPORTS?.trim().toLowerCase() !== "off",
                 doubleRead: env.OLLAMA_DOUBLE_READ?.trim().toLowerCase() !== "off",
                 agreementLow: env.OLLAMA_AGREEMENT_LOW?.trim() ? Number(env.OLLAMA_AGREEMENT_LOW) : undefined,
+                readingPixels:
+                  Number(env.OLLAMA_READING_PIXELS) > 0 ? Math.floor(Number(env.OLLAMA_READING_PIXELS)) : undefined,
                 detectorUrl: env.PACK_DETECTOR_URL?.trim() || undefined,
                 chatModel: env.OLLAMA_CHAT_MODEL?.trim() || undefined,
                 apiKey,
@@ -145,6 +147,36 @@ export class AiUnavailableError extends AiError {
   }
 }
 
+const SKIPPED_RECENTLY = "Skipped: refused recently.";
+
+/**
+ * Why a document was not read, which decides whether another try can help:
+ * - UNREADABLE: the photo itself. Another try ends the same way; a better photo helps.
+ * - UNAVAILABLE: nothing is set up, or the service refuses (key, payment, file). Only the administrator can help.
+ * - STUCK: it ran out of time or gave an unusable reply. One more try, because it mostly ends the same way.
+ * - TEMPORARY: busy, restarting or out of reach. Worth several tries.
+ */
+export type ReadingFailure = "UNREADABLE" | "UNAVAILABLE" | "STUCK" | "TEMPORARY";
+const FAILURE_RULES: [RegExp, ReadingFailure][] = [
+  [/could not be read reliably/i, "UNREADABLE"],
+  [/could not reach|busy|quota|usage limit|\((?:408|429|5\d\d)\)/i, "TEMPORARY"],
+  [
+    /\(4\d\d\)|rejected the API key|not allowed|was not found|is not available|no credit|declined|disabled/i,
+    "UNAVAILABLE",
+  ],
+];
+/** A service that saw the photo decides; otherwise the service most likely to recover does. */
+const FAILURE_ORDER: ReadingFailure[] = ["UNREADABLE", "TEMPORARY", "STUCK", "UNAVAILABLE"];
+
+export function failureKind(error: unknown): ReadingFailure {
+  // Not about the reading service (the database was away for a moment).
+  if (!(error instanceof AiUnavailableError)) return "TEMPORARY";
+  const kinds = error.attempts
+    .filter((a) => a.error !== SKIPPED_RECENTLY)
+    .map((a) => FAILURE_RULES.find(([pattern]) => pattern.test(a.error))?.[1] ?? "STUCK");
+  return FAILURE_ORDER.find((kind) => kinds.includes(kind)) ?? "UNAVAILABLE";
+}
+
 const ATTEMPT_TIMEOUT_MS: Record<string, number> = { gemini: 45_000, ollama: 60_000, anthropic: 100_000 };
 
 /**
@@ -201,8 +233,7 @@ export async function generateWithFallback<T>(
   const tracked = options.cooldowns ?? !options.providers;
   const cooling = (p: AiProvider) => tracked && (cooldowns.get(`${p.name}:${p.model}`) ?? 0) > Date.now();
   const ready = usable.filter((p) => !cooling(p));
-  for (const p of usable.filter(cooling))
-    attempts.push({ provider: p.name, model: p.model, error: "Skipped: refused recently." });
+  for (const p of usable.filter(cooling)) attempts.push({ provider: p.name, model: p.model, error: SKIPPED_RECENTLY });
   const order = ready.length ? ready : usable;
   for (const [index, provider] of order.entries()) {
     if (request.signal?.aborted) throw new AiUnavailableError("AI request cancelled.", attempts);

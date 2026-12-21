@@ -30,7 +30,7 @@
         {
           "name": "flutifer",
           "checks": { "expiryDate.value": "2027-10" },
-          "patterns": { "batchLot.value": "^[HN]ND0361A$", "manufacturer.value": "sava\\s+healthcare" }
+          "patterns": { "batchLot.value": "^NND0361A$", "manufacturer.value": "^sava\\s+healthcare\\s+limited$" }
         }
       ]
     },
@@ -91,7 +91,10 @@
         {
           "name": "meftal",
           "checks": { "batchLot.value": null, "expiryDate.value": null },
-          "patterns": { "manufacturer.value": "blue\\s*cross", "extra:composition": "mefenamic" }
+          "patterns": {
+            "manufacturer.value": "^blue\\s*cross\\s+laboratories\\s+pvt\\.?\\s+ltd",
+            "extra:composition": "^mefenamic acid ip 100 mg$"
+          }
         }
       ]
     },
@@ -143,7 +146,10 @@
         {
           "name": "^$|amoxy?cillin",
           "checks": { "batchLot.value": "A7AEZ002", "expiryDate.value": "2027-10" },
-          "patterns": { "manufacturer.value": "copmed", "extra:composition": "amoxy?cillin.*clavul" }
+          "patterns": {
+            "manufacturer.value": "^copmed pharmaceuticals pvt\\.? ltd\\.?$",
+            "extra:composition": "amoxy?cillin.*clavul"
+          }
         }
       ]
     }

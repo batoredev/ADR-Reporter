@@ -25,6 +25,9 @@ const deno = process.env.DENO_BIN;
 
 export default defineConfig({
   testDir: "tests/e2e",
+  // Playwright empties this folder at every start, so it must not be test-results itself: the accuracy checks keep
+  // their results and the saved model replies there.
+  outputDir: "test-results/playwright",
   // One worker: the tests share one seeded database.
   workers: 1,
   fullyParallel: false,

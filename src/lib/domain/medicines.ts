@@ -4,7 +4,8 @@
 // route a dosage form implies (a nasal spray is used nasally). They are fixed
 // rules, not AI; anything they cannot decide is left for the reporter.
 
-import { ABBREVIATIONS, BRAND_NAMES, GENERIC_NAMES } from "./drug-names";
+import { ABBREVIATIONS, BRAND_NAMES, GENERIC_NAMES, PHRASES } from "./drug-names";
+import { SIMILAR_BRANDS } from "./similar-brands";
 
 /** Other spellings and names of one medicine. */
 const SYNONYMS: Record<string, string> = {
@@ -32,16 +33,64 @@ const SYNONYMS: Record<string, string> = {
   levothyroxin: "levothyroxine",
   thyroxine: "levothyroxine",
   ondansetrone: "ondansetron",
+  analgin: "metamizole",
+  dipyrone: "metamizole",
+  meperidine: "pethidine",
+  aciclovir: "acyclovir",
+  mesalazine: "mesalamine",
+  ciclosporin: "cyclosporine",
+  phenobarbitone: "phenobarbital",
+  thiopentone: "thiopental",
+  suxamethonium: "succinylcholine",
+  benzhexol: "trihexyphenidyl",
+  isoproterenol: "isoprenaline",
+  nicotinamide: "niacinamide",
+  norethindrone: "norethisterone",
+  clomifene: "clomiphene",
+  hydroxycarbamide: "hydroxyurea",
+  colistimethate: "colistin",
+  mecobalamin: "methylcobalamin",
+  glycopyrronium: "glycopyrrolate",
+  zoledronate: "zoledronic",
+  ibandronate: "ibandronic",
+  sulphasalazine: "sulfasalazine",
+  sulphadiazine: "sulfadiazine",
+  sulphadoxine: "sulfadoxine",
+  sulphacetamide: "sulfacetamide",
+  trioxasalen: "trioxsalen",
+  ormeloxifene: "centchroman",
+  "glyceryl-trinitrate": "nitroglycerin",
+  // Misspellings as common as the right name, further off than one slip.
+  clopidrogel: "clopidogrel",
+  atorvastin: "atorvastatin",
+  rosuvastin: "rosuvastatin",
 };
 
 /** Every known way of writing a medicine, mapped to its ingredient key. */
 const KNOWN = new Map<string, string>();
 for (const name of GENERIC_NAMES) KNOWN.set(name, name);
-for (const [name, key] of [...Object.entries(SYNONYMS), ...Object.entries(BRAND_NAMES)]) KNOWN.set(name, key);
-/** Ingredient keys of listed medicines: two different listed medicines are never merged. */
-const LISTED = new Set([...KNOWN.values()].flatMap((key) => key.split("+")));
-/** Names a slip may snap to: listed spellings of 4+ letters (short forms such as "pan" match exactly only). */
-const SNAP_TARGETS = [...KNOWN.keys()].filter((name) => /^[a-z]{4,}$/.test(name));
+for (const [name, key] of [SYNONYMS, PHRASES, BRAND_NAMES].flatMap((list) => Object.entries(list)))
+  KNOWN.set(name, key);
+// What a brand contains is a name of its own: "serratiopeptidase", "povidone iodine".
+for (const part of [...KNOWN.values()].flatMap((key) => key.split("+"))) {
+  const name = part.replace(/ /g, "-");
+  if (!KNOWN.has(name)) KNOWN.set(name, part);
+}
+const BRANDS = new Set(Object.keys(BRAND_NAMES));
+const GENERICS = new Set([...KNOWN.keys()].filter((name) => !BRANDS.has(name)));
+const SHORT_FORMS = new Map(Object.entries(ABBREVIATIONS));
+/** The ingredient key of a name written exactly as it is listed. */
+const listedName = (name: string) => KNOWN.get(name) ?? SHORT_FORMS.get(name);
+/** Ingredients of listed medicines, and brands known to be something else: two different ones are never merged. */
+const LISTED = new Set([...[...KNOWN.values()].flatMap((key) => key.split("+")), ...SIMILAR_BRANDS]);
+/** Combinations sold as one medicine: "paracetamol+tramadol". */
+const COMBINATIONS = new Set([...KNOWN.values()].filter((key) => key.includes("+")));
+/** Minerals, vitamins, insulin and nitrates: the word beside them says which medicine it is ("potassium chloride"). */
+const BASES = new Set(
+  "vitamin iron ferrous ferric calcium zinc magnesium aluminium potassium sodium insulin isosorbide".split(" "),
+);
+/** Beside another ingredient these are only its salt or kind: "diclofenac sodium", "insulin glargine". */
+const SALT_BASES = new Set("calcium zinc magnesium potassium sodium insulin".split(" "));
 
 /** Dosage forms, release types, routes and packaging words that do not identify the medicine. */
 const NOISE = new Set(
@@ -52,7 +101,7 @@ const NOISE = new Set(
     "pessaries sachet sachets granules powder solution soln oral iv im sc sr er xr cr mr dr od bd tds tid qid sos prn hs " +
     "stat ds forte plus duo kid kids paed paediatric pediatric adult dispersible chewable effervescent topical " +
     "mouthwash gargle lozenge lozenges strip strips infusion bottle tube pack sterile ip bp usp ep nf " +
-    "solution oral suspension dry syrup paediatric drops"
+    "solution oral suspension dry syrup paediatric drops po human expectorant"
   ).split(" "),
 );
 
@@ -61,25 +110,45 @@ const SALTS = new Set(
   (
     "hydrochloride hcl sodium potassium sulphate sulfate maleate citrate trihydrate monohydrate dihydrate besylate besilate " +
     "succinate tartrate phosphate acetate bromide mesylate fumarate hyclate disodium dipropionate propionate valerate acid " +
-    "furoate xinafoate trihydrate anhydrous hemihydrate"
+    "furoate xinafoate anhydrous hemihydrate hydrobromide decanoate proxetil axetil medoxomil disoproxil"
   ).split(" "),
 );
 
+/**
+ * Micrograms in one spelling. Keyboards have two signs for micro, U+00B5 and the Greek letter U+03BC, and labels also say
+ * "ug"; a lost sign would turn "100 µg" into 100 g.
+ */
+export const plainMicrograms = (text: string) =>
+  text.replace(/(?<![a-z])(?:[\u00b5\u03bc]g|ug|mcgs|micrograms?)(?![a-z])/gi, "mcg");
+
+/**
+ * The words of a name. A hyphen or digit only separates the strength or variant: "Pan-40", "Dolo650", "Telma AM40",
+ * "Telma H40" (but "vitamin B12"). "C Flox" and "G Flox" are names of their own.
+ */
 const words = (text: string) =>
-  text
+  plainMicrograms(text)
     .toLowerCase()
     .replace(/(\d)([a-z%µ])/g, "$1 $2")
-    // "Pan-40", "Dolo-650": a hyphen before a number only separates the strength.
-    .replace(/([a-z])-(?=\d)/g, "$1 ")
-    .replace(/[^a-z0-9+%µ\s-]/g, " ")
+    .replace(/([a-z]{2,})(\d)/g, "$1 $2")
+    .replace(/\b([ac-pr-z])(\d{2,})/g, "$1 $2")
+    .replace(/[^a-z0-9+%µ\s.]|\.(?!\d)/g, " ")
+    .replace(/\bvit\b/g, "vitamin")
+    .replace(/\b([a-z])\s+flox\b/g, "$1flox")
     .split(/\s+/)
     .filter(Boolean);
 
 const VOWELS = new Set("aeiouy");
 /** Letters that handwriting, typing and reading often swap. */
 const CONFUSED = new Set(["c|s", "c|k", "k|q", "s|z", "i|l", "m|n", "u|v", "i|j", "g|j", "f|v"]);
-const swapCost = (x: string, y: string) =>
-  x === y ? 0 : VOWELS.has(x) && VOWELS.has(y) ? 0.4 : CONFUSED.has(x < y ? `${x}|${y}` : `${y}|${x}`) ? 0.5 : 1;
+/** Letters that sound alike: "Ibubrofen", "Ceftriazone". */
+const SOUND_ALIKE = new Set(["b|p", "d|t", "g|k", "v|w", "x|z"]);
+/** Any other letter in place of the right one is more than a slip: Pridocaine and Jovastatin are brands of their own. */
+const swapCost = (x: string, y: string) => {
+  if (x === y) return 0;
+  if (VOWELS.has(x) && VOWELS.has(y)) return 0.4;
+  const pair = x < y ? `${x}|${y}` : `${y}|${x}`;
+  return CONFUSED.has(pair) ? 0.5 : SOUND_ALIKE.has(pair) ? 0.9 : 1.2;
+};
 /** Cost of a letter written or left out: a vowel or a doubled letter is a slip, other letters are not. */
 const gapCost = (word: string, i: number) => {
   const ch = word[i];
@@ -92,24 +161,65 @@ const gapCost = (word: string, i: number) => {
 /**
  * How far apart two spellings are, counting the slips reporters and readings
  * make as small (e↔a, e↔o, a doubled letter, a dropped final e, c↔s), so
- * "Crosin" is close to "Crocin" and "Cefixim" to "Cefixime".
+ * "Crosin" is close to "Crocin" and "Cefixim" to "Cefixime". Past the limit it
+ * stops counting and answers Infinity.
  */
-export function slipDistance(a: string, b: string): number {
-  const d = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
-  for (let i = 1; i <= a.length; i++) d[i][0] = d[i - 1][0] + gapCost(a, i - 1);
-  for (let j = 1; j <= b.length; j++) d[0][j] = d[0][j - 1] + gapCost(b, j - 1);
-  for (let i = 1; i <= a.length; i++)
+export function slipDistance(a: string, b: string, limit = Infinity): number {
+  const gapsB = Array.from(b, (_, j) => gapCost(b, j));
+  let before: number[] = [];
+  let last = [0];
+  for (let j = 0; j < b.length; j++) last.push(last[j] + gapsB[j]);
+  let lastBest = 0;
+  for (let i = 1; i <= a.length; i++) {
+    const gapA = gapCost(a, i - 1);
+    const row = [last[0] + gapA];
+    let best = row[0];
     for (let j = 1; j <= b.length; j++) {
-      d[i][j] = Math.min(
-        d[i - 1][j] + gapCost(a, i - 1),
-        d[i][j - 1] + gapCost(b, j - 1),
-        d[i - 1][j - 1] + swapCost(a[i - 1], b[j - 1]),
-      );
-      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1])
-        d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 0.6);
+      let cost = Math.min(last[j] + gapA, row[j - 1] + gapsB[j - 1], last[j - 1] + swapCost(a[i - 1], b[j - 1]));
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) cost = Math.min(cost, before[j - 2] + 0.6);
+      row.push(cost);
+      if (cost < best) best = cost;
     }
-  return Math.round(d[a.length][b.length] * 100) / 100;
+    // Two whole rows past the limit: no later cell can come back under it.
+    if (best > limit && lastBest > limit) return Infinity;
+    [before, last, lastBest] = [last, row, best];
+  }
+  return Math.round(last[b.length] * 100) / 100;
 }
+
+/** The different letters of a word, one bit each. Comparing these first spares the full comparison of most words. */
+const lettersOf = (word: string) => {
+  let bits = 0;
+  for (let i = 0; i < word.length; i++) bits |= 1 << (word.charCodeAt(i) - 97);
+  return bits;
+};
+const VOWEL_BITS = lettersOf([...VOWELS].join(""));
+/** How many bits are set. */
+function bitsIn(bits: number): number {
+  let n = bits - ((bits >>> 1) & 0x55555555);
+  n = (n & 0x33333333) + ((n >>> 2) & 0x33333333);
+  return (((n + (n >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
+}
+/** The least a slip can cost for letters that only one of the two words has. */
+const slipOfLetters = (bits: number) => bitsIn(bits & VOWEL_BITS) * 0.3 + bitsIn(bits & ~VOWEL_BITS) * 0.4;
+
+/** Names a slip may snap to: listed spellings of 4+ letters (short forms such as "pan" match exactly only). */
+const SNAP_TARGETS = [...KNOWN.keys()]
+  .filter((name) => /^[a-z]{4,}$/.test(name))
+  .map((name) => ({ name, letters: lettersOf(name) }));
+
+/** Remembers the answer for words already seen, up to a size that keeps a busy server small. */
+function remember<T>(answer: (word: string) => T): (word: string) => T {
+  const seen = new Map<string, T>();
+  return (word) => {
+    if (seen.has(word)) return seen.get(word) as T;
+    if (seen.size >= 5000) seen.clear();
+    const value = answer(word);
+    seen.set(word, value);
+    return value;
+  };
+}
+
 /** The largest slip a name of this length can carry and still be the same medicine. */
 const slipLimit = (length: number) => (length >= 8 ? 1.5 : length >= 5 ? 1 : 0.5);
 
@@ -120,47 +230,144 @@ interface Snap {
   spelling: string;
   cost: number;
 }
-const snapCache = new Map<string, Snap | null>();
-/** A written word as a listed medicine: exact, a short form, or a unique close spelling. */
-function snap(word: string): Snap | null {
-  if (snapCache.has(word)) return snapCache.get(word)!;
-  let result: Snap | null = null;
-  const exact = KNOWN.get(word) ?? ABBREVIATIONS[word];
-  if (exact) result = { key: exact, spelling: word, cost: 0 };
-  else if (/^[a-z]{4,}$/.test(word)) {
-    let best: Snap | null = null,
-      runnerUp = Infinity;
-    for (const name of SNAP_TARGETS) {
-      if (Math.abs(name.length - word.length) > 3) continue;
-      const cost = slipDistance(word, name);
-      const key = KNOWN.get(name)!;
-      if (!best || cost < best.cost) {
-        if (best && best.key !== key) runnerUp = Math.min(runnerUp, best.cost);
-        best = { key, spelling: name, cost };
-      } else if (key !== best.key) runnerUp = Math.min(runnerUp, cost);
-    }
-    // Close to exactly one listed medicine; near two (a look-alike pair) decides nothing.
-    if (best && best.cost <= slipLimit(Math.min(word.length, best.spelling.length)) && runnerUp - best.cost >= 0.5)
-      result = best;
+/**
+ * The largest slip with which a word still is a listed name. Thousands of real brands differ from a listed one by one
+ * consonant (Procin is not Crocin), so for brands and short names only a vowel, a doubled letter or two swapped
+ * letters count.
+ */
+const snapLimit = (target: string, length: number) =>
+  length >= 8 && !BRANDS.has(target) ? 1 : length >= 5 ? 0.6 : 0.5;
+/** How much closer a spelling must be to one medicine than to any other. */
+const CLEAR_LEAD = 0.5;
+/** The listed names within a limit of a written word, closest first. */
+function closeNames(word: string, limit: (name: string) => number): Snap[] {
+  const letters = lettersOf(word);
+  const close: Snap[] = [];
+  for (const { name, letters: its } of SNAP_TARGETS) {
+    const most = limit(name);
+    if (Math.abs(name.length - word.length) > 3) continue;
+    if (slipOfLetters(letters & ~its) > most || slipOfLetters(its & ~letters) > most) continue;
+    const cost = slipDistance(word, name, most);
+    if (cost <= most) close.push({ key: KNOWN.get(name)!, spelling: name, cost });
   }
-  snapCache.set(word, result);
-  return result;
+  return close.sort((a, b) => a.cost - b.cost);
+}
+/** Real words one slip away from a listed name; they are never that medicine misspelt. */
+const REAL_WORDS = new Set("nice noise nose evil mere iran anise electoral retinal pancreatic flexion".split(" "));
+/** A written word as a listed medicine: exact, a short form, or a unique close spelling. */
+const snap = remember((word): Snap | null => {
+  const exact = listedName(word);
+  if (exact) return { key: exact, spelling: word, cost: 0 };
+  if (!/^[a-z]{4,}$/.test(word) || REAL_WORDS.has(word) || SIMILAR_BRANDS.has(word)) return null;
+  const [best] = closeNames(word, (name) => snapLimit(name, Math.min(word.length, name.length)));
+  if (!best) return null;
+  // Close to exactly one listed medicine; near two (a look-alike pair) decides nothing.
+  const rival = closeNames(word, () => best.cost + CLEAR_LEAD).find((n) => n.key !== best.key);
+  return rival && rival.cost - best.cost < CLEAR_LEAD ? null : best;
+});
+
+const isAmount = (w: string) => /^(?:\d+(?:\.\d+)?|mg|mcg|µg|g|gm|ml|iu|units?|%)$/.test(w);
+/**
+ * What can follow a brand and change its contents: "Telma AM", "Ibugesic Plus", "Zerodol MR". Measured on 253,973
+ * Indian products: after "plus", "mr" and nearly every word of one to three letters the contents differ in 60 to 100 of
+ * 100 brands, after "forte" in half of them.
+ */
+const VARIANT =
+  /^(?:plus|forte|gold|trio|cold|cough|flu|spas|combi|beta|clav|lite|total|active?|ultra|relief|kit|[a-z]{1,3}\d?)$/;
+/** Short words that leave the contents as they are: release types and children's packs (the contents differ in fewer than 25 of 100), how it is taken, and print on the pack. */
+const SAME_CONTENTS = new Set(
+  (
+    "sr er xr cr xl la dr ir ds od bd dt odt md ec hs jr kid ped duo new neo aq cd pr es hd ld max " +
+    "tds tid qid qds qd sos prn ac pc iv im sc sl id pv po stat tab cap inj syp liq sol pdr mdi dpi na " +
+    "mg mcg ml kg iu wt rx x for the and with by to in is if on was has had not but are due per via low one two " +
+    "gsk usv jb ltd pvt inc co lab exp mfd mfg mkt lot mrp rs no nos qty ip bp usp"
+  ).split(" "),
+);
+/** Words that are dropped beside an ingredient in a sentence but say that a brand is another product. */
+const CHANGES_A_BRAND = new Set(["plus", "forte", "mr"]);
+const isVariant = (w: string | undefined): w is string =>
+  w !== undefined &&
+  VARIANT.test(w) &&
+  !isAmount(w) &&
+  !SAME_CONTENTS.has(w) &&
+  !SALTS.has(w) &&
+  (!NOISE.has(w) || CHANGES_A_BRAND.has(w));
+/** Variants that are also written after the strength: "Telma 40-H", "Mox 500 CV". */
+const AFTER_STRENGTH = /^(?:h|am|cv|lc|sp|ct|at|mt|ln|av)$/;
+/** "CV" beside an antibiotic is clavulanate ("Mox CV"); beside a statin it is clopidogrel, so it stays as it is. */
+const cvBeside = (ingredients: string[]) => (ingredients.some((i) => /^(?:amoxi|cef)/.test(i)) ? "clavulanate" : "cv");
+
+/** Whether word i says how the medicine is made up, not which it is. "T. Azithro", "C. Amox": so does a single letter before the name. */
+const isFormAt = (all: string[], i: number) =>
+  (NOISE.has(all[i]) && !CHANGES_A_BRAND.has(all[i])) ||
+  Boolean(formWordOf(all[i])) ||
+  (i === 0 && /^[tc]$/.test(all[i]) && all.length > 1);
+
+/** The ingredient key of a listed name of several words: "Telma AM", "Pan D", "T-Bact", "vitamin D3". "Gluconorm G2" is Gluconorm G with its strength. */
+function phraseKey(parts: string[]): string | undefined {
+  const name = parts.join("-");
+  const brand = name.replace(/(?<!\d)\d+$/, "");
+  return listedName(name) ?? (brand.includes("-") && BRANDS.has(brand) ? KNOWN.get(brand) : undefined);
 }
 
-/** The words of a medicine name that identify it: forms, strengths, a leading "T."/"C." and salts removed. */
-function nameWords(part: string): string[] {
+/**
+ * The variant that follows a recognised name at i, and where it ends: "Telma CT", "Pregabalin M", "Telma 80-H". One
+ * that is not listed still says that this is not the plain medicine.
+ */
+function variantAt(all: string[], i: number): { word: string; end: number } | null {
+  // A unit needs a number before it: the G of "Glyciphage G 1" is glimepiride.
+  if (/^gm?$/.test(all[i] ?? "")) return { word: all[i], end: i + 1 };
+  let at = i;
+  while (at < i + 2 && isAmount(all[at] ?? "")) at++;
+  const word = all[at];
+  if (!isVariant(word) || listedName(word) || (at > i && !AFTER_STRENGTH.test(word))) return null;
+  return { word, end: at + 1 };
+}
+
+/** The ingredients one part of a name stands for, read from left to right. */
+function ingredientsOf(part: string): string[] {
   const all = words(part);
-  const kept = all.filter(
-    (w, i) =>
-      !NOISE.has(w) &&
-      !formWordOf(w) &&
-      !/^\d+(\.\d+)?$/.test(w) &&
-      !/^(mg|mcg|µg|g|gm|ml|iu|units?|%|w\/v|w\/w)$/.test(w) &&
-      // "T. Azithro", "C. Amox": a single letter before the name is the dosage form.
-      !(i === 0 && /^[tc]$/.test(w) && all.length > 1),
-  );
-  const withoutSalts = kept.filter((w) => !SALTS.has(w));
-  return withoutSalts.length ? withoutSalts : kept;
+  const bases: string[] = [];
+  const rest: string[] = [];
+  const found: string[] = [];
+  for (let i = 0; i < all.length;) {
+    // The longest listed name that starts here: "Telma AM 40", "Co-trimoxazole", "vitamin D3".
+    let size = Math.min(4, all.length - i);
+    while (size > 1 && !phraseKey(all.slice(i, i + size))) size--;
+    let key = size > 1 ? phraseKey(all.slice(i, i + size)) : undefined;
+    if (!key) {
+      if (isFormAt(all, i) || isAmount(all[i])) {
+        i++;
+        continue;
+      }
+      key = snap(all[i])?.key;
+      const base = key ?? all[i];
+      // "Potassium chloride" is one medicine; in "diclofenac potassium" the mineral is only the salt.
+      if (BASES.has(base) && PARTNERS.has(all[i + 1])) {
+        key = `${base} ${all[i + 1].replace("sulph", "sulf")}`;
+        size = 2;
+      } else if (BASES.has(base) || !key) {
+        (BASES.has(base) ? bases : rest).push(base.replace("sulph", "sulf"));
+        i++;
+        continue;
+      }
+    }
+    i += size;
+    const ingredients = key.split("+");
+    const variant = variantAt(all, i);
+    if (variant) {
+      ingredients.push(variant.word === "cv" ? cvBeside(ingredients) : variant.word);
+      i = variant.end;
+    }
+    found.push(...ingredients);
+  }
+  // Other words beside a recognised name describe the same medicine: "Flutifer (fluticasone)", "Dolo Micro Labs".
+  if (found.length) return [...found, ...bases.filter((b) => !SALT_BASES.has(b))];
+  if (bases.length) return [[...bases, ...rest].join(" ")];
+  // Words without a listed name among them are a name of their own, without its salt. Zorvix Plus is not Zorvix, and
+  // what is in "Trimox CV" besides clavulanate is not known.
+  const name = rest.filter((w) => !SALTS.has(w) && !SAME_CONTENTS.has(w));
+  return rest.length ? [(name.length ? name : rest).join(" ")] : [];
 }
 
 /**
@@ -171,55 +378,52 @@ function nameWords(part: string): string[] {
 export function medicineKey(name: string): string {
   const raw = name
     .toLowerCase()
+    // "e/d" (eye drops), "i/v", "s/c" are not two medicines.
+    .replace(/\b(?:e\/[do]|i\/[vm]|s\/[cl]|p\/o)\b/g, " ")
     .replace(/\s*(?:\+|&|\/|\band\b|\bwith\b)\s*/g, " + ")
     .trim();
-  const direct = KNOWN.get(raw.replace(/[^a-z-]/g, "")) ?? ABBREVIATIONS[raw.replace(/[^a-z-]/g, "")];
+  const direct = listedName(raw.replace(/[^a-z-]/g, ""));
   if (direct) return direct;
-  const ingredients = raw.split("+").flatMap((part) => {
-    const kept = nameWords(part);
-    if (!kept.length) return [];
-    // Hyphenated or spaced brand names: "Pan-D", "Pan D", "Taxim-O".
-    const joined = KNOWN.get(kept.join("-"));
-    if (joined) return joined.split("+");
-    const out: string[] = [];
-    const unresolved: string[] = [];
-    for (const w of kept) {
-      // "Mox CV": CV is clavulanate.
-      if (w === "cv") {
-        out.push("clavulanate");
-        continue;
-      }
-      const s = snap(w);
-      if (s) out.push(...s.key.split("+"));
-      else unresolved.push(w);
-    }
-    // Words next to a recognised ingredient ("Flutifer (fluticasone)", "Paracetamol Suspension IP") describe the
-    // same medicine; they are an ingredient of their own only when nothing else was recognised.
-    if (unresolved.length && !out.length) out.push(unresolved.join(" "));
-    return out;
-  });
+  const ingredients = raw.split("+").flatMap(ingredientsOf);
   return [...new Set(ingredients)].sort().join("+") || raw.replace(/\s+/g, " ");
 }
 
 export type MedicineMatch = "SAME" | "TYPO" | "SIMILAR" | "DIFFERENT";
 
+/** The first word of a name that is not a dosage form. */
+const headOf = (name: string) => {
+  const all = words(name);
+  return all.find((_, i) => !isFormAt(all, i)) ?? "";
+};
+
 /**
  * How two names relate. Readings that are one slip apart are the same
  * medicine; two different listed medicines never are, however close
  * (ampicillin/amoxicillin, prednisone/prednisolone, cefixime/cefuroxime):
- * those are SIMILAR, shown for checking and never merged.
+ * those are SIMILAR, shown for checking and never merged. So are two products
+ * of one brand ("Telma 40" and "Telma AM 40"): one may be the other written short.
  */
 export function compareMedicines(a: string, b: string): MedicineMatch {
   if (!a.trim() || !b.trim()) return "DIFFERENT";
   const x = medicineKey(a).split("+"),
     y = medicineKey(b).split("+");
   if (x.join("+") === y.join("+")) return "SAME";
+  const match = compareIngredients(x, y);
+  const head = headOf(a);
+  return match === "DIFFERENT" && head && head === headOf(b) && !BASES.has(head) ? "SIMILAR" : match;
+}
+
+function compareIngredients(x: string[], y: string[]): MedicineMatch {
   if (x.length !== y.length) return "DIFFERENT";
   const verdicts = x.map((part) => {
     if (y.includes(part)) return "SAME";
     const [other, cost] = y.map((o) => [o, slipDistance(part, o)] as const).sort((p, q) => p[1] - q[1])[0];
     if (LISTED.has(part) && LISTED.has(other)) return cost <= 2.5 ? "SIMILAR" : "DIFFERENT";
+    // "Iron sucrose" and "iron dextran" are two medicines, however alike the words.
+    if (BASES.has(part.split(" ")[0]) && BASES.has(other.split(" ")[0])) return "DIFFERENT";
     const limit = slipLimit(Math.min(part.length, other.length));
+    // A slip of a listed name was already read as that name; what is left is another medicine.
+    if (LISTED.has(part) || LISTED.has(other)) return cost <= limit + 1 ? "SIMILAR" : "DIFFERENT";
     return cost <= limit ? "TYPO" : cost <= limit + 1 ? "SIMILAR" : "DIFFERENT";
   });
   if (verdicts.includes("DIFFERENT")) return "DIFFERENT";
@@ -262,10 +466,97 @@ export function correctMedicineSpelling(name: string): {
 
 /** The strength written in a name, e.g. "500 mg", or null. */
 export function strengthOf(text: string): string | null {
-  const m = text
+  const m = plainMicrograms(text)
     .toLowerCase()
-    .match(/(\d+(?:\.\d+)?)\s*(mg|mcg|µg|g|gm|ml|iu|units?|%)(?:\s*\/\s*(\d*\s*(?:ml|g|dose|puff)))?/);
+    .match(/(?<!\d)(\d+(?:\.\d+)?)\s*(mg|mcg|µg|g|gm|ml|iu|units?|%)(?:\s*\/\s*(\d*\s*(?:ml|g|dose|puff)))?/);
   return m ? `${m[1]} ${m[2]}${m[3] ? `/${m[3].replace(/\s+/g, "")}` : ""}` : null;
+}
+
+/** The dosage form a name or composition states, in plain words, or null when none is written. */
+export function dosageForm(text: string): string | null {
+  const t = text.toLowerCase();
+  const forms: [string, RegExp][] = [
+    ["syrup", /\b(?:syp|syr|syrup|suspension|susp|elixir|oral solution|oral drops)\b/],
+    ["nasal spray", /\bnasal\b|\bspray\b/],
+    ["eye or ear drops", /\b(?:eye|ear|ophthalmic|otic)\b.*\bdrops?\b|\bdrops?\b/],
+    ["inhaler", /\b(?:inhaler|rotacaps?|respules?|mdi|dpi|nebul\w*)\b/],
+    ["injection", /\b(?:inj|injection|vial|amp|ampoule|infusion)\b/],
+    ["cream or ointment", /\b(?:cream|ointment|oint|gel|lotion)\b/],
+    ["capsule", /\b(?:cap|caps|capsules?)\b/],
+    ["tablet", /\b(?:tab|tabs|tablets?|dispersible|chewable)\b/],
+  ];
+  return forms.find(([, pattern]) => pattern.test(t))?.[0] ?? null;
+}
+
+/** How the medicine is given off, or a stronger or children's kind: "Metformin XR" and "Crocin DS" are other products. */
+const KINDS: [RegExp, string][] = [
+  [
+    /(?<![a-z])(?:sr|er|xr|xl|cr|mr|pr|la|retard|(?:sustained|extended|prolonged|controlled|modified)[\s-]+release)(?![a-z])/i,
+    "slow",
+  ],
+  [/(?<![a-z])(?:dsr)(?![a-z])/i, "dsr"],
+  [/(?<![a-z])ds(?![a-z])/i, "ds"],
+  [/(?<![a-z])forte(?![a-z])/i, "forte"],
+  [/(?<![a-z])plus(?![a-z])/i, "plus"],
+  [/(?<![a-z])(?:kids?|paed\w*|pediatric|junior)(?![a-z])/i, "child"],
+];
+/** Water in the salt, or the word "acid", does not make another product. */
+const NO_SALT = /^(?:acid|\w*hydrate|anhydrous)$/;
+const SALT_SPELLING: Record<string, string> = { hcl: "hydrochloride", sulfate: "sulphate", besilate: "besylate" };
+const saltsOf = (name: string) =>
+  (name.toLowerCase().match(/[a-z]+/g) ?? [])
+    .filter((w) => SALTS.has(w) && !NO_SALT.test(w))
+    .map((w) => SALT_SPELLING[w] ?? w);
+/** Every strength in a name, in milligrams where it is a weight: "Dolo650", "1 g", "500 mg + 62.5 mg". */
+function amountsOf(name: string): number[] {
+  const text = plainMicrograms(name)
+    .toLowerCase()
+    // "10 tablets", "15's", "1-0-1" and "per 5 ml" are no strength; nor is the number of "B12".
+    .replace(/\d+\s*(?:'s\b|x\s*\d+|tab\w*|cap\w*|strips?|sachets?|doses?|md\b|pieces|pcs)/g, " ")
+    .replace(/\d+(?:\s*-\s*\d+){2,}/g, " ")
+    .replace(/(?:\/|\bper\b)\s*\d*(?:\.\d+)?\s*(?:ml|g|dose|puff|spray)\b/g, " ")
+    .replace(/(?<![a-z])[bdk]-?\d{1,2}(?![\d.])/g, " ");
+  return [...text.matchAll(/(\d+(?:\.\d+)?)\s*(mcg|gm?(?![a-z]))?/g)].map(
+    (m) => Number(m[1]) * (m[2] === "mcg" ? 0.001 : m[2] ? 1000 : 1),
+  );
+}
+const brandsOf = (name: string) =>
+  (
+    correctMedicineSpelling(name)
+      .name.toLowerCase()
+      .match(/[a-z]+/g) ?? []
+  ).filter((w) => BRANDS.has(w));
+/** Forms measured in drops, puffs or a layer on the skin: "Ciplox 500" is not the eye drops. */
+const NOT_IN_MILLIGRAMS = new Set(["eye or ear drops", "nasal spray", "inhaler", "cream or ointment"]);
+/**
+ * Two names of one medicine that tell two products: another strength ("Dolo 500", "Dolo 650"), salt ("metoprolol
+ * tartrate", "... succinate"), form ("diclofenac gel", "diclofenac 50 mg") or brand, or slow release and not. What only
+ * one name leaves out is no difference, but for the kind of product: it changes the dose.
+ */
+export const differentProducts = (a: string, b: string): boolean => productDifference(a, b) !== null;
+
+/** What makes two names of one medicine two products, the first found in this order, or null when nothing does. */
+export function productDifference(a: string, b: string): "form" | "brand" | "kind" | "salt" | "strength" | null {
+  const [f, g] = [dosageForm(a), dosageForm(b)];
+  if (f && g && f !== g) return "form";
+  const inMilligrams = (form: string | null, name: string) => !form && amountsOf(name).some((n) => n >= 1);
+  if ((f && NOT_IN_MILLIGRAMS.has(f) && inMilligrams(g, b)) || (g && NOT_IN_MILLIGRAMS.has(g) && inMilligrams(f, a)))
+    return "form";
+  const [c, d] = [brandsOf(a), brandsOf(b)];
+  if (c.length && d.length && !c.some((brand) => d.includes(brand))) return "brand";
+  const kinds = (name: string) => KINDS.flatMap(([words, kind]) => (words.test(name) ? [kind] : [])).join();
+  if (kinds(a) !== kinds(b)) return "kind";
+  const [x, y] = [saltsOf(a), saltsOf(b)];
+  if (x.length && y.length && !x.some((salt) => y.includes(salt))) return "salt";
+  const [p, q] = [amountsOf(a), amountsOf(b)];
+  const [few, many] = p.length <= q.length ? [p, q] : [q, p];
+  if (!few.length) return null;
+  const near = (n: number, m: number) => Math.abs(n - m) < 1e-6;
+  // "Augmentin 625" is 500 mg + 125 mg.
+  const total = many.reduce((sum, n) => sum + n, 0);
+  return !few.every((n) => many.some((m) => near(n, m))) && !(few.length === 1 && near(few[0], total))
+    ? "strength"
+    : null;
 }
 
 /** Of several names for one medicine, the most informative one (with strength and form). */
@@ -336,8 +627,11 @@ export function isFormWord(token: string, word: string): boolean {
   const t = token.toLowerCase();
   if (t === word || MISSPELT[word]?.includes(t)) return true;
   if (word.length < 6 || t.length < 5 || LOOK_ALIKES.has(t)) return false;
-  const distance = typoDistance(t, word);
-  return distance <= 1 || (word.length >= 11 && distance <= 2);
+  const slips = word.length >= 11 ? 2 : 1;
+  // One slip adds or drops at most one letter.
+  const [a, b] = [lettersOf(t), lettersOf(word)];
+  if (Math.abs(t.length - word.length) > slips || bitsIn(a & ~b) > slips || bitsIn(b & ~a) > slips) return false;
+  return typoDistance(t, word) <= slips;
 }
 
 /** Form words that are corrected in names and ignored when matching medicines. */
@@ -486,7 +780,7 @@ export function normalizeRoute(value: string): string {
 // not relevant).
 
 /** Words that can stand next to a form or strength but are not medicine names. */
-const NOT_NAMES = new Set(
+export const NOT_NAMES = new Set(
   (
     "the this that these those with from some many more most much also used uses using took take takes taking taken " +
     "given give gave giving start started starting stop stopped daily twice thrice once then than after before about " +
@@ -502,26 +796,34 @@ const NOT_NAMES = new Set(
     "itching itchy swelling reaction symptoms test tests result results level levels count blood urine serum every"
   ).split(" "),
 );
-/** First words that belong to a two-word name ("Insulin glargine", "Sodium valproate"). */
-const NAME_PREFIXES = new Set(
-  "insulin vitamin iron ferric ferrous folic calcium magnesium zinc sodium potassium human isosorbide".split(" "),
+/** More such words, met in hospital notes: looks, actions, places, tests and kinds of medicine. */
+const NOT_MEDICINES = new Set(
+  (
+    "white yellow pink blue green orange brown black grey gray purple coloured colored small large round oval long short " +
+    "unknown unnamed unidentified unspecified generic brand branded local plain similar different various several certain " +
+    "loading maintenance initial final slow rapid bolus push depot empty whole crushed broken expired " +
+    "site sites area skin body face chest back limb limbs hand hands arm arms thigh trunk scalp mouth lips " +
+    "doctor nurse hospital clinic pharmacy shop store ward mother father wife husband child baby infant woman female male " +
+    "output input intake loss fluid fluids water milk juice volume drain aspirate oxygen alcohol tobacco diet food " +
+    "saturation sats spo fraction burns dehydration sgot sgpt serum plasma amylase lipase phosphatase ferritin troponin " +
+    "eosinophils eosinophil neutrophils neutrophil lymphocytes lymphocyte monocytes basophils haematocrit hematocrit " +
+    "leucocytes leukocytes reticulocytes sodium potassium chloride bicarbonate calcium magnesium phosphate glycated " +
+    "antihistamine antihistamines antihypertensive antihypertensives antidiabetic antidiabetics anticonvulsant " +
+    "anticonvulsants antiepileptic antiepileptics antacid antacids antipyretic antipyretics antiemetic antiemetics " +
+    "antifungal antifungals antiviral antivirals antimalarial antimalarials antitubercular anticoagulant anticoagulants " +
+    "antiplatelet antidepressant antidepressants antipsychotic antipsychotics antiretroviral antispasmodic antiseptic " +
+    "analgesic analgesics sedative sedatives diuretic diuretics laxative laxatives bronchodilator bronchodilators " +
+    "bisphosphonate bisphosphonates vaccine vaccines hormone hormones hormonal topical systemic oral iron difficile " +
+    // "Conjunctival injection" is a red eye
+    "conjunctival scleral episcleral ciliary circumcorneal lipo acute chronic routine quick treat exceeds"
+  ).split(" "),
 );
-const UNITS = new Set(["mg", "mcg", "µg", "gm", "g", "ml", "iu", "unit", "units", "%"]);
-const PREFIX_FORMS = [
-  "tab",
-  "tabs",
-  "tablet",
-  "cap",
-  "caps",
-  "capsule",
-  "inj",
-  "injection",
-  "syp",
-  "syr",
-  "syrup",
-  "susp",
-];
-const PREFIX_FORMS_TOO = ["oint", "ointment", "cream", "gel"];
+/** What ordinary words end in, "received 500 mg", "saturation 88%", and where an injection goes, "intradermal". */
+const ENGLISH_ENDING =
+  /(?:ing|ly|[ts]ion|ness|ment|ity|[ae]nce|ous|ful|less|[^m]ed)$|^(?:intra|retro|peri|epi|sub).*(?:al|ar|ic)$|-inflammatory$/;
+const UNITS = new Set(["mg", "mcg", "\u00b5g", "\u03bcg", "ug", "gm", "gms", "g", "ml", "iu", "unit", "units", "%"]);
+/** Short forms written before a name; what follows is a name even when it is not a listed one ("Tab. Zorvix"). */
+const SHORT_FORMS_BEFORE = new Set("tab tabs cap caps inj syp syr susp oint inf neb".split(" "));
 const FORMS: string[][] = [
   ["nasal", "spray"],
   ["nasal", "drops"],
@@ -571,117 +873,323 @@ const FORMS: string[][] = [
     "infusion",
   ].map((w) => [w]),
 ];
-const NEGATED = /\b(?:no|not|never|without|denies|denied|didn'?t|did not|nor|avoid(?:ed)?)\b[^.;,]*$/i;
-
-type Token = { text: string; lower: string; start: number; end: number };
-const isFormToken = (t: Token | undefined) =>
-  Boolean(t) &&
-  [...FORMS.flat(), ...PREFIX_FORMS, ...PREFIX_FORMS_TOO, "nostril", "nostrils", "solution"].some((w) =>
-    isFormWord(t!.lower, w),
-  );
-const isNameToken = (t: Token | undefined) =>
-  Boolean(t) &&
-  /^[a-z][a-z-]{3,}$/.test(t!.lower) &&
-  !NOT_NAMES.has(t!.lower) &&
-  !NOISE.has(t!.lower) &&
-  !SALTS.has(t!.lower) &&
-  !LOOK_ALIKES.has(t!.lower) &&
-  !isFormToken(t);
+const FORM_TOKENS = [...new Set([...FORMS.flat(), ...SHORT_FORMS_BEFORE, "nostril", "nostrils", "solution"])];
+/** Any dosage form or route word, misspellings included. "Intravenous infusion" names no medicine. */
+const isFormOrRoute = remember((word) =>
+  [...FORM_TOKENS, ...ROUTE_RULES.flatMap((r) => r.words)].some((w) => isFormWord(word, w)),
+);
+const isNameWord = remember(
+  (word) =>
+    /^[a-z][a-z-]{3,}$/.test(word) &&
+    ![NOT_NAMES, NOISE, SALTS, LOOK_ALIKES].some((list) => list.has(word)) &&
+    (Boolean(listedName(word)) || (!NOT_MEDICINES.has(word) && !isFormOrRoute(word))),
+);
 
 /** Common words that are also listed ingredients; they are not taken for medicines on their own. */
 const PLAIN_WORDS = new Set(
   "iron zinc calcium vitamin magnesium potassium sodium folic lithium insulin oxygen".split(" "),
 );
+/** Brands and short forms that are also ordinary words; they need a form or a number ("Metro 400"). */
+const ALSO_WORDS = new Set(["metro", "sumo", "mero"]);
 /** A listed medicine name written on its own: exact (4+ letters), or a slip in a name of 6+ letters. */
 function knownOnItsOwn(word: string): boolean {
-  if (word.length < 4 || PLAIN_WORDS.has(word) || NOT_NAMES.has(word)) return false;
-  const s = snap(word);
-  return Boolean(s && (s.cost === 0 || (word.length >= 6 && s.cost <= 0.5)));
+  if (PLAIN_WORDS.has(word) || NOT_NAMES.has(word) || ALSO_WORDS.has(word)) return false;
+  const s = word.length > 3 ? snap(word) : null;
+  if (s) return s.cost === 0 || (word.length >= 6 && s.cost <= 0.5);
+  // "piperacillin-tazobactam", "telma-ct"
+  const parts = word.split("-");
+  return parts.length > 1 && parts.every((p, k) => (k > 0 && p.length <= 3) || knownOnItsOwn(p));
+}
+/** Short forms that are a medicine wherever they stand. Others ("inh", also an inhaler) need capitals, a form or a number. */
+const CLEAR_SHORT_FORMS = new Set(["pcm", "hcq", "mtx", "ctz"]);
+/** First words of the listed names that are written as several words. */
+const PHRASE_STARTS = new Set(
+  [...KNOWN.keys(), ...SHORT_FORMS.keys()].filter((name) => name.includes("-")).map((name) => name.split("-")[0]),
+);
+/** Words that make a medicine's name with a mineral before them: "potassium chloride", "iron sucrose". */
+const PARTNERS = new Set(
+  (
+    "chloride sulphate sulfate gluconate carbonate bicarbonate citrate lactate phosphate acetate fumarate ascorbate " +
+    "hydroxide oxide iodide sucrose dextran carboxymaltose isomaltoside nitroprusside cromoglycate stibogluconate " +
+    "picosulfate picosulphate dinitrate mononitrate"
+  ).split(" "),
+);
+/** Words for a release type, strength or variant, kept in the name: "Glycomet SR 500", "Augmentin Duo", "Olmezest Beta". */
+const MODIFIERS = new Set(
+  "sr er xr cr mr xl la ds dt md ir forte plus duo advance gold trio spas beta clav kit".split(" "),
+);
+/** Variants that are also ordinary words; they need a capital ("Crocin Cold"). */
+const CAPITAL_MODIFIERS = new Set("cold cough flu total active relief ultra lite".split(" "));
+/** Short words and hospital shorthand that can follow a medicine in a sentence and are not a variant of it. */
+const SMALL_WORDS = new Set(
+  (
+    "a i x an as at be by do go he if in is it me my nor not of on or so to up us we and are all any ago ask bad but can " +
+    "day did due end etc few for get got had has her him his how its let may now off old one our out own per put ran run " +
+    "sat saw say see set she sit six ten the too two use via was way who why yes yet you am pm " +
+    "ecg eeg mri xr usg icu opd ipd ot er hb hr rr cbc lft rft kft dm htn ckd cad tb hiv uti pt pts dr mr mrs ms adr " +
+    "hx dx tx sx yr yrs wk wks hrs min sec"
+  ).split(" "),
+);
+
+/** The same line, with nothing but spaces between; a hyphen may join a name to its strength or variant. */
+const SPACE = /^[^\S\n]*$/;
+const JOIN = /^[^\S\n]*-?[^\S\n]*$/;
+/** "Tab. Dolo", "Inj: Avil". After a whole word a dot ends the sentence: "took one tablet. Crocin". */
+const AFTER_SHORT_FORM = /^[^\S\n]*[.:-]?[^\S\n]*$/;
+const WITH = /^[^\S\n]*[+/&][^\S\n]*$/;
+/** A test result, not a strength: "1.2 mg/dl", "8 mg%", "40 IU/L". */
+const TEST_RESULT = /^\s*(?:%|(?:\/|per\b)\s*(?:d?l|litre|liter|100)\b)/i;
+/** A number that counts something, not a strength: "crocin 10 days", "pan 10 times", "crocin 10/12/2026". */
+const COUNTED =
+  /^[^\S\n]*(?:(?:-|–|to)[^\S\n]*\d+[^\S\n]*)?(?:[/:%]|(?:days?|d|weeks?|wks?|months?|mths?|years?|yrs?|hours?|hrs?|h|minutes?|mins?|times|doses?|strips?|puffs?|drops?|sprays?|pills?|am|pm|st|nd|rd|th|meq|mmol|kg|o'?clock)\b)/i;
+const COUNTED_TABLETS = /^[^\S\n]*(?:tabs|tablets|caps|capsules)\b/i;
+
+/** "No", "not taking any", "denies use of", right before a medicine: it was not taken. */
+const NOT_TAKEN = new RegExp(
+  "(?:^|[^a-z-])(?:no|not|never|without|den(?:y|ies|ied|ying)|refus(?:es?|ed|ing)|declin(?:es?|ed|ing)|nor|neither|avoid(?:s|ed|ing)?|(?:did|does|do|has|have|had|was|were|is)n'?t)" +
+    "(?:[^\\S\\n]+(?:any|other|the|a|an|of|to|known|h/o|history|use[ds]?|using|taking|take[ns]?|took|intake|given?|gave|giving|" +
+    "receiv(?:e|ed|ing)|had|has|have|having|been|being|be|ever|even|yet|on|started?|prescribed|administered|advised|" +
+    "(?:allerg(?:y|ies|ic)|reactions?|(?:hyper)?sensitiv(?:e|ity)|expos(?:ed|ure))[^\\S\\n]+to|" +
+    "(?:medicines?|medications?|drugs?)[^\\S\\n]+(?:like|such[^\\S\\n]+as|including)|additional|concomitant|" +
+    "her|his|him|she|he|it|currently|regular(?:ly)?|oral|iv|im))*[^\\S\\n]*$",
+  "i",
+);
+const WAS = "(?:(?:was|were|is|are|(?:has|have|had) been) )?";
+/** "... was not given", "... was advised but not given", "... but the patient did not take it", right after a medicine. */
+const NOT_GIVEN = new RegExp(
+  (
+    `^ *[-–:]? *${WAS}(?:(?:advised|prescribed|offered|planned|suggested|recommended|ordered),? )?` +
+    `(?:(?:but|and) (?:(?:the )?(?:patient|pt|she|he|they) )?)?${WAS}` +
+    "(?:(?:not|never|wasn'?t|weren'?t) (?:been )?" +
+    "(?:given|taken|used|started|prescribed|administered|advised|received|consumed|bought)\\b|" +
+    "(?:(?:did not|didn'?t|never) (?:take|took|taken|use|used|start|started|receive|received|buy|bought)(?: it)?|" +
+    "refused|declined)(?= *(?:$|[.;,\\n]|by )))"
+  )
+    // A space stands for any white space within the line.
+    .replace(/ \*/g, "[^\\S\\n]*")
+    .replace(/ /g, "[^\\S\\n]+"),
+  "i",
+);
+/** "Not given again", "never took it before": it was taken, so it belongs in the report. */
+const TAKEN_ONCE =
+  /^[^.;,\n]{0,20}?\b(?:again|further|any[^\S\n]?more|before|earlier|previously|after|since|thereafter|later|regularly|properly|daily)\b/i;
+const OR = /^[^\S\n]*,?[^\S\n]*(?:or|nor|\/)[^\S\n]*$/i;
+const AND = /^[^\S\n]*(?:and|&|\+)[^\S\n]*$/i;
+const COMMA = /^[^\S\n]*,[^\S\n]*$/;
+
+type Token = { text: string; lower: string; start: number; end: number };
+const firstPart = (lower: string) => (lower === "vit" ? "vitamin" : lower.split("-")[0]);
+
+/**
+ * Every medicine written in a text, in order, and whether the text says that it was taken. `named`: names no list
+ * knows, as the AI read them.
+ */
+function mentionsIn(text: string, named: string[] = []): { quote: string; at: number; taken: boolean }[] {
+  const tokens: Token[] = [
+    ...text.matchAll(
+      // "60,000", "0.5", "T-Bact", and "cefixime" of "cefixime-induced".
+      /\d{1,3}(?:,\d{2})*,\d{3}(?!\d)|\d+(?:\.\d+)?|[A-Za-zµ]+(?:-(?!(?:induced|related|associated|containing|based|free|allergic|resistant|sensitive)\b)[A-Za-z]+)*|%/gi,
+    ),
+  ].map((m) => ({ text: m[0], lower: m[0].toLowerCase(), start: m.index ?? 0, end: (m.index ?? 0) + m[0].length }));
+  const shouted = !/[a-z]/.test(text);
+  /** Whether token i is directly followed by the next one. */
+  const follows = (i: number, gap = SPACE) =>
+    i >= 0 && i + 1 < tokens.length && gap.test(text.slice(tokens[i].end, tokens[i + 1].start));
+  const rest = (i: number) => text.slice(tokens[i].end, tokens[i].end + 60);
+  const isNumber = (i: number) => /^\d/.test(tokens[i]?.text ?? "");
+  /** Tokens taken by a strength at i ("500 mg", "60,000 IU"). */
+  const strengthAt = (i: number) =>
+    isNumber(i) && follows(i) && UNITS.has(tokens[i + 1].lower) && !TEST_RESULT.test(rest(i + 1)) ? 2 : 0;
+  /** A bare number after a name is its strength ("Dolo 650", "Pan-40"). One digit only counts for glimepiride, which comes in 1 to 4 mg. */
+  const numberAt = (i: number, name: string) =>
+    (/^\d{2,4}$/.test(tokens[i]?.text ?? "") ||
+      (/^[1-4]$/.test(tokens[i]?.text ?? "") && medicineKey(name).includes("glimepiride"))) &&
+    !COUNTED.test(rest(i)) &&
+    !(Number(tokens[i].text) <= 30 && COUNTED_TABLETS.test(rest(i)))
+      ? 1
+      : 0;
+  /** Tokens taken by a dosage form at i ("nasal spray", "nassal spary", "tablets"). */
+  const formAt = (i: number) => {
+    if (!tokens[i] || !isFormOrRoute(tokens[i].lower)) return 0;
+    const form = FORMS.find((f) =>
+      f.every((w, k) => tokens[i + k] && isFormWord(tokens[i + k].lower, w) && (k === 0 || follows(i + k - 1))),
+    );
+    return form?.length ?? 0;
+  };
+  /** The longest listed name of several words at i: "Telma AM", "Vitamin D3", "Pan D". */
+  const phraseAt = (i: number) => {
+    if (!PHRASE_STARTS.has(firstPart(tokens[i].lower))) return 0;
+    const gap = tokens[i].lower === "vit" ? AFTER_SHORT_FORM : JOIN;
+    let last = i;
+    while (last < i + 3 && follows(last, gap)) last++;
+    for (; last > i; last--) if (phraseKey(words(text.slice(tokens[i].start, tokens[last].end)))) return last - i + 1;
+    return 0;
+  };
+  /** The medicine name at i: the tokens it takes, whether it is a listed one, and whether it needs no form or strength. */
+  const nameAt = (i: number): { size: number; listed: boolean; alone: boolean } | null => {
+    const token = tokens[i];
+    if (!token || !/^[a-z]/.test(token.lower)) return null;
+    const { lower } = token;
+    const next = follows(i) ? tokens[i + 1].lower : "";
+    const paired = BASES.has(lower) && (PARTNERS.has(next) || (LISTED.has(next) && !BASES.has(next)));
+    let size = phraseAt(i) || (paired ? 2 : 0),
+      listed = true,
+      // "Vitamin D" alone can be a test; so can the salts in "serum sodium potassium chloride".
+      alone = paired
+        ? !(follows(i - 1) && (BASES.has(tokens[i - 1].lower) || tokens[i - 1].lower === "serum"))
+        : !PLAIN_WORDS.has(firstPart(lower));
+    if (!size) {
+      size = 1;
+      if (lower.length <= 3) {
+        if (lower.length < 2 || !listedName(lower)) return null;
+        alone = CLEAR_SHORT_FORMS.has(lower) || (/^[A-Z]{3}$/.test(token.text) && lower !== "pan");
+      } else {
+        if (!isNameWord(lower) && !BASES.has(lower)) return null;
+        listed = Boolean(snap(lower));
+        alone = knownOnItsOwn(lower);
+      }
+      // "Telma CT", "Glycomet SR 500": the variant is part of the name. So is "Amoxycillin CV".
+      const after = follows(i, JOIN) ? tokens[i + 1] : undefined;
+      const numbered = Boolean(after && follows(i + 1, JOIN) && isNumber(i + 2));
+      // After a generic name only capitals before a strength are: "Telmisartan H 40".
+      const extra =
+        GENERICS.has(lower) && after?.lower !== "cv" && !(numbered && !shouted && /^[A-Z]{1,3}$/.test(after!.text))
+          ? undefined
+          : after;
+      if (
+        extra &&
+        (MODIFIERS.has(extra.lower)
+          ? !(extra.lower === "plus" && follows(i + 1) && nameAt(i + 2)?.listed)
+          : CAPITAL_MODIFIERS.has(extra.lower)
+            ? /^[A-Z]/.test(extra.text) && !shouted
+            : /^[a-z]{1,3}$/.test(extra.lower) &&
+              (numbered || (/^[A-Z]+$/.test(extra.text) && !shouted && text[extra.end] !== ".")) &&
+              !/^[^\S\n]*scan\b/i.test(rest(i + 1)) &&
+              ![SMALL_WORDS, SAME_CONTENTS, NOISE, UNITS].some((list) => list.has(extra.lower)))
+      )
+        size++;
+    }
+    // "Metoprolol succinate", "Folic acid"
+    while (follows(i + size - 1) && SALTS.has(tokens[i + size].lower) && !BASES.has(tokens[i + size].lower)) size++;
+    return { size, listed, alone };
+  };
+  /** The end of a listed combination that starts at i: "Amoxicillin + Clavulanate", "Paracetamol/Tramadol". */
+  const combinationEnd = (i: number, nameEnd: number) => {
+    let end = nameEnd,
+      best = nameEnd;
+    for (let parts = 1; parts < 4; parts++) {
+      const at = end + (follows(end - 1) ? strengthAt(end) : 0);
+      const partner = follows(at - 1, WITH) ? nameAt(at) : null;
+      if (!partner) break;
+      end = at + partner.size;
+      if (COMBINATIONS.has(medicineKey(text.slice(tokens[i].start, tokens[end - 1].end)))) best = end;
+    }
+    return best;
+  };
+  /** The end of a medicine mention that starts at i, or 0. */
+  const mentionEnd = (i: number): number => {
+    const token = tokens[i];
+    // "Tab. Dolo", "T. Metformin", "Eye drops Moxifloxacin": the form can come first.
+    const short = SHORT_FORMS_BEFORE.has(token.lower) || (/^[TC]$/.test(token.text) && text[token.end] === ".");
+    const before = short ? 1 : formAt(i);
+    const at = i + before;
+    if (before && !follows(at - 1, short ? AFTER_SHORT_FORM : SPACE)) return 0;
+    const name = nameAt(at);
+    if (!name) return 0;
+    let end = combinationEnd(at, at + name.size);
+    const strength = follows(end - 1, JOIN) ? strengthAt(end) : 0;
+    const number =
+      !strength && (name.listed || before) && follows(end - 1, JOIN)
+        ? numberAt(end, text.slice(tokens[at].start, tokens[end - 1].end))
+        : 0;
+    end += strength + number;
+    // "Telma 40-H"
+    if (strength + number && name.listed && !shouted && follows(end - 1, JOIN))
+      if (AFTER_STRENGTH.test(tokens[end].lower) && /^[A-Z]+$/.test(tokens[end].text)) end++;
+    // In "Dolo tab Pan 40" the form belongs to the next name.
+    const form =
+      follows(end - 1) && !(SHORT_FORMS_BEFORE.has(tokens[end].lower) && follows(end) && nameAt(end + 1)?.listed)
+        ? formAt(end)
+        : 0;
+    if (!name.listed) {
+      // An ordinary word beside a form or number is not a name; "injection site" needs more than the form.
+      const word = tokens[at];
+      if (ENGLISH_ENDING.test(word.lower) && !(short && /^[A-Z]/.test(word.text))) return 0;
+      if (before && !short && !strength && !/^[A-Z][a-z]/.test(word.text)) return 0;
+      if (!before && !form && tokens[end - 1].text === "%") return 0;
+    }
+    // "Dolo 650" is a medicine; "sodium 130" a test result.
+    const numbered = number && name.listed && !PLAIN_WORDS.has(firstPart(tokens[at].lower));
+    return before || name.alone || strength || form || numbered ? end + form : 0;
+  };
+
+  const found: { start: number; end: number }[] = [];
+  for (let i = 0; i < tokens.length;) {
+    const end = mentionEnd(i);
+    if (end) found.push({ start: tokens[i].start, end: tokens[end - 1].end });
+    i = end || i + 1;
+  }
+  for (const name of named) {
+    const start = text.toLowerCase().indexOf(name.toLowerCase());
+    const end = start + name.length;
+    if (name.trim() && start >= 0 && !found.some((f) => start < f.end && end > f.start)) found.push({ start, end });
+  }
+  found.sort((a, b) => a.start - b.start);
+
+  const between = found.map((f, k) => (k + 1 < found.length ? text.slice(f.end, found[k + 1].start) : "\n"));
+  const notTaken = found.map(
+    (f) =>
+      NOT_TAKEN.test(text.slice(Math.max(0, f.start - 80), f.start)) && !TAKEN_ONCE.test(text.slice(f.end, f.end + 40)),
+  );
+  const notGiven = found.map((f, k) => {
+    const said = text.slice(f.end, f.end + 80).match(NOT_GIVEN)?.[0];
+    // "Gave cetirizine but not given avil" says it of the next medicine.
+    if (said === undefined || (k + 1 < found.length && !between[k].slice(said.length).trim())) return false;
+    return !TAKEN_ONCE.test(text.slice(f.end + said.length, f.end + said.length + 40));
+  });
+  // One "no" covers a list: "no paracetamol, ibuprofen or aspirin"; so does "... and ibuprofen were not given".
+  found.forEach((_, k) => {
+    if (!notTaken[k]) return;
+    let last = k;
+    while (COMMA.test(between[last])) last++;
+    if (OR.test(between[last]) || (last === k && AND.test(between[k]))) notTaken.fill(true, k, last + 2);
+  });
+  for (let k = found.length - 1; k > 0; k--)
+    if (notGiven[k] && (AND.test(between[k - 1]) || OR.test(between[k - 1]))) notGiven[k - 1] = true;
+
+  return found.map((f, k) => ({
+    quote: text.slice(f.start, f.end),
+    at: f.start,
+    taken: !notTaken[k] && !notGiven[k],
+  }));
 }
 
 /**
  * Medicine names written with a dosage form or strength, or a listed name on its own, as { name, quote }.
  * Deliberately narrow: a bare word with no form or strength is left to the AI
- * reading, and negated mentions ("no paracetamol tablets") are ignored. The
+ * reading, and medicines that were not taken ("no paracetamol tablets") are ignored. The
  * name has misspelt form words corrected; the quote is as written.
  */
 export function findMedicineMentions(text: string): { name: string; quote: string }[] {
-  const tokens: Token[] = [...text.matchAll(/\d+(?:\.\d+)?|[A-Za-zµ][A-Za-z-]*|%/g)].map((m) => ({
-    text: m[0],
-    lower: m[0].toLowerCase(),
-    start: m.index ?? 0,
-    end: (m.index ?? 0) + m[0].length,
-  }));
-  const gap = (a: Token, b: Token | undefined, allowDot = false) =>
-    Boolean(b) && (allowDot ? /^\s*\.?\s*$/ : /^\s*$/).test(text.slice(a.end, b!.start));
-  /** Tokens taken by a strength at i ("500 mg", "1 g"); lab concentrations such as "mg/dl" are not strengths. */
-  const strengthAt = (i: number) =>
-    /^\d/.test(tokens[i]?.text ?? "") &&
-    UNITS.has(tokens[i + 1]?.lower ?? "") &&
-    gap(tokens[i], tokens[i + 1]) &&
-    !/^\s*\/\s*d?l\b/i.test(text.slice(tokens[i + 1].end))
-      ? 2
-      : 0;
-  /** Tokens taken by a dosage form at i ("nasal spray", "nassal spary", "tablets"). */
-  const formAt = (i: number) => {
-    for (const form of FORMS)
-      if (
-        form.every(
-          (w, k) =>
-            tokens[i + k] && isFormWord(tokens[i + k].lower, w) && (k === 0 || gap(tokens[i + k - 1], tokens[i + k])),
-        )
-      )
-        return form.length;
-    return 0;
-  };
-  const found: { quote: string; at: number }[] = [];
-  const add = (from: number, to: number) => {
-    let start = tokens[from].start;
-    if (NEGATED.test(text.slice(Math.max(0, start - 40), start))) return;
-    // Include a first word that belongs to the name ("Sodium valproate 200 mg").
-    const before = tokens[from - 1];
-    if (before && NAME_PREFIXES.has(before.lower) && gap(before, tokens[from])) start = before.start;
-    found.push({ quote: text.slice(start, tokens[to].end).trim(), at: start });
-  };
-  /** A bare number right after a name is part of it ("Dolo 650", "Metformin 500"). */
-  const numberAt = (i: number) =>
-    /^\d{2,4}$/.test(tokens[i]?.text ?? "") && gap(tokens[i - 1], tokens[i]) && !UNITS.has(tokens[i + 1]?.lower ?? "")
-      ? 1
-      : 0;
-  tokens.forEach((token, i) => {
-    // "T. Metformin", "C. Amox": a capital T or C with a dot is "Tab." or "Cap."
-    if (/^[TC]$/.test(token.text) && text[token.end] === "." && isNameToken(tokens[i + 1])) {
-      const strength = gap(tokens[i + 1], tokens[i + 2]) ? strengthAt(i + 2) || numberAt(i + 2) : 0;
-      add(i, i + 1 + strength);
-      return;
-    }
-    // "Inj. Ceftriaxone 1 g", "Tab. Dolo"
-    if (
-      [...PREFIX_FORMS, ...PREFIX_FORMS_TOO].some((w) => isFormWord(token.lower, w)) &&
-      isNameToken(tokens[i + 1]) &&
-      gap(token, tokens[i + 1], true)
-    ) {
-      const strength = gap(tokens[i + 1], tokens[i + 2]) ? strengthAt(i + 2) : 0;
-      add(i, i + 1 + strength);
-      return;
-    }
-    if (!isNameToken(token)) return;
-    // "Fluticasone nasal spray", "Amoxycillin 500mg caps", "metformin 500 mg"
-    const strength = gap(token, tokens[i + 1]) ? strengthAt(i + 1) : 0;
-    const formStart = i + 1 + strength;
-    const form = tokens[formStart] && gap(tokens[formStart - 1], tokens[formStart]) ? formAt(formStart) : 0;
-    if (form) add(i, formStart + form - 1);
-    else if (strength) add(i, i + strength);
-    else if (knownOnItsOwn(token.lower)) add(i, i + numberAt(i + 1));
-  });
   // One entry per medicine; the longest wording wins ("Amoxycillin 500mg caps" over "Amoxycillin 500mg").
   const byKey = new Map<string, { quote: string; at: number }>();
-  for (const f of found) {
-    const key = medicineKey(f.quote);
+  for (const { quote, at, taken } of mentionsIn(text)) {
+    if (!taken) continue;
+    const key = medicineKey(quote);
     const existing = byKey.get(key);
-    if (!existing || f.quote.length > existing.quote.length) byKey.set(key, f);
+    if (!existing || quote.length > existing.quote.length) byKey.set(key, { quote, at });
   }
   return [...byKey.values()].sort((a, b) => a.at - b.at).map(({ quote }) => ({ name: tidyMedicineName(quote), quote }));
+}
+
+/** The medicines a text says were not taken ("patient refused cetirizine"), unless it also says that they were. */
+export function medicinesNotTaken(text: string, named: string[] = []): string[] {
+  const all = mentionsIn(text, named);
+  const taken = all.filter((m) => m.taken);
+  const names = all
+    .filter((m) => !m.taken && !taken.some((t) => sameMedicine(t.quote, m.quote)))
+    .map((m) => tidyMedicineName(m.quote));
+  return [...new Set(names)];
 }
 
 /** A frequency in one wording ("TDS", "1-1-1", "three times a day" are all "3/day"), or null when unrecognised. */
@@ -710,7 +1218,7 @@ export function frequencyCode(text: string): string | null {
 }
 
 const DOSE_TEXT =
-  /\b\d+(?:\.\d+)?\s*(?:mg|mcg|µg|gm|g|ml|iu|units?|amps?|ampoules?|vials?|tabs?|tablets?|caps?|capsules?|puffs?|drops?|sprays?|sachets?)\b/i;
+  /\b\d+(?:\.\d+)?\s*(?:mg|mcg|µg|ug|gm|g|ml|iu|units?|amps?|ampoules?|vials?|tabs?|tablets?|caps?|capsules?|puffs?|drops?|sprays?|sachets?)\b/i;
 const ROUTE_TEXT =
   /\b(?:i\.?m\.?|i\.?v\.?|s\.?c\.?|s\/c|p\.?o\.?|s\/l|per oral|orally|oral|intramuscular(?:ly)?|intravenous(?:ly)?|subcutaneous(?:ly)?|sublingual)(?![a-z])/i;
 const FREQUENCY_TEXT =

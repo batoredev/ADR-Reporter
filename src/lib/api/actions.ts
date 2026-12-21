@@ -51,9 +51,12 @@ export const actions = {
   chatSkipDocument: (caseId: string, documentId: string) =>
     post<ReportChatView>(`/cases/${id(caseId)}/chat/documents/${id(documentId)}/skip`),
   chatUpload: (caseId: string, form: FormData) =>
-    result(apiSend<{ batchId: string }>("POST", `/cases/${id(caseId)}/chat/uploads`, form)),
+    result(apiSend<{ batchId: string; refused?: string[] }>("POST", `/cases/${id(caseId)}/chat/uploads`, form)),
   chatPage: (caseId: string, documentId: string, pageNumber: number, form: FormData) =>
     result(apiSend("POST", `/cases/${id(caseId)}/chat/documents/${id(documentId)}/pages/${pageNumber}`, form)),
+  /** This browser could not turn the PDF into pictures. Its waiting pages are given up, so the questions go on. */
+  chatPdfNotPrepared: (caseId: string, documentId: string) =>
+    post<{ pages: number }>(`/cases/${id(caseId)}/chat/documents/${id(documentId)}/not-prepared`),
   chatProcess: (caseId: string) => post<{ processed: boolean }>(`/cases/${id(caseId)}/chat/process`),
   chatRetryJob: (caseId: string, jobId: string) => post(`/cases/${id(caseId)}/chat/jobs/${id(jobId)}/retry`),
 

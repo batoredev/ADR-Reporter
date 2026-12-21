@@ -34,6 +34,15 @@ describe("conservative extraction evidence checks", () => {
     output.medications[0].dose = read("500 mg", "1 cap");
     expect(reviewExtraction(output).issues.some((i) => /number does not/.test(i.message))).toBe(true);
   });
+  it("takes the two micro signs, ug and mcg as the same unit, and never as grams", async () => {
+    const output = await sample();
+    for (const written of ["100 \u00b5g", "100 \u03bcg", "100ug"]) {
+      output.medications[0].dose = read("100 mcg", written);
+      expect(reviewExtraction(output).output.medications[0].dose.uncertain).toBe(false);
+      output.medications[0].dose = read("100 g", written);
+      expect(reviewExtraction(output).output.medications[0].dose.uncertain).toBe(true);
+    }
+  });
   it("flags absent quotes, ambiguous dates and unsupported day/year completion", async () => {
     const output = await sample();
     output.patient.weightKg = read("72", null);

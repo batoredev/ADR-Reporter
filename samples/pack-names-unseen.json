@@ -1,0 +1,170 @@
+{
+  "about": "25 other medicine packs from the same Kaggle dataset as pack-names-benchmark.json (every fourth product not used there, tape left out, its first photo by name). The brand and contents were read by eye on 20 December 2026, before the reader's results for them were seen. Kept apart to check the rules on boxes they were not written with. The photos are not stored here. Never used for training.",
+  "licence": "CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/)",
+  "folder": "ml/data/kaggle-mobile-captured-pharmaceutical-medication-packages/dataset/Mobile-Captured Pharmaceutical Medication Packages",
+  "photos": [
+    {
+      "id": 100,
+      "file": "Aggrex 60 tablets/huawei cn 66.jpg",
+      "brand": "Aggrex",
+      "contents": [["Acetyl salicylic acid", "75 mg"]]
+    },
+    {
+      "id": 101,
+      "file": "Anuva 10 tablets/huawei cn 122.jpg",
+      "brand": "Anuva",
+      "contents": [["diclofenac sodium", "50mg"]]
+    },
+    {
+      "id": 102,
+      "file": "B.B.C. 25 ml spray solution/huawei cn 23.jpg",
+      "brand": "B.B.C.",
+      "contents": [
+        ["Benzocaine", "15 mg/ml"],
+        ["Benzydamine hydrochloride", "1.5 mg/ml"],
+        ["Cetalkonium chloride", "0.413 mg/ml"]
+      ]
+    },
+    {
+      "id": 103,
+      "file": "Bivatracin 150 ml spray/huawei cn 84.jpg",
+      "brand": "Bivatracin",
+      "contents": [
+        ["Neomycin", null],
+        ["Bacitracin", null]
+      ]
+    },
+    {
+      "id": 104,
+      "file": "C-Retard 10 capsules/huawei cn 107.jpg",
+      "brand": "C-Retard",
+      "contents": [["Ascorbic acid", "500 mg"]]
+    },
+    {
+      "id": 105,
+      "file": "Ceftriaxone 1 Vial/huawei cn 22.jpg",
+      "brand": "Ceftriaxone",
+      "contents": [["Ceftriaxone", "1000 mg"]]
+    },
+    {
+      "id": 106,
+      "file": "Choletimb 14 tablets/huawei cn 114.jpg",
+      "brand": "Choletimb",
+      "contents": [["Ezetimibe", "10 mg"]]
+    },
+    {
+      "id": 107,
+      "file": "Clindasol 20 g gel/huawei cn 74.jpg",
+      "brand": "Clindasol",
+      "contents": [["Clindamycin", "1%"]]
+    },
+    {
+      "id": 108,
+      "file": "Daktarin 40 g gel oral/huawei cn 109.jpg",
+      "brand": "Daktarin",
+      "contents": [["miconazol", "20 mg"]]
+    },
+    {
+      "id": 109,
+      "file": "Diflucan 1 capsule/huawei cn 115.jpg",
+      "brand": "Diflucan",
+      "contents": [["Fluconazole", "150mg"]]
+    },
+    {
+      "id": 110,
+      "file": "Farcolin 120 ml syrup/huawei cn 32.jpg",
+      "brand": "Farcolin",
+      "contents": [
+        ["Salbutamol", "2 mg/5 ml"],
+        ["Ammonium chloride", "100 mg/5 ml"]
+      ]
+    },
+    {
+      "id": 111,
+      "file": "Flix 16 g nasal spray/huawei cn 143.jpg",
+      "brand": "Flix",
+      "contents": [["Fluticasone Propionate", "50mcg"]]
+    },
+    {
+      "id": 112,
+      "file": "Frost 100 ml spray/huawei cn 75.jpg",
+      "brand": "Frost",
+      "contents": []
+    },
+    {
+      "id": 113,
+      "file": "Gabalepsy 20 capsules/huawei cn 103.jpg",
+      "brand": "Gabalepsy",
+      "contents": [["Gabapentin", "300 mg"]]
+    },
+    {
+      "id": 114,
+      "file": "Hibiotic 16 tablets/huawei cn 133.jpg",
+      "brand": "Hibiotic",
+      "contents": [
+        ["Amoxycillin", "875 mg"],
+        ["Clavulanic acid", "125 mg"]
+      ]
+    },
+    {
+      "id": 115,
+      "file": "Jusprin 60 tablets/huawei cn 144.jpg",
+      "brand": "Jusprin",
+      "contents": [["Acetylsalicylic acid", "81mg"]]
+    },
+    {
+      "id": 116,
+      "file": "Mebo 30 mg ointment/huawei cn 58.jpg",
+      "brand": "Mebo",
+      "contents": [["sitosterol", "0.25%"]]
+    },
+    {
+      "id": 117,
+      "file": "Motilium 40 tablets/huawei cn 99.jpg",
+      "brand": "Motilium",
+      "contents": [["domperidone", "10 mg"]]
+    },
+    {
+      "id": 118,
+      "file": "Night and Day 10 tablets/huawei cn 4.jpg",
+      "brand": "Night & Day",
+      "contents": []
+    },
+    {
+      "id": 119,
+      "file": "Panthenol 20 g cream/huawei cn 126.jpg",
+      "brand": "Panthenol",
+      "contents": [["Panthenol", "2%"]]
+    },
+    {
+      "id": 120,
+      "file": "Predsol 50 ml syrup/huawei cn 83.jpg",
+      "brand": "Predsol",
+      "contents": [["Prednisolone Sodium Phosphate", null]]
+    },
+    {
+      "id": 121,
+      "file": "Reparil-Gel N 40 g gel/huawei cn 138.jpg",
+      "brand": "Reparil",
+      "contents": []
+    },
+    {
+      "id": 122,
+      "file": "Solvadol 20 ml spray/huawei cn 6.jpg",
+      "brand": "Solvadol",
+      "contents": []
+    },
+    {
+      "id": 123,
+      "file": "Vidrop 15 ml oral drops/huawei cn 41.jpg",
+      "brand": "Vidrop",
+      "contents": [["Cholecalciferol", "2800 I.U./ml"]]
+    },
+    {
+      "id": 124,
+      "file": "Zyrtec 10 ml oral drops/huawei cn 8.jpg",
+      "brand": "Zyrtec",
+      "contents": [["cetirizine dihydrochloride", "1%"]]
+    }
+  ]
+}

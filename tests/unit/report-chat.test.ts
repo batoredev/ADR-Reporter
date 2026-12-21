@@ -6,8 +6,11 @@ import {
   putFact,
   pendingGroups,
   nextQuestion,
+  openQuestions,
+  askedWhileReading,
   deferQuestion,
   isUnknownAnswer,
+  suspectNotKnown,
   cuedOption,
   historyFlagsIn,
   noneAnswer,
@@ -120,7 +123,7 @@ describe("chat field safety and question planning", () => {
     }
     // Before: dose, route, frequency, stop date, indication, action taken, description, treatment, history,
     // weight and pack details were asked one by one (11 questions). Now 5, two of them optional.
-    expect(asked).toEqual(["details", "actionTaken", "treatmentHistory", "reactionStopDate", "optionalDetails"]);
+    expect(asked).toEqual(["actionTaken", "details", "treatmentHistory", "reactionStopDate", "optionalDetails"]);
     const skipping = chatState({ skipOptional: true });
     const fresh = form({ outcome: "RECOVERED" });
     for (let i = 0; i < 30; i++) {
@@ -158,6 +161,9 @@ describe("understanding answers", () => {
       "Not sure.",
       "don't know",
       "dont know",
+      "dont know which one",
+      "not sure which of them",
+      "don't know which medicine caused it",
       "I don't know",
       "no idea",
       "n/a",
@@ -169,14 +175,56 @@ describe("understanding answers", () => {
       "?",
     ])
       expect(isUnknownAnswer(text), text).toBe(true);
-    for (const text of ["Cipla", "none", "500 mg", "she is not sure what happened next because she was asleep"])
+    for (const text of [
+      "Cipla",
+      "none",
+      "500 mg",
+      "not sure, maybe amoxicillin",
+      "unknown tablet",
+      "she is not sure what happened next because she was asleep",
+    ])
       expect(isUnknownAnswer(text), text).toBe(false);
+  });
+  it("understands that nobody knows which medicine caused the reaction", () => {
+    for (const text of [
+      "not known",
+      "I don't know which",
+      "we do not know which one it was",
+      "Not sure which of them.",
+      "can't say which medicine caused it",
+      "no idea which of the two",
+      "not known which drug caused the reaction",
+      "not clear",
+      "hard to say which one",
+      "could be any of them",
+      "it could be either",
+      "any of these",
+      "either one",
+      "one of them",
+    ])
+      expect(suspectNotKnown(text), text).toBe(true);
+    for (const text of [
+      "amoxicillin",
+      "either amoxicillin or paracetamol",
+      "not sure, maybe amoxicillin",
+      "one of the antibiotics",
+      "the antibiotic",
+      "both",
+      "all of them",
+      "none of these",
+      "not paracetamol",
+    ])
+      expect(suspectNotKnown(text), text).toBe(false);
   });
   it("keeps 'none' as a real answer only where it means something", () => {
     expect(noneAnswer("medicalHistory", "none")).toBe("None");
     expect(noneAnswer("medicalHistory", "NKDA")).toBe("No known allergies");
     expect(noneAnswer("reactionManagement", "no treatment")).toBe("No treatment given");
     expect(noneAnswer("manufacturer", "none")).toBeNull();
+    // Each half of "treatment, and history" is answered only by words about it.
+    expect(noneAnswer("medicalHistory", "no treatment")).toBeNull();
+    expect(noneAnswer("reactionManagement", "no known allergies")).toBeNull();
+    expect(noneAnswer("reactionManagement", "no history")).toBeNull();
   });
   it("puts answers into the form's own codes and standard wording", () => {
     expect(normalizeChatValue("gender", "Female")).toBe("FEMALE");
@@ -404,6 +452,66 @@ describe("fewer, clearer questions (25 November 2026)", () => {
   });
 });
 
+describe("faster reports (19 December 2026)", () => {
+  const blank = { value: "", approx: false };
+
+  it("asks only what a photo cannot tell while photos are being read", () => {
+    const values = form({
+      patientInitials: "",
+      ageValue: "",
+      gender: "",
+      reactionTerms: "",
+      reactionStartDate: blank,
+      outcome: "",
+      seriousAnswer: "",
+      suspectedMedicines: [],
+    });
+    const open = openQuestions(values, chatState({}), []);
+    // The patient line and the medicine are usually on the prescription, so they wait for it.
+    expect(open[0].field).toBe("patient");
+    expect(open.filter(askedWhileReading).map((q) => q.field)).toEqual(["reaction", "outcome", "seriousness"]);
+  });
+
+  it("asks what was done before the details, and no stop date when the medicine was continued", () => {
+    const values = form({ outcome: "RECOVERED", gender: "FEMALE" });
+    Object.assign(values.suspectedMedicines[0], { stopDate: blank, ongoing: false, actionTaken: "" });
+    expect(nextQuestion(values, chatState({}), [])?.field).toBe("actionTaken");
+    const details = (action: string) => {
+      Object.assign(values.suspectedMedicines[0], { actionTaken: action });
+      return openQuestions(values, chatState({}), []).find((q) => q.field === "details")?.fields;
+    };
+    expect(details("DRUG_WITHDRAWN")).toContain("stopDate");
+    for (const continued of ["DOSE_NOT_CHANGED", "DOSE_REDUCED", "DOSE_INCREASED"])
+      expect(details(continued)).not.toContain("stopDate");
+  });
+
+  it("offers the dates the report points to as buttons, and only when they fit", () => {
+    const values = form({ reactionStartDate: { value: "2026-10-24", approx: false } });
+    const m = values.suspectedMedicines[0];
+    Object.assign(m, { startDate: blank, stopDate: blank, ongoing: false, actionTaken: "DRUG_WITHDRAWN" });
+    const quick = (prescribed: string) =>
+      openQuestions(values, chatState({}), [], profile, [
+        { key: entityKey("medicine", m.name), name: m.name, prescribed },
+      ])
+        .find((q) => q.field === "details")
+        ?.quick?.map((x) => x.text);
+    expect(quick("2026-10-22")).toEqual(["started on 22/10/2026", "stopped on 24/10/2026"]);
+    // Prescribed after the reaction began: it cannot have been started that day because of this prescription.
+    expect(quick("2026-10-25")).toEqual(["stopped on 24/10/2026"]);
+    // A month alone, or an approximate day, is not offered as an exact date.
+    values.reactionStartDate = { value: "2026-10-24", approx: true };
+    expect(quick("2026-10")).toBeUndefined();
+  });
+
+  it("asks only for the pack details that are missing", () => {
+    const values = form({ outcome: "RECOVERING", reactionOngoing: true });
+    Object.assign(values.suspectedMedicines[0], { manufacturer: "Cipla Ltd.", batchLot: "", expiryDate: blank });
+    const q = openQuestions(values, chatState({}), []).find((x) => x.field === "optionalDetails")!;
+    expect(q.text).toContain("batch number and expiry date?");
+    expect(q.text).not.toContain("manufacturer");
+  });
+});
+
 describe("short answers to a listed-option question", () => {
   it("takes the one option the words say, and nothing when negated or unclear", () => {
     expect(cuedOption("outcome", "not recovered yet")).toBe("NOT_RECOVERED");
@@ -415,6 +523,50 @@ describe("short answers to a listed-option question", () => {
     expect(cuedOption("actionTaken", "not stopped")).toBeNull();
     expect(cuedOption("actionTaken", "dose reduced to 5 mg")).toBe("DOSE_REDUCED");
     expect(cuedOption("reactionTerms", "rash")).toBeNull();
+  });
+  it.each([
+    ["outcome", "fully resolved", "RECOVERED"],
+    ["outcome", "patient is fine now", "RECOVERED"],
+    ["outcome", "she is recovering well", "RECOVERING"],
+    ["outcome", "no improvement", "NOT_RECOVERED"],
+    ["outcome", "still the same", "NOT_RECOVERED"],
+    ["actionTaken", "it was stopped by the doctor", "DRUG_WITHDRAWN"],
+    ["actionTaken", "the drug was stopped immediately", "DRUG_WITHDRAWN"],
+    ["actionTaken", "continued at the same dose", "DOSE_NOT_CHANGED"],
+    ["rechallenge", "yes, the rash came back", "YES"],
+    ["rechallenge", "no, it was not given again", "NOT_REINTRODUCED"],
+    ["rechallenge", "never came back", "NO"],
+  ])("%s: '%s' is %s", (field, text, option) => expect(cuedOption(field, text)).toBe(option));
+  // Audit of 20 December 2026: each of these was stored as the option its one known word names.
+  it.each([
+    ["outcome", "not fully recovered"],
+    ["outcome", "not fine now"],
+    ["outcome", "almost recovered"],
+    ["outcome", "cleared partly"],
+    ["outcome", "was fine now has rash"],
+    ["outcome", "recovered?"],
+    ["outcome", "hardly any improvement"],
+    ["outcome", "still admitted"],
+    ["outcome", "died yesterday"],
+    ["actionTaken", "advised to stop"],
+    ["actionTaken", "will stop tomorrow"],
+    ["actionTaken", "patient refused to stop"],
+    ["actionTaken", "could not be stopped"],
+    ["actionTaken", "stopped and restarted"],
+    ["actionTaken", "itching stopped"],
+    ["rechallenge", "patient came back to the clinic"],
+    ["rechallenge", "returned to hospital"],
+    ["rechallenge", "rash came back without the medicine"],
+  ])("%s: '%s' is read in full", (field, text) => expect(cuedOption(field, text)).toBeNull());
+  it("knows the medicine the question is about by its name", () => {
+    expect(cuedOption("actionTaken", "stopped Flutifer", "Flutifer nasal spray")).toBe("DRUG_WITHDRAWN");
+    expect(cuedOption("actionTaken", "stopped Avil", "Flutifer nasal spray")).toBeNull();
+  });
+  it("marks 'recovered' for checking when the words say not fully", () => {
+    expect(needsEvidenceCheck("outcome", "RECOVERED", "not fully recovered")).toBe(true);
+    expect(needsEvidenceCheck("outcome", "RECOVERED", "almost recovered")).toBe(true);
+    expect(needsEvidenceCheck("outcome", "RECOVERED", "recovered completely")).toBe(false);
+    expect(needsEvidenceCheck("rechallenge", "YES", "it never came back")).toBe(true);
   });
 });
 

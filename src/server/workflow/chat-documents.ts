@@ -2,20 +2,22 @@ import "server-only";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { PDFDocument } from "pdf-lib";
 import { z } from "zod";
+import type { Prisma } from "@/generated/prisma/client";
+import { PAGE_MESSAGES, unreadPagesMessage } from "@/lib/domain/page-messages";
 import { MAX_READ_ATTEMPTS, UPLOAD_LIMITS } from "@/lib/domain/report-chat";
 import { toolError } from "@/lib/api/tool-error";
 import { db } from "@/server/db";
-import { readingBudgetMs } from "@/server/ai/provider";
+import type { ReadingFailure } from "@/server/ai/provider";
 import { saveFile, sniffType, readStoredFile } from "@/server/storage";
 import { activeUserById, type CurrentUser } from "@/server/auth/current-user";
 import { writeAudit } from "@/server/audit";
 import { lockCase, loadCase } from "./cases";
-import { runExtraction } from "./extraction";
-import { autoApply, fillAfterReading } from "./report-chat";
+import { ReadingFailedError, runExtraction } from "./extraction";
+import { autoApply, describeFill, fillAfterReading } from "./report-chat";
 import { WorkflowError } from "./errors";
 
 const keySchema = z.string().uuid();
-const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+const digest = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 
 /** Bound streamed uploads before multipart parsing, including requests without Content-Length. */
 export async function limitedFormData(request: Request, maxBytes: number) {
@@ -49,45 +51,50 @@ export async function limitedFormData(request: Request, maxBytes: number) {
   }
 }
 
-/** Originals are stored atomically. PDF page preparation can resume independently. */
+/** One file of an upload, ready to store. The reason a file cannot be used names it, so the reporter knows which one. */
+async function checkFile(file: File) {
+  if (!file.size) throw new WorkflowError(`${file.name} is empty.`);
+  if (file.size > UPLOAD_LIMITS.fileBytes) throw new WorkflowError(`${file.name} is larger than 10 MB.`);
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const type = sniffType(bytes);
+  if (!type) throw new WorkflowError(`${file.name} cannot be used. Add a JPG or PNG photo, or a PDF.`);
+  let pageCount = 1;
+  if (type.extension === "pdf") {
+    try {
+      pageCount = (await PDFDocument.load(bytes, { updateMetadata: false })).getPageCount();
+    } catch {
+      throw new WorkflowError(`${file.name}: this PDF cannot be read. Remove its password or use clear photos.`);
+    }
+    if (!pageCount) throw new WorkflowError(`${file.name} has no pages.`);
+    if (pageCount > UPLOAD_LIMITS.pagesPerPdf)
+      throw new WorkflowError(`${file.name} has more than 20 pages. Split it into smaller files.`);
+  }
+  const name = file.name.replace(/[^\w.\- ()]/g, "_").slice(0, 120) || `document.${type.extension}`;
+  return { bytes, type, pageCount, hash: digest(bytes), name };
+}
+
+/**
+ * Originals are stored atomically. PDF page preparation can resume independently. A file that cannot be used does not
+ * hold back the others: `refused` says which and why.
+ */
 export async function uploadChatBatch(user: CurrentUser, caseId: string, requestId: string, files: File[]) {
   if (!keySchema.safeParse(requestId).success) throw new WorkflowError("Start a new upload and try again.");
   if (!files.length || files.length > UPLOAD_LIMITS.files) throw new WorkflowError("Choose between 1 and 20 files.");
-  if (files.some((f) => !f.size || f.size > UPLOAD_LIMITS.fileBytes))
-    throw new WorkflowError("Each file must be non-empty and no larger than 10 MB.");
   const totalBytes = files.reduce((n, f) => n + f.size, 0);
   if (totalBytes > UPLOAD_LIMITS.batchBytes) throw new WorkflowError("The batch is larger than 50 MB.");
   const { access } = await loadCase(user, caseId);
   if (!access.edit) throw new WorkflowError("This report can no longer be edited.", "FORBIDDEN");
-  const prepared: {
-    bytes: Uint8Array;
-    type: NonNullable<ReturnType<typeof sniffType>>;
-    pageCount: number;
-    hash: string;
-    name: string;
-  }[] = [];
+  const prepared: Awaited<ReturnType<typeof checkFile>>[] = [];
+  const refused: string[] = [];
   for (const file of files) {
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const type = sniffType(bytes);
-    if (!type) throw new WorkflowError("Only JPG, PNG or PDF files are accepted.");
-    let pageCount = 1;
-    if (type.extension === "pdf") {
-      try {
-        pageCount = (await PDFDocument.load(bytes, { updateMetadata: false })).getPageCount();
-      } catch {
-        throw new WorkflowError(`${file.name}: this PDF cannot be read. Remove its password or use clear photos.`);
-      }
-      if (!pageCount || pageCount > UPLOAD_LIMITS.pagesPerPdf)
-        throw new WorkflowError("Split PDFs longer than 20 pages into smaller files.");
+    try {
+      prepared.push(await checkFile(file));
+    } catch (error) {
+      if (!(error instanceof WorkflowError)) throw error;
+      refused.push(error.message);
     }
-    prepared.push({
-      bytes,
-      type,
-      pageCount,
-      hash: digest(bytes),
-      name: file.name.replace(/[^\w.\- ()]/g, "_").slice(0, 120) || `document.${type.extension}`,
-    });
   }
+  if (!prepared.length) throw new WorkflowError(refused.join(" "));
   if (prepared.reduce((n, f) => n + f.pageCount, 0) > UPLOAD_LIMITS.pagesPerBatch)
     throw new WorkflowError("Split batches longer than 100 pages into smaller batches.");
   const manifest = prepared.map((f) => f.hash);
@@ -102,7 +109,7 @@ export async function uploadChatBatch(user: CurrentUser, caseId: string, request
       if (existing) {
         if (JSON.stringify(existing.manifest) !== JSON.stringify(manifest))
           throw new WorkflowError("This upload identifier was already used for other files.", "CONFLICT");
-        return { batchId: existing.id };
+        return { batchId: existing.id, refused };
       }
       const batch = await tx.reportUploadBatch.create({ data: { chatId: chat.id, requestId, totalBytes, manifest } });
       for (const file of prepared) {
@@ -157,7 +164,7 @@ export async function uploadChatBatch(user: CurrentUser, caseId: string, request
         }
       }
       await tx.reportChat.update({ where: { id: chat.id }, data: { revision: { increment: 1 } } });
-      return { batchId: batch.id };
+      return { batchId: batch.id, refused };
     },
     { timeout: 60_000 },
   );
@@ -181,10 +188,11 @@ export async function startReportChatDocuments(user: CurrentUser, caseId: string
           pageNumber: 1,
           requestedById: user.id,
           status: "FAILED",
-          errorMessage: toolError(error instanceof Error ? error.message : "This document could not be prepared."),
+          errorMessage: error instanceof WorkflowError ? toolError(error.message) : PAGE_MESSAGES.FAILED,
         },
         update: {},
       });
+      await tellUnreadPages({ caseId, documentId: doc.id, requestedById: user.id });
     }
   }
   await autoApply(user, caseId).catch((error) => console.error("Filling the report failed", error));
@@ -238,10 +246,20 @@ export async function retryChatJob(user: CurrentUser, caseId: string, jobId: str
   return db.$transaction(async (tx) => {
     const { access } = await lockCase(user, caseId, tx);
     if (!access.edit) throw new WorkflowError("This report can no longer be edited.", "FORBIDDEN");
-    const result = await tx.documentExtractionJob.updateMany({
+    const job = await tx.documentExtractionJob.findFirst({
       where: { id: jobId, caseId, status: "FAILED" },
+      select: { documentId: true, pageNumber: true, document: { select: { mimeType: true } } },
+    });
+    if (!job) throw new WorkflowError("This page is already queued or complete.", "CONFLICT");
+    const { documentId, pageNumber } = job;
+    // A PDF page without its picture goes back to the browser, which prepares it; only then can it be read.
+    const prepared =
+      job.document.mimeType !== "application/pdf" ||
+      (await tx.documentPage.count({ where: { documentId, pageNumber } })) > 0;
+    await tx.documentExtractionJob.update({
+      where: { id: jobId },
       data: {
-        status: "QUEUED",
+        status: prepared ? "QUEUED" : "WAITING_PAGES",
         attempts: 0,
         nextAttemptAt: new Date(),
         errorMessage: null,
@@ -249,34 +267,151 @@ export async function retryChatJob(user: CurrentUser, caseId: string, jobId: str
         leaseUntil: null,
       },
     });
-    if (!result.count) throw new WorkflowError("This page is already queued or complete.", "CONFLICT");
     return { queued: true };
   });
 }
 
-/** One bounded job per invocation; SKIP LOCKED and a lease prevent duplicate workers. */
+/** The browser could not turn this PDF into pictures: the pages still waiting are given up, so the questions go on. */
+export async function pdfNotPrepared(user: CurrentUser, caseId: string, documentId: string) {
+  const { count } = await db.$transaction(async (tx) => {
+    const { access } = await lockCase(user, caseId, tx);
+    if (!access.edit) throw new WorkflowError("This report can no longer be edited.", "FORBIDDEN");
+    return tx.documentExtractionJob.updateMany({
+      where: { caseId, documentId, status: "WAITING_PAGES" },
+      data: { status: "FAILED", errorMessage: PAGE_MESSAGES.NOT_OPENED },
+    });
+  });
+  if (count) await tellUnreadPages({ caseId, documentId, requestedById: user.id });
+  return { pages: count };
+}
+
+/**
+ * Says in the conversation which pages of a document could not be read: once, after its last page. What waited for
+ * that page is completed at the same time (a report's only medicine is its suspected medicine).
+ */
+async function tellUnreadPages(page: { caseId: string; documentId: string; requestedById: string }) {
+  try {
+    const jobs = await db.documentExtractionJob.findMany({
+      where: { documentId: page.documentId },
+      include: { document: { select: { originalName: true, pageCount: true, mimeType: true } } },
+    });
+    if (jobs.some((j) => j.status !== "SUCCEEDED" && j.status !== "FAILED")) return;
+    const chat = await db.reportChat.upsert({
+      where: { caseId: page.caseId },
+      create: { caseId: page.caseId },
+      update: {},
+    });
+    const earlier = await db.reportChatMessage.findMany({
+      where: { chatId: chat.id, role: "SYSTEM", requestId: { startsWith: "unread:" } },
+      select: { metadata: true },
+    });
+    const told = new Set(earlier.flatMap((m) => (m.metadata as { pages?: string[] } | null)?.pages ?? []));
+    // A page that fails again after a retry is told again: its time is part of what was told.
+    const failure = (j: (typeof jobs)[number]) => `${j.id} ${j.updatedAt.toISOString()}`;
+    const failed = jobs.filter(
+      (j) => j.status === "FAILED" && j.errorMessage !== PAGE_MESSAGES.SKIPPED && !told.has(failure(j)),
+    );
+    if (!failed.length) return;
+    const { originalName, pageCount, mimeType } = failed[0].document;
+    const text = unreadPagesMessage({ name: originalName, pageCount, photo: mimeType !== "application/pdf" }, failed);
+    const actor = await activeUserById(page.requestedById);
+    const fill = actor ? await autoApply(actor, page.caseId) : null;
+    const pages = failed.map(failure).sort();
+    // Two pages that end at the same moment write the same message; it is kept once.
+    await db.reportChatMessage.createMany({
+      data: [
+        {
+          chatId: chat.id,
+          requestId: `unread:${digest(pages.join("\n"))}`,
+          role: "SYSTEM",
+          content: fill ? describeFill(fill, text) : text,
+          metadata: { pages },
+        },
+      ],
+      skipDuplicates: true,
+    });
+  } catch (error) {
+    console.error("Telling the reporter about an unread page failed", error);
+  }
+}
+
+/** A claimed page is free again after this long without a sign of life from the server that reads it. */
+const LEASE_MS = 90_000;
+const SIGN_OF_LIFE_MS = 30_000;
+const leaseEnd = () => new Date(Date.now() + LEASE_MS);
+
+/** Tries before a page is given up: a photo that is not clear enough stays so, a busy service recovers. */
+const TRIES: Record<ReadingFailure, number> = {
+  UNREADABLE: 1,
+  UNAVAILABLE: 1,
+  STUCK: 2,
+  TEMPORARY: MAX_READ_ATTEMPTS,
+};
+
+/**
+ * Pages this server reads at the same time (AI_READS_AT_ONCE). The app's own reader (OLLAMA_TEXT_MODEL) has one
+ * graphics card: pages sent together would wait for each other inside their time limits, so they take turns.
+ */
+function readsAtOnce() {
+  const set = Math.floor(Number(process.env.AI_READS_AT_ONCE));
+  return set > 0 ? set : process.env.OLLAMA_TEXT_MODEL?.trim() ? 1 : Infinity;
+}
+/** How long a request waits for its turn; after that the browser asks again. */
+const TURN_WAIT_MS = 20_000;
+const waiting: (() => void)[] = [];
+let reading = 0;
+
+async function takeTurn(): Promise<boolean> {
+  if (reading < readsAtOnce()) {
+    reading += 1;
+    return true;
+  }
+  return new Promise((resolve) => {
+    const start = () => {
+      clearTimeout(timer);
+      reading += 1;
+      resolve(true);
+    };
+    const timer = setTimeout(() => {
+      waiting.splice(waiting.indexOf(start), 1);
+      resolve(false);
+    }, TURN_WAIT_MS);
+    waiting.push(start);
+  });
+}
+function endTurn() {
+  reading -= 1;
+  if (reading < readsAtOnce()) waiting.shift()?.();
+}
+
+/** Reads one page per call; SKIP LOCKED and a lease keep two workers off the same page. */
 export async function processChatJob(caseId?: string, user?: CurrentUser) {
   if (user && caseId) {
     const { access } = await loadCase(user, caseId);
     if (!access.edit) throw new WorkflowError("This report can no longer be edited.", "FORBIDDEN");
   }
+  if (!(await takeTurn())) return { processed: false };
+  try {
+    return await readNextPage(caseId);
+  } finally {
+    endTurn();
+  }
+}
+
+async function readNextPage(caseId?: string) {
   const token = randomUUID();
   const now = new Date();
-  const job = await db.$transaction(async (tx) => {
-    // Exhausted leases must become terminal; otherwise a crashed third attempt would stay RUNNING forever.
-    await tx.documentExtractionJob.updateMany({
+  const { job, givenUp } = await db.$transaction(async (tx) => {
+    // A page whose reader stopped during its last try has to end; otherwise it would stay RUNNING for ever.
+    const givenUp = await tx.documentExtractionJob.updateManyAndReturn({
       where: {
         ...(caseId ? { caseId } : {}),
         status: "RUNNING",
         leaseUntil: { lt: now },
         attempts: { gte: MAX_READ_ATTEMPTS },
       },
-      data: {
-        status: "FAILED",
-        leaseUntil: null,
-        leaseToken: null,
-        errorMessage: "Reading was interrupted. Retry this page.",
-      },
+      data: { status: "FAILED", leaseUntil: null, leaseToken: null, errorMessage: PAGE_MESSAGES.FAILED },
+      select: { caseId: true, documentId: true, requestedById: true },
     });
     const rows = await tx.$queryRaw<
       { id: string }[]
@@ -284,41 +419,51 @@ export async function processChatJob(caseId?: string, user?: CurrentUser) {
       WHERE (${caseId ?? null}::text IS NULL OR j."caseId"=${caseId ?? null}) AND c.status IN ('DRAFT','RETURNED') AND j.attempts<${MAX_READ_ATTEMPTS}
       AND ((j.status='QUEUED' AND j."nextAttemptAt"<=${now}) OR (j.status='RUNNING' AND j."leaseUntil"<${now}))
       ORDER BY j."createdAt",j."pageNumber" FOR UPDATE OF j SKIP LOCKED LIMIT 1`;
-    if (!rows[0]) return null;
-    return tx.documentExtractionJob.update({
-      where: { id: rows[0].id },
-      data: {
-        status: "RUNNING",
-        attempts: { increment: 1 },
-        leaseToken: token,
-        // Longer than the reading may take, so a slow reading is never taken for a crashed one.
-        leaseUntil: new Date(now.getTime() + readingBudgetMs() + 40_000),
-      },
-      include: { document: { select: { mimeType: true, originalName: true, pageCount: true } } },
-    });
+    const job = rows[0]
+      ? await tx.documentExtractionJob.update({
+          where: { id: rows[0].id },
+          data: { status: "RUNNING", attempts: { increment: 1 }, leaseToken: token, leaseUntil: leaseEnd() },
+          include: { document: { select: { mimeType: true, originalName: true, pageCount: true } } },
+        })
+      : null;
+    return { job, givenUp };
   });
+  for (const page of givenUp) await tellUnreadPages(page);
   if (!job) return { processed: false };
+
+  const finish = (data: Prisma.DocumentExtractionJobUpdateManyMutationInput) =>
+    db.documentExtractionJob.updateMany({
+      where: { id: job.id, leaseToken: token, status: "RUNNING" },
+      data: { ...data, leaseToken: null, leaseUntil: null },
+    });
+  // A reading can take minutes. The claim is renewed while it runs, so a slow reading keeps its page and a page whose
+  // server stopped is free again soon.
+  const signOfLife = setInterval(() => {
+    db.documentExtractionJob
+      .updateMany({ where: { id: job.id, leaseToken: token }, data: { leaseUntil: leaseEnd() } })
+      .catch(() => undefined);
+  }, SIGN_OF_LIFE_MS);
   try {
     const actor = await activeUserById(job.requestedById);
     if (!actor) throw new WorkflowError("The upload owner is no longer active.");
-    const page =
-      job.document.mimeType === "application/pdf"
-        ? await db.documentPage.findUnique({
-            where: { documentId_pageNumber: { documentId: job.documentId, pageNumber: job.pageNumber } },
-          })
-        : null;
-    if (job.document.mimeType === "application/pdf" && !page)
-      throw new WorkflowError("Prepare this PDF page before reading it.");
+    const isPdf = job.document.mimeType === "application/pdf";
+    const page = isPdf
+      ? await db.documentPage.findUnique({
+          where: { documentId_pageNumber: { documentId: job.documentId, pageNumber: job.pageNumber } },
+        })
+      : null;
+    if (isPdf && !page) {
+      // Queued without its picture (by an earlier version): the browser prepares it first.
+      await finish({ status: "WAITING_PAGES", attempts: 0 });
+      return { processed: true };
+    }
     const run = await runExtraction(actor, job.caseId, job.documentId, {
       extended: true,
       ...(page
         ? { page: { bytes: new Uint8Array(await readStoredFile(page.storageKey)), pageNumber: job.pageNumber } }
         : {}),
     });
-    const done = await db.documentExtractionJob.updateMany({
-      where: { id: job.id, leaseToken: token, status: "RUNNING" },
-      data: { status: "SUCCEEDED", runId: run.runId, errorMessage: null, leaseToken: null, leaseUntil: null },
-    });
+    const done = await finish({ status: "SUCCEEDED", runId: run.runId, errorMessage: null });
     // The details go straight into the report; the reporter confirms the whole report once before submitting.
     if (done.count)
       await fillAfterReading(
@@ -330,23 +475,26 @@ export async function processChatJob(caseId?: string, user?: CurrentUser) {
         job.document.pageCount,
       ).catch((error) => console.error("Filling the report after reading failed", error));
   } catch (error) {
-    const message = toolError(
-      error instanceof WorkflowError
-        ? error.message
-        : "This page could not be read. Try again or enter the details manually.",
+    if (!(error instanceof WorkflowError)) console.error("Reading a page failed", error);
+    const reason = error instanceof ReadingFailedError ? error.reason : "TEMPORARY";
+    await finish(
+      job.attempts < TRIES[reason]
+        ? {
+            status: "QUEUED",
+            // 20 s, 40 s, 60 s, 80 s: long enough for a busy service to recover.
+            nextAttemptAt: new Date(Date.now() + job.attempts * 20_000),
+            errorMessage: PAGE_MESSAGES.RETRYING,
+          }
+        : {
+            status: "FAILED",
+            errorMessage:
+              reason === "UNREADABLE" || reason === "UNAVAILABLE" ? PAGE_MESSAGES[reason] : PAGE_MESSAGES.FAILED,
+          },
     );
-    await db.documentExtractionJob.updateMany({
-      where: { id: job.id, leaseToken: token, status: "RUNNING" },
-      data: {
-        status: job.attempts >= MAX_READ_ATTEMPTS ? "FAILED" : "QUEUED",
-        // 20 s, 40 s, 60 s, 90 s: long enough for a busy service to recover.
-        nextAttemptAt: new Date(Date.now() + Math.min(90_000, job.attempts * 20_000)),
-        errorMessage: message,
-        leaseToken: null,
-        leaseUntil: null,
-      },
-    });
+  } finally {
+    clearInterval(signOfLife);
   }
+  await tellUnreadPages(job);
   return { processed: true };
 }
 

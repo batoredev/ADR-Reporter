@@ -39,6 +39,7 @@ import {
 import { UPLOAD_LIMITS } from "@/lib/domain/report-chat";
 import {
   limitedFormData,
+  pdfNotPrepared,
   uploadChatBatch,
   uploadPdfPage,
   processChatJob,
@@ -197,6 +198,12 @@ export const routes: Route[] = [
     path: "/cases/:id/chat/documents/:documentId/skip",
     auth: true,
     handler: ({ user, params }) => skipChatDocument(user, params.id, params.documentId),
+  },
+  {
+    method: "POST",
+    path: "/cases/:id/chat/documents/:documentId/not-prepared",
+    auth: true,
+    handler: ({ user, params }) => pdfNotPrepared(user, params.id, params.documentId),
   },
   {
     method: "POST",

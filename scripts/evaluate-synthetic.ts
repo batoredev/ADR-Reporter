@@ -4,6 +4,7 @@
 //   npm run ai:evaluate-synthetic -- --data=ml/data/vision-packs [--limit=50]
 // "Wrong and trusted" is the number that matters most: a wrong value shown as certain, which a reporter would not
 // think to check. A wrong value marked uncertain is shown for checking at the final confirmation.
+import "./cached-models";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { chatExtractionSchema } from "../src/lib/domain/chat-extraction";
 import { configuredProviders } from "../src/server/ai/provider";

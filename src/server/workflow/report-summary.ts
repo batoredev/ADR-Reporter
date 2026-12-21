@@ -216,7 +216,10 @@ export async function buildReportSummary(
   const general = state.notes.filter(
     (n) =>
       !rows.has(n.key) &&
-      (["HELD", "SIMILAR", "MERGED"].includes(n.kind) || /^(?:strength|placed|pack|form):/.test(n.key)),
+      (["HELD", "SIMILAR", "MERGED"].includes(n.kind) ||
+        /^(?:strength|placed|packs?|entry|form|product):/.test(n.key)) &&
+      // Settled in the form: only one suspected medicine is left.
+      (n.kind !== "UNDECIDED" || values.suspectedMedicines.filter((m) => m.name.trim()).length > 1),
   );
   const current = [...used, ...general];
   return {

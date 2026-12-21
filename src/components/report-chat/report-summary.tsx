@@ -12,6 +12,7 @@ const KIND_TITLES: Record<ChatNote["kind"], string> = {
   HELD: "Not added: patient initials differ",
   INVALID: "Could not be used",
   SIMILAR: "Similar medicine names",
+  UNDECIDED: "Suspected medicine not known",
   INFERRED: "Completed automatically",
   MERGED: "Duplicates merged",
   CHANGED: "Changed by your answer",

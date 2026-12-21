@@ -154,6 +154,7 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   AI_GUIDED_FOLLOWUPS: "Guided follow-up questions suggested",
   GUIDED_STEP_SAVED: "Guided question group saved",
   EXTRACTION_DISCARDED: "Document suggestions discarded",
+  DESCRIPTION_WRITTEN: "Description written from the report details",
   AI_NARRATIVE_DRAFTED: "Description drafted",
   AI_NARRATIVE_USED: "Suggested description saved in item 7",
   AI_NARRATIVE_FAILED: "Description could not be drafted",

@@ -8,6 +8,7 @@
  * Results (and every raw reading) are saved under test-results/chat-extraction/.
  */
 import "dotenv/config";
+import "./cached-models";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { configuredProviders, generateWithFallback, AiError } from "../src/server/ai/provider";

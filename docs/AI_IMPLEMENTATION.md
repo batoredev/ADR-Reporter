@@ -158,7 +158,17 @@ slips on a pack:
 - the manufacturer is the company after Manufactured by, Mfd. by or Made in India by, or after "by" in
   "Manufactured for X by Y"; never the marketer; none when the pack names no maker;
 - Hindi or regional-language text printed beside the English is dropped from mixed lines;
-- every pack date format is read: "05/2026", "05/26", "MAY.2026", "MAY-26", "MAY'26".
+- every pack date format is read: "05/2026", "05/26", "MAY.2026", "MAY-26", "MAY'26";
+- a company, a category ("Antiseptic, Anti-inflammatory"), a price, a pack size or a picture of the tablet ("White Day
+  Tablet") is never the name and never a second medicine;
+- the words printed around the composition (category, company, pack size, slogan, the brand again) are taken out of it,
+  and an ingredient the app has no entry for is kept when the pack prints it as the content;
+- "12 µg" stays 12 mcg, "β-sitosterol" is beta-sitosterol, "HCI" is HCl;
+- when the text check reads the brand differently, both spellings are kept and the reporter picks one.
+
+On a prescription, a frequency or dose the model left out is taken from the medicine's own line or the two lines under
+it ("3 ML TDS", "T.i.d.", "Q6H", "0-0-1", "1 tablet twice daily"), up to the next medicine. Two different frequencies
+are left empty, "OD" on an eye medicine is the right eye, and "10 tablets" or "100 ml" is how much to buy, not a dose.
 
 `npm run ai:evaluate-synthetic -- --data=ml/data/vision-packs` scores the whole reading path on drawn pack
 photos with known answers (`ml/vision/render.py --kinds pack`, with `--hard` for poor photos), and reports
@@ -223,6 +233,26 @@ the same two: the nasal spray on the handwritten Flutifer prescription, and the 
 "equivalent" (from "equivalent to Clavulanic Acid") as the name. A name beginning "eq." or "equivalent" is now
 treated as composition text, and the Moxikind back scores 8/8 again.
 
+#### Names and compositions on real boxes (20 December 2026)
+
+Earlier "composition read 33/50" only counted boxes where the app filled in some composition. The benchmark now holds
+what each box prints, read by eye, and scores every ingredient and strength, extra words, contents the photo does not
+show, and one pack read as two medicines. `npm run ai:evaluate-pack-names` scores the 50 boxes;
+`-- --set=unseen` scores 25 other products (`samples/pack-names-unseen.json`).
+
+| | 50 boxes, before | 50 boxes, after | 25 unseen boxes, first run | 25 unseen, after fixes |
+|---|---|---|---|---|
+| Name right | 44/50 | 50/50 | 23/25 | 25/25 |
+| Wrong name shown as certain | 2 | 0 | 0 | 0 |
+| Contents complete, where printed | 29/42 | 42/42 | 21/21 | 21/21 |
+| Extra words in the composition | 7 | 0 | 0 | 0 |
+
+The rules were written while looking at the 50 boxes, so 50/50 and 42/42 show that the known mistakes are fixed, not
+how it does on every box. The fair number is the first run on the 25 unseen boxes. It also showed six faults, since
+fixed (a brand of initials, a price as the name, a brand read into the composition, a tablet's picture as a second
+medicine, a lost Greek letter, a word the text check had cut short), so those 25 are no longer unseen: a new set is
+needed for the next fair score.
+
 ### Final check (30 November 2026)
 
 The finished local setup (`qwen3-vl:8b-instruct`, `adr-structurer:v2`, the pack-date helper, the double read at
@@ -273,7 +303,9 @@ down. A small detector finds that block so the reader can read it a second time,
   The first model reported 91.9%, but it had trained on near-copies of test photos.
 - Helper: `ml/detector/serve.py --model ml/runs/detector/<run>/model.pt` runs next to Ollama on the same machine.
   It listens on 127.0.0.1:11500 and returns the block cut out, enlarged and turned both ways. Set
-  `PACK_DETECTOR_URL=http://127.0.0.1:11500`. If the helper is not running, photos are read as before.
+  `PACK_DETECTOR_URL=http://127.0.0.1:11500`. If the helper is not running, photos are read as before. It runs on the
+  processor (0.2-0.3 s per photo) unless the graphics card has 10 GB or more, so that the reading model gets the
+  card's memory; `--device cpu` or `--device cuda` decides it by hand.
 - In the reader: for a single-medicine pack, each turn of the block is read like a photo (double read included),
   and the turn that yields more of batch and expiry is used. `combineReadings` merges it with the whole-photo
   reading. Agreeing values are trusted. A value only one reading has is used and shown for checking. When the two
@@ -325,6 +357,72 @@ down. A small detector finds that block so the reader can read it a second time,
   (0.5, see the double-read check below) refuses none of the 58, so these are the scores the app gives now. The one
   missing expiry (id 06) was not found; the batch misses are DSB103008AS, BT-197 J and CP21124, all flagged.
 
+### The text check: a second, independent reader
+
+A vision model can misread a code the same way twice ("DB103008AS" for DSB103008AS), and reading again does not show
+it. So the helper also reads the photo with an ordinary text recogniser, RapidOCR (PP-OCRv6, Apache 2.0, on the
+processor), at the same time as the model: `POST /read-text` gives the lines of the whole photo and of the batch and
+date block each way up, with a confidence for each line. It only checks the model and fills a missing batch or
+expiry; it never replaces the model's transcript. `src/server/ai/printed-check.ts` holds the rules:
+
+| What the text reader saw | What happens |
+|---|---|
+| the same batch or expiry | it is trusted |
+| one character different, on a clearly read line | both are kept, the field is marked, and the reporter picks one with one tap |
+| a labelled batch or expiry the model left out | it is filled in and marked for checking |
+| nothing like it | the model's value is treated as before |
+
+It checks a pack's composition too. Where glare hides print, the model fills the gap with something that fits: on a
+smaller copy of a prednisolone box (Predsol) it read "Hydrocortisone Sodium Phosphate" both times, and that was shown
+as certain, while the text reader had "isolone". Now an ingredient the text reader does not support, or a strength
+whose number it read nowhere on the pack, is marked for checking; the text itself is never changed. A word that is
+itself another known ingredient is no support (prednisone for prednisolone). On saved readings of the 63 boxes that
+print their contents, 4 right compositions are newly marked. Each right ingredient was also replaced by its five
+closest look-alikes: 322 of 330 were caught.
+
+Reading strips live on 20 December 2026 showed three more faults, each fixed with a test: an ingredient the model
+misspelled is spelled as the text reader clearly read it when that is a known ingredient ("Glimipride" to
+Glimepiride); a strength printed right after its ingredient is put back when the text model dropped it ("Rabeprazole
+Sodium IP ........ 20mg"); and a pack without a brand gets the one printed with the composition's strength
+("PARACIP-500"), marked for checking.
+A composition where one known ingredient has a strength and another has none is marked too; that newly marks none of
+the 63 boxes.
+
+Ollama's version matters: 0.40.25 looks at photos at 2.2 megapixels at most, 0.40.19 at 4.2, and the same strips gave
+slightly different text. Score the version the model server will run before changing it.
+
+When it disagrees at 0.93 confidence or more, its value is shown first, otherwise the model's is. A labelled expiry
+counts only next to a manufacturing date 5 to 61 months earlier.
+
+It also saves time. When at least 90% of the transcript's words are in the text reader's lines, the photo is clear
+print and the second vision reading is skipped. When both batch and expiry are confirmed, the close-up is skipped.
+On the sample photos printed documents scored 0.93-1.00 and handwriting 0.78 or less, so handwriting is still read
+twice. Without the helper, or with one that has no text reader, photos are read as before.
+
+Measured on 19 December 2026:
+
+- The rules on the saved readings of the 58 strips: of the 35 batches read by hand, 25 were confirmed and all 25 are
+  right. The three misreadings (DSB103008AS, BT-197 J, CP21124) were each caught with the right value offered. On one
+  strip (id 17) a right batch was questioned; the model's value stays first there.
+- Twelve of those strips read live through the whole path (ids 1, 2, 6, 17, 21, 24, 28, 31, 35, 43, 45 and 52, which
+  include every earlier mistake): expiry 12/12, batch 10/10, no wrong value shown as certain. On 30 November the same
+  twelve scored 11/12 and 7/10. The last expiry came from a fix after the live run, scored on its saved readings: the
+  date had been picked up with the next column still attached ("JUL.25 (INCLUSIVE OF ALL TAXES)"). On ids 21 and 24
+  the two readers differ by one digit that is hard to make out by eye too, so the reporter is asked. The other 46
+  strips were not read live again.
+- Four whole reports from real photos (`npm run ai:evaluate-report`, `samples/report-benchmark.json`): 82/82 fields,
+  no wrong value shown as certain, 37 questions, none needless. Before the check it was 81/82, with one wrong batch
+  shown as certain. These are four reports whose answers were written by the same hand as the rules, so this shows
+  that the known mistakes are fixed, not how it does on every document.
+
+### Foil that repeats its text
+
+A strip prints the same block many times, and the model can go on copying it until its length limit, before it
+reaches the batch and date stamp. `isStuck` in `two-step.ts` closes the connection after 30 lines in a row that say
+nothing new, which also stops the model. On 53 saved readings it stopped the four that were stuck, up to 64% earlier,
+and lost nothing but a half-written last line; in the others at most 16 repeated lines came before a new one. The batch
+and dates then come from the close-up and the text check.
+
 ### The double-read check
 
 A small vision model does not leave a photo it cannot read blank: it invents a plausible document. On drawn
@@ -352,7 +450,7 @@ of hurried handwriting and poor phone shots (`ml/data/vision-hard`, `npm run ai:
 
 The earlier 0.7 refusal (set for the 2B model) turned away two real strips the 8B read right. Flagging everything
 under 0.9 turns those five unflagged wrong names into flagged ones. With refusal off the 58 strips scored expiry
-57/58 and batch 32/35, with no wrong value shown as certain. The check adds one vision call. If that call fails,
+57/58 and batch 32/35, with no wrong value shown as certain. The check adds one vision call, skipped for clear print that the text check confirms. If that call fails,
 the first reading is used as before. `OLLAMA_DOUBLE_READ=off` turns it off. It cannot catch a misreading the model
 makes the same way both times: on the drawn photos 7 medicine names at 0.9 or more were wrong and not flagged
 ("Glyconet" for Glycomet, "Amiodipine" for Amlodipine), which is why every reading is shown to the reporter to
@@ -395,6 +493,72 @@ allowance used up) for every model, and no Gemini key is set locally. How the as
 it asks is covered without the AI by `tests/integration/report-chat-samples.test.ts`, which gives each photo the
 reading a careful reader makes of it.
 
+### Several photos of one medicine
+
+A medicine is photographed several times: the prescription, the front of the box, its back, the strip.
+`src/lib/domain/pack-groups.ts` decides which photos show the same medicine and the same pack, and
+`autoApply` in `report-chat.ts` enters each medicine once:
+
+- **Name.** The prescription's spelling is used, with what the pack adds in brackets: "Flutifer Nasal spray
+  (fluticasone furoate ...)". A medicine that is not on the prescription is named from its pack, brand then
+  composition. A name the reporter changed in the form is never rewritten.
+- **One medicine, one entry.** Photos belong together when the names are the same, one is a spelling slip of the other,
+  or the same telling batch number is on both. Two brands of one ingredient are one medicine with two packs.
+- **One pack.** Batch, expiry and maker come from one pack, never a mixture. A batch number read with one character
+  different on two photos with the same expiry is one pack, and both readings are kept.
+- **Never decided silently.** Two names that only look alike are not merged: the reporter is asked once, with two
+  buttons. On 141 real product names, 5 of 9,870 pairs would lead to that question, and no two products were merged.
+
+What the photos say about each medicine is saved once, as one object in the conversation's state (`state.medicines`),
+instead of one set of values per photo. The photos are referred to by document id and page:
+
+```json
+{
+  "name": "Tab Paracetamol 650 mg (Crocin 650)",
+  "prescribed": "Tab Paracetamol 650 mg",
+  "brand": "Crocin 650",
+  "spellings": ["Tab Paracetamol 650 mg", "Crocin 650", "Dolo 650"],
+  "packs": [
+    { "name": "Crocin 650", "batch": "CR10001", "expiry": "2027-05", "photos": ["<document id>:1"] },
+    { "name": "Dolo 650", "batch": "DL20002", "expiry": "2028-01", "photos": ["<document id>:1"] }
+  ],
+  "documents": ["<document id>", "<document id>", "<document id>"]
+}
+```
+
+Questions that come from the photos, each asked once and only when the photos cannot settle it:
+
+| Situation | Question |
+|---|---|
+| two names written almost alike, on different documents | are they one medicine? (two buttons) |
+| photos of two packs | which pack did the patient take? (a button for each, with batch and expiry) |
+| a batch, expiry or name that was hard to read | is it right? (yes, the right value, or a closer photo) |
+| a batch, expiry or name read two ways | which is printed? (two buttons) |
+
+`npm run ai:evaluate-duplicates` tests this on real photos: a typed prescription for two medicines, then three photos
+each of five boxes, taken with different phones. The report must end with five medicines, each once, the prescribed ones
+spelled as prescribed. On 20 December 2026 the 16 photos gave exactly those five, with Zantac and Zyrtec, which look
+alike, kept apart. The boxes were only photographed from the front, so joining a front, a back and a strip of one pack
+is tested on the reporter's few sample photos and with mocked readings (`tests/integration/report-chat-packs.test.ts`),
+not yet on many real packs.
+
+Two entries are joined only when nothing in their names tells two products apart (`differentProducts` in
+`src/lib/domain/medicines.ts`, 21 December 2026): another form (tablet, syrup, gel, drops), another slow-release or
+strength kind (XR, DSR, DS, forte), another salt (tartrate or succinate), another listed brand, or strengths that do not
+fit (Dolo 500 and Dolo 650; Augmentin 625 does fit 500 mg + 125 mg). Before, any later answer joined Metformin 500 mg
+and Metformin XR 500 mg, Pantoprazole and Pantoprazole DSR, or Diclofenac gel and Diclofenac 50 mg, and the second
+was gone with nothing said. Now both stay, with the "listed twice" note.
+
+The pack the reporter chose decides the rest (`brandOnPacks` in `src/lib/domain/pack-groups.ts` and the chat workflow,
+21 December 2026). When two packs of one medicine are two products, the report takes the name and the route of the
+chosen pack, before the question and after it; two photos of one pack never count as two products. A batch, expiry or
+maker that only the other pack showed is removed once the chosen pack does not show it. Before, a tap on Dolo 650 left
+"Dolo 500" beside the batch of the Dolo 650 pack, tablets kept the route of the gel, and the maker of the other pack
+stayed beside the chosen batch. A prescription and a pack that are another type or salt of one medicine (Metformin
+500 mg and Metformin XR 500 mg) get one "to check" note (`productDifference`); strength and form already had their own.
+Dates that cannot both be right are told in the chat as soon as they are filled in, not only on the form and the submit
+page.
+
 ### Typed answers in the report assistant
 
 `samples/chat-answers-benchmark.json` holds 12 fictional reporters, each a full conversation: clean sentences,
@@ -424,6 +588,29 @@ What the model got wrong, now settled by fixed rules:
   are asked together, and what was given is added to the stop ("Amoxicillin stopped; Cetirizine 10 mg given.").
 - In that answer, a medicine named outside the history part ("Inj Avil 1 amp IM stat. Known hypertensive.") was
   given for the reaction, without a role question; one after "allergic to" is not a medicine in the report.
+- History told in that answer is kept in the reporter's own words when no reading gave it ("ORS given, known
+  diabetic"; seen lost on 20 December 2026 when the chat model did not answer). An answer that only the fixed rules
+  could read says so in the reply, and what is still missing from an optional question is asked once more.
+- The rules that read a short answer without the AI accept it only when every word is accounted for (audit of 20
+  December 2026). Before, "not fully recovered" was stored as Recovered, "advised to stop" as Drug withdrawn, and "Pt
+  developed itching since yesterday" as the reaction "Pt". Anything else goes to the AI reading, or is asked again.
+- What the AI reads from a typed answer is held to the reporter's words (`src/lib/domain/model-answers.ts`, 20 December
+  2026). Its quote proves little, because it often quotes the whole message. Treatment and history are written in the
+  reporter's words; a date, dose, frequency, route or reason must be one the message gives, or it is left out and stays
+  visible as missing. Before, "He also takes Clopidogrel" became "Clopidogrel (for anticoagulation)", and a medicine
+  still being taken was stopped today. A medicine that was refused or only advised is not entered as given.
+- The scores below count only the fields they expect, so an invented extra value does not show in them.
+  `npm run ai:trace-answers` reads the finished conversations with rules of its own, lists every stored value that
+  nobody typed, and fails when there is one.
+- "Not known" to "which medicine is suspected" loses no medicine (20 December 2026). Each one without a place in the
+  report is entered as suspected, with one note under "Review required" that it is not known which one it was; regular
+  medicines and those given for the reaction keep their place. With more than two, their details are not asked one by
+  one and stay visible as missing (2 questions left for a prescription with 7 medicines, instead of 3 or 4 for each).
+  When the reporter names the cause later, the others become other medicines. "Not
+  paracetamol" and "none of these" are read by fixed rules, and a medicine ruled out is not offered again. Before,
+  the first photo's medicine stayed as the suspected one and the others were gone, with nothing said.
+- A typed "yes" to "was it given again, and did the reaction come back" is asked once more, because it answers only the
+  first half; given twice, it is kept as "effect not known", marked to check. "No treatment" says nothing about history.
 - A first answer with everything in it ("A.K. 24 M, nose bleed after Flutifer nasal spray, started 3 days ago"):
   the patient part is read by the fixed reader (the model had said female) and the reaction is kept.
 - "Baby P.D., 8 months old girl" is initials P.D., 8 months. "In October 2026" is the month, not a day.
@@ -446,7 +633,14 @@ a box the reporter clears stays clear; alcohol is left to the reporter); a short
 reaction, date and suspected medicine; "Iron sucrose injection" keeps "Iron"; and a medicine's details written the
 usual way ("40 mg once daily at night by mouth, started on 3rd October 2026, for high cholesterol") are read by a
 fixed reader whenever the AI reading misses or misquotes them, and a suspected medicine the AI quoted wrongly is
-taken as the reporter wrote it (the two answers asked again had these causes). The test takes "today" when each conversation ends, so a run past midnight
+taken as the reporter wrote it (the two answers asked again had these causes).
+
+Live run of 20 December 2026, after the readings were held to the reporter's words: 168/168 and 124/124, no question
+that was not expected, none asked again, about 8 s per answer; four whole reports with photos 82/82 with nothing wrong
+shown as certain. `npm run ai:trace-answers` had found 13 values nobody typed in these 20 conversations before; after,
+none (it lists "twice daily" for a typed "twice a day"). That run was made before the last corrections of the same day;
+the final code was scored on its saved replies, with the same results. The conversations were known while the rules were written, so
+new phrasing will be read less well. The test takes "today" when each conversation ends, so a run past midnight
 scores relative dates as the app saw them.
 
 ## Practical limits

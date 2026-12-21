@@ -78,3 +78,6 @@ __pycache__/
 /.local-db/
 /.claude/settings.local.json
 .gbrain-source
+
+# gstack QA reports and screenshots (local evidence)
+/.gstack/

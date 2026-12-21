@@ -28,11 +28,13 @@ Open four terminals in this folder (`C:\Users\sriva\Desktop\ADR-Reporter`). Olla
 with Windows; its icon is in the tray).
 
 1. **Database**: `npm run db:local`. Wait for "Local database ready". The demo accounts are already loaded.
-2. **Pack-date helper**: finds the batch and expiry block on a strip so it is read close up.
+2. **Pack helper**: finds the batch and expiry block on a strip so it is read close up, and reads the printed text
+   with a second, independent engine to check the AI. It should start with "with the text check"; if it says
+   "without", run `.venv-ml\Scripts\python.exe -m pip install rapidocr==3.10.1 onnxruntime==1.32.0` once.
    ```
    .venv-ml\Scripts\python.exe -u ml\detector\serve.py --model ml\runs\detector\20261128-195650\model.pt
    ```
-   Check it at <http://127.0.0.1:11500/health>: it shows `{"ok": true}`.
+   Check it at <http://127.0.0.1:11500/health>: it shows `{"ok": true, "text": true}`.
 3. **API**: `npm run dev:api`. It listens on <http://localhost:8000/api>.
 4. **Website**: `npm run dev`, then open <http://localhost:3000>.
 

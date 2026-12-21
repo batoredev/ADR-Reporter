@@ -16,10 +16,13 @@ interface OllamaReply {
 /**
  * Ollama's reply, asked for as a stream so the response starts with the first word: Node's fetch gives up when a
  * server sends nothing for 5 minutes, and a laptop can take longer than that to read a photo. Reads one plain JSON
- * reply too.
+ * reply too. `enough` is asked after each written line whether the rest is worth waiting for; when it is not, the
+ * connection is closed, which also stops the model.
  */
-export async function readOllamaReply(response: Response): Promise<OllamaReply> {
-  const text = await response.text().catch(() => "");
+export async function readOllamaReply(response: Response, enough?: (content: string) => boolean): Promise<OllamaReply> {
+  const text = await (
+    enough && response.ok && response.body ? readUntil(response.body, enough) : response.text()
+  ).catch(() => "");
   try {
     return JSON.parse(text) as OllamaReply;
   } catch {
@@ -45,6 +48,35 @@ export async function readOllamaReply(response: Response): Promise<OllamaReply> 
   }
   reply.message = { content };
   return reply;
+}
+
+async function readUntil(body: ReadableStream<Uint8Array>, enough: (content: string) => boolean): Promise<string> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  let read = 0;
+  let content = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    text += done ? decoder.decode() : decoder.decode(value, { stream: true });
+    if (done) return text;
+    let lines = 0;
+    for (let end = text.indexOf("\n", read); end >= 0; end = text.indexOf("\n", read)) {
+      const line = text.slice(read, end);
+      read = end + 1;
+      try {
+        const part = (JSON.parse(line) as OllamaReply).message?.content ?? "";
+        content += part;
+        if (part.includes("\n")) lines++;
+      } catch {
+        // Not a piece of the reply: readOllamaReply decides what it is.
+      }
+    }
+    if (lines && enough(content)) {
+      await reader.cancel().catch(() => undefined);
+      return text;
+    }
+  }
 }
 
 /**

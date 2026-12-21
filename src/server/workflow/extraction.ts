@@ -22,7 +22,14 @@ import {
 import { chatExtractionSchema, CHAT_EXTRA_INSTRUCTIONS } from "@/lib/domain/chat-extraction";
 import { patientInitialsMatch, qualityKey, reviewExtraction } from "@/lib/domain/extraction-quality";
 import { isValidPartialDate } from "@/lib/domain/partial-date";
-import { AiError, AiUnavailableError, generateWithFallback, type AiAttempt } from "@/server/ai/provider";
+import {
+  AiError,
+  AiUnavailableError,
+  failureKind,
+  generateWithFallback,
+  type AiAttempt,
+  type ReadingFailure,
+} from "@/server/ai/provider";
 import type { DocumentMimeType } from "@/server/ai/types";
 import { writeAudit } from "@/server/audit";
 import type { CurrentUser } from "@/server/auth/current-user";
@@ -32,6 +39,16 @@ import { loadCase, lockCase } from "./cases";
 import { WorkflowError } from "./errors";
 
 const MAX_BYTES = 10 * 1024 * 1024;
+
+/** A document that was not read, with the reason: it decides whether another try can help. */
+export class ReadingFailedError extends WorkflowError {
+  constructor(
+    message: string,
+    readonly reason: ReadingFailure,
+  ) {
+    super(message);
+  }
+}
 
 export async function uploadDocument(user: CurrentUser, caseId: string, file: File | null) {
   if (!file || file.size === 0) throw new WorkflowError("Choose a file to upload.");
@@ -181,11 +198,11 @@ export async function runExtraction(
       details: { documentId: doc.id, status: "FAILED", attempts },
     });
     if (!(error instanceof AiError)) console.error("Extraction failed", error);
-    throw new WorkflowError(message);
+    throw new ReadingFailedError(message, failureKind(error));
   }
 
   if (outcome.output.readability === "UNREADABLE")
-    throw new WorkflowError("The document could not be read reliably. Upload a clearer copy.");
+    throw new ReadingFailedError("The document could not be read reliably. Upload a clearer copy.", "UNREADABLE");
   if (options?.page) {
     const markPage = (value: unknown) => {
       if (!value || typeof value !== "object") return;

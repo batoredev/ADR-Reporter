@@ -217,9 +217,11 @@ describe.skipIf(!hasTestDb)("report assistant with the reporter's sample photos"
     while (view.question && view.question.field !== "details" && asked.length < 6) {
       asked.push(view.question.field);
       expect(view.question.kind).not.toBe("suspect");
-      view = await say(user, id, view, view.question.field === "seriousness" ? "NOT_SERIOUS" : "RECOVERED");
+      const taps: Record<string, string> = { seriousness: "NOT_SERIOUS", actionTaken: "DRUG_WITHDRAWN" };
+      view = await say(user, id, view, taps[view.question.field] ?? "RECOVERED");
     }
-    expect(asked).toEqual(["outcome", "seriousness"]);
+    expect(asked).toEqual(["outcome", "seriousness", "actionTaken"]);
+    expect(view.question?.quick?.map((q) => q.text)).toEqual(["started on 22/10/2026", "stopped on 24/10/2026"]);
     // What the prescription says is shown in the question, so "same day" or "finished the course" can be answered.
     expect(view.question?.text).toBe(
       "Flutifer Nasal spray (prescribed 22 October 2026 for 2 weeks): start date, stop date and what it was for?",

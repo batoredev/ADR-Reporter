@@ -7,12 +7,35 @@ import {
   inferRoute,
   isFormWord,
   medicineKey,
+  medicinesNotTaken,
   normalizeRoute,
   sameMedicine,
   tidyMedicineName,
   correctMedicineSpelling,
+  differentProducts,
   prescriptionDetails,
+  productDifference,
 } from "@/lib/domain/medicines";
+
+describe("two names of one medicine that tell two products", () => {
+  it.each([
+    ["Diclofenac gel", "Diclofenac 50 mg", "form"],
+    ["Amoxicillin syrup", "Amoxicillin capsule", "form"],
+    ["Calpol 500", "Dolo 500", "brand"],
+    ["Metformin 500 mg", "Metformin XR 500 mg", "kind"],
+    ["Crocin", "Crocin DS", "kind"],
+    ["Metoprolol tartrate 50 mg", "Metoprolol succinate 50 mg", "salt"],
+    ["Dolo 500", "Dolo 650", "strength"],
+    ["Amoxicillin 500 mg + Clavulanate 125 mg", "Amoxicillin 500 mg + Clavulanate 62.5 mg", "strength"],
+    // What only one name leaves out is no difference.
+    ["Metoprolol 50 mg", "Metoprolol succinate 50 mg", null],
+    ["Augmentin 625", "Augmentin 625 Duo (Amoxicillin 500 mg + Clavulanate 125 mg)", null],
+  ] as const)("%s and %s: %s", (a, b, reason) => {
+    expect(productDifference(a, b)).toBe(reason);
+    expect(productDifference(b, a)).toBe(reason);
+    expect(differentProducts(a, b)).toBe(reason !== null);
+  });
+});
 
 describe("recognising the same medicine", () => {
   it("ignores strength, dosage form, salts, spelling variants and common brand names", () => {
@@ -237,6 +260,399 @@ describe("medicine identity and prescription shorthand", () => {
     expect(prescriptionDetails("Syp. MEFTAL-P (100/5) 5 ml TDS")[0]).toMatchObject({ dose: "5 ml", frequency: "TDS" });
     expect(sameMedicine("Zorvix 250 mg", "Zorvix")).toBe(true);
     expect(sameMedicine("Zorvix", "Zovirax")).toBe(false);
+  });
+
+  // Real Indian brands whose spelling is close to a listed name, with what they contain. Found by checking the rules
+  // against a list of 253,973 products on 19 December 2026.
+  it("never takes one real brand for another with a similar name", () => {
+    for (const [brand, listed, contains] of [
+      ["Zetel 40", "Zentel", "telmisartan"],
+      ["Procin 500 mg Injection", "Crocin", "amikacin"],
+      ["Among 6", "Amlong", "pantoprazole"],
+      ["Ozee 200", "Azee", "ofloxacin"],
+      ["Cefuxime 500 mg", "Cefixime", "cefuroxime"],
+      ["Atraline 50", "Atropine", "sertraline"],
+      ["Midazole Tablet", "Midazolam", "albendazole"],
+      ["Voricort 200", "Foracort", "voriconazole"],
+      ["Xynal Nasal Spray", "Xyzal", "xylometazoline"],
+      ["Zoflox", "Oflox", "norfloxacin"],
+      ["Olsertain 20", "Losartan", "olmesartan"],
+      ["Forpan 40", "Forcan", "pantoprazole"],
+      ["Olsar 20", "Losar", "olmesartan"],
+      ["Jovastatin 10", "Lovastatin", "atorvastatin"],
+      ["Ezee 10", "Azee", "ezetimibe"],
+      ["Oflic 200", "Folic acid", "ofloxacin"],
+      ["Minicycline", "Minocycline", "doxycycline"],
+      ["Cyclosorin", "Cycloserine", "cyclosporine"],
+    ]) {
+      expect(sameMedicine(brand, listed), `${brand} (${contains}) is not ${listed}`).toBe(false);
+      expect(correctMedicineSpelling(brand).changes, brand).toEqual([]);
+    }
+    // Close names are shown to the reporter for checking.
+    expect(compareMedicines("Cefuxime 500 mg", "Cefixime")).toBe("SIMILAR");
+    // A far more common medicine misspelt is still that medicine, even where some small brand has the misspelt name.
+    for (const [written, meant] of [
+      ["corcin", "Crocin"],
+      ["burfen 400", "Brufen"],
+      ["cetirzin", "Cetirizine"],
+      ["sinorest", "Sinarest"],
+    ])
+      expect(sameMedicine(written, meant), `${written} is ${meant}`).toBe(true);
+    // "Among" is also an ordinary word.
+    expect(findMedicineMentions("fever was among the symptoms, ezee was not")).toEqual([]);
+  });
+
+  it("reads a brand's variant however it is joined, and knows when a variant adds a medicine", () => {
+    for (const [brand, ingredients] of [
+      ["Telma AM40", "Amlodipine + Telmisartan"],
+      ["Telma H40", "Telmisartan + Hydrochlorothiazide"],
+      ["Glycomet GP1", "Glimepiride + Metformin"],
+      ["Gluconorm G2", "Glimepiride + Metformin"],
+      ["Trajenta Duo", "Linagliptin + Metformin"],
+      ["Mifegest Kit", "Mifepristone + Misoprostol"],
+      ["Mifegest 200", "Mifepristone"],
+      ["Monocef-O CV 325", "Cefpodoxime + Clavulanic Acid"],
+      ["Mox CV 625", "Amoxycillin + Clavulanic Acid"],
+      ["GTN Sorbitrate CR 2.6", "Nitroglycerin"],
+      ["Glyciphage G 1 Forte", "Glimepiride + Metformin"],
+      // Names of two or three words are read wherever they stand.
+      ["Acetyl Salicylic Acid 75 mg", "Aspirin"],
+      ["Amphotericin B 50 mg", "Amphotericin"],
+      ["Calcium carbonate Vitamin D3", "Shelcal 500"],
+      ["Methylcobalamin Folic acid Vitamin B6", "Folic acid + Pyridoxine + Mecobalamin"],
+    ])
+      expect(sameMedicine(brand, ingredients), `${brand} is ${ingredients}`).toBe(true);
+    // The letter after a generic name or after the strength counts too.
+    for (const [a, b] of [
+      ["Telmisartan H 40", "Telma 40"],
+      ["Pantoprazole D", "Pan 40"],
+      ["Pregabalin M 75", "Pregabalin 75 mg"],
+      ["Telma 80-H", "Telma 80"],
+      ["Cipro T", "Ciprofloxacin"],
+    ])
+      expect(compareMedicines(a, b), `${a} / ${b}`).not.toBe("SAME");
+    for (const [a, b] of [
+      ["Aspirin low dose", "Ecosprin 75"],
+      ["Paracetamol IV", "Paracetamol"],
+      ["Metformin SR 500", "Glycomet 500"],
+      ["Paracetamol DS", "Dolo 650"],
+      ["Crocin 650 mg", "Dolo"],
+    ])
+      expect(sameMedicine(a, b), `${a} / ${b}`).toBe(true);
+  });
+
+  it("shows two products of one brand for checking, as one may be the other written short", () => {
+    expect(compareMedicines("Telma 40", "Telma AM 40")).toBe("SIMILAR");
+    expect(compareMedicines("Ceftriaxone", "Ceftriaxone + Sulbactam 1.5 g")).toBe("SIMILAR");
+    expect(compareMedicines("Vitamin C", "Vitamin D3")).toBe("DIFFERENT");
+    expect(compareMedicines("Tab Dolo 650", "Tab Pan 40")).toBe("DIFFERENT");
+  });
+
+  // Found by comparing what the rules say of real product names with what the products contain.
+  it("never says what is in a brand it does not know", () => {
+    // "CV" is clavulanate, but with which antibiotic is not in the name.
+    for (const [a, b] of [
+      ["Trimox CV 625", "Cefdox CV 325"],
+      ["Trimox CV 625", "Clavulanic acid"],
+      // Beside a statin CV is clopidogrel.
+      ["Rosuvas CV 10", "Rosuvastatin + Clavulanate"],
+      ["Rosuvas CV 10", "Rosuvas 10"],
+      // C Flox is ciprofloxacin, G Flox gatifloxacin, L Flox levofloxacin.
+      ["G Flox 400", "Ofloxacin"],
+      ["Olmezest Beta 40", "Olmezest 40"],
+    ])
+      expect(sameMedicine(a, b), `${a} / ${b}`).toBe(false);
+    expect(sameMedicine("Trimox CV 625", "Tab. Trimox-CV")).toBe(true);
+  });
+
+  it("still recognises the slips reporters and photo readings make", () => {
+    for (const [written, meant] of [
+      ["Crosin", "Crocin"],
+      ["Zify", "Zifi"],
+      ["Flutifar", "Flutifer"],
+      ["Azitromycin", "Azithromycin"],
+      ["Azithromicin", "Azithromycin"],
+      ["Ceftriaxon", "Ceftriaxone"],
+      ["Ciprofloxacine", "Ciprofloxacin"],
+      ["Ranitdine", "Ranitidine"],
+      ["Pantaprazole", "Pantoprazole"],
+      ["Dexametasone", "Dexamethasone"],
+      ["Diclofenec", "Diclofenac"],
+      ["Salbutmol", "Salbutamol"],
+      ["Phenytion", "Phenytoin"],
+      ["Paracitamol", "Paracetamol"],
+      ["Paracetmol", "Paracetamol"],
+      ["Ibubrofen", "Ibuprofen"],
+      ["Metforin", "Metformin"],
+      ["Asprin", "Aspirin"],
+      ["Levocetrizine", "Levocetirizine"],
+      ["Chlorpheniramin", "Chlorpheniramine"],
+      ["Ceftriazone", "Ceftriaxone"],
+      ["Clopidrogel", "Clopidogrel"],
+      ["Atorvastin", "Atorvastatin"],
+      ["Amoxcillin", "Amoxicillin"],
+      ["Ciprofoxacin", "Ciprofloxacin"],
+      ["Gentamycin", "Gentamicin"],
+      ["Dexamethazone", "Dexamethasone"],
+      ["Tazobactum", "Tazobactam"],
+    ])
+      expect(sameMedicine(written, meant), `${written} is ${meant}`).toBe(true);
+  });
+
+  it("keeps a brand's combination apart from the plain one", () => {
+    for (const [combination, plain] of [
+      ["Telma AM 40", "Telma 40"],
+      ["Telma-H", "Telmisartan 40 mg"],
+      ["Zerodol SP", "Zerodol"],
+      ["Montair LC", "Montelukast"],
+      ["Glycomet GP 1", "Metformin"],
+      ["Ecosprin AV 75", "Ecosprin 75"],
+      ["Omez D", "Omeprazole"],
+      ["Ciplox TZ", "Ciplox 500"],
+    ])
+      expect(sameMedicine(combination, plain), `${combination} / ${plain}`).toBe(false);
+    for (const [a, b] of [
+      ["Telma AM 40", "Telma-AM"],
+      ["Zerodol-SP", "Tab. Zerodol SP"],
+      ["Azithral 500 Tablet", "Azithral"],
+      ["Glycomet SR 500", "Metformin"],
+      ["Crocin Advance", "Crocin"],
+      ["Augmentin 625 Duo", "Augmentin 625"],
+    ])
+      expect(sameMedicine(a, b), `${a} / ${b}`).toBe(true);
+  });
+
+  it("never merges different salts of one mineral, different vitamins, or a brand's other product", () => {
+    for (const [a, b] of [
+      ["Potassium chloride", "Sodium chloride"],
+      ["Sodium bicarbonate", "Sodium chloride"],
+      ["Vitamin C", "Vitamin D3"],
+      ["Calcium gluconate", "Calcium carbonate"],
+      ["Iron sucrose", "Iron dextran"],
+      ["Magnesium sulphate", "Zinc sulphate"],
+      ["Insulin regular", "Insulin glargine"],
+      ["Ibugesic Plus", "Ibugesic"],
+      // Monocef O is cefpodoxime and Taxim O cefixime.
+      ["Monocef O 200", "Monocef 1 g"],
+      ["Taxim O 200", "Taxim 1 g"],
+      ["Ceftriaxone + Sulbactam", "Ceftriaxone"],
+      ["Chlorpromazine", "Chlorpheniramine"],
+      ["Vinblastine", "Vincristine"],
+      ["Dopamine", "Dobutamine"],
+      ["Metoprolol", "Metoclopramide"],
+      ["Clotrimazole", "Cotrimoxazole"],
+    ])
+      expect(sameMedicine(a, b), `${a} / ${b}`).toBe(false);
+    for (const [a, b] of [
+      ["Potassium chloride syrup", "Syp Potassium Chloride"],
+      ["Magnesium sulphate 1 g", "Inj. Magnesium Sulfate"],
+      ["Vitamin C 500 mg", "Ascorbic acid"],
+      ["Vitamin D3 60000 IU", "Cholecalciferol"],
+      ["Iron sucrose 200 mg", "Inj. Iron Sucrose"],
+      ["Insulin glargine 10 units", "Lantus"],
+      ["Human insulin", "Insulin"],
+      ["Diclofenac potassium 50", "Voveran"],
+      ["Sodium valproate 200 mg", "Valparin"],
+      ["Tab. Folic acid 5mg", "folic acid"],
+      ["Povidone-Iodine 5%", "Betadine ointment"],
+      ["Co-trimoxazole", "Septran"],
+      ["Dolo650", "Paracetamol"],
+      ["Dolo-650", "Dolo 650"],
+    ])
+      expect(sameMedicine(a, b), `${a} / ${b}`).toBe(true);
+  });
+
+  it("knows the brands India sells most, with everything they contain", () => {
+    for (const [brand, ingredients] of [
+      ["Telma AM 40", "Amlodipine + Telmisartan"],
+      ["Zerodol SP", "Aceclofenac + Paracetamol + Serratiopeptidase"],
+      ["Glycomet GP 1", "Metformin and Glimepiride"],
+      ["Sinarest New", "Paracetamol + Phenylephrine + Chlorpheniramine maleate"],
+      ["Montek LC", "Levocetirizine + Montelukast"],
+      ["Augmentin Duo 625", "Amoxycillin + Clavulanic Acid"],
+      ["Pantop D SR", "Domperidone + Pantoprazole"],
+      ["T-Bact ointment", "Mupirocin"],
+      ["Meronem 1 g", "Meropenem"],
+      ["Brilinta 90", "Ticagrelor"],
+    ])
+      expect(sameMedicine(brand, ingredients), `${brand} is ${ingredients}`).toBe(true);
+  });
+
+  it("does not stumble over words that mean something to the program", () => {
+    for (const word of ["constructor", "toString", "valueOf", "__proto__"]) {
+      expect(sameMedicine(word, "Paracetamol")).toBe(false);
+      expect(findMedicineMentions(`rash after ${word}`)).toEqual([]);
+    }
+  });
+
+  it("never takes how a medicine was given, or what it looked like, for its name", () => {
+    for (const text of [
+      "200 mg intravenous infusion once",
+      "given as intramuscular injection",
+      "1 g slow intravenous injection",
+      "subcutaneous injection in the thigh",
+      "given by intravenus drip",
+      "for iron deficiency anaemia",
+      "vitamin B12 deficiency",
+      "unknown injection given at clinic",
+      "white tablets from a local shop",
+      "some coloured capsules",
+      "depot injection",
+      "a loading dose of 1 g",
+      "potassium 5.8 and sodium 130",
+    ])
+      expect(findMedicineMentions(text), text).toEqual([]);
+  });
+
+  it("finds the short names written most often in Indian hospitals", () => {
+    for (const [text, name] of [
+      ["Dolo-650 tds", "Dolo-650"],
+      ["Tab Pan 40 OD", "Tab Pan 40"],
+      ["on pan 40 since a week", "pan 40"],
+      ["took pcm for fever", "pcm"],
+      ["PCM 500 sos", "PCM 500"],
+      ["amoxyclav 625 bd", "amoxyclav 625"],
+      ["given hydrocort stat", "hydrocort"],
+      ["Mox 500 tds", "Mox 500"],
+      // How long it was taken is not part of the name.
+      ["took crocin 10 days back", "crocin"],
+      ["Tab Azee 5 days", "Tab Azee"],
+    ])
+      expect(findMedicineMentions(text)[0]?.name, text).toBe(name);
+    // "Pan" alone is also betel leaf, and "inh" an inhaler.
+    expect(findMedicineMentions("chews pan, uses inh at night")).toEqual([]);
+  });
+
+  const found = (text: string) => findMedicineMentions(text).map((m) => m.name);
+
+  // A medicine found here goes into the report and is asked about, so a wrong one costs the reporter a question.
+  it("never takes a measurement, a test result or an action for a medicine", () => {
+    for (const text of [
+      "saturation 88% on room air",
+      "eosinophils 12 %, neutrophils 80%",
+      "SGPT 240 IU, SGOT 120 IU",
+      "calcium 8 mg%",
+      "potassium 5.8 mg/L",
+      "urine output 500 ml in 24 hours",
+      "blood loss 500 ml",
+      "received 500 mg stat",
+      "administered 1 g over 30 minutes",
+      "ejection fraction 55 %",
+      "burns 20 % of body",
+      "burning after applying cream",
+      "on antihypertensive tablets",
+      "given antihistamine injection",
+    ])
+      expect(found(text), text).toEqual([]);
+    expect(found("Betnovate 0.1% cream")).toEqual(["Betnovate 0.1% cream"]);
+    expect(found("Zorvix 2% cream")).toEqual(["Zorvix 2% cream"]);
+  });
+
+  it("names a medicine with everything that belongs to its name", () => {
+    for (const [text, ...names] of [
+      ["on Telma AM 40 since 2020", "Telma AM 40"],
+      ["Tab Pan D OD", "Tab Pan D"],
+      ["took Zerodol SP twice", "Zerodol SP"],
+      ["Telma CT 40 od", "Telma CT 40"],
+      ["Telma AM40 once daily", "Telma AM40"],
+      ["on Telma 40-H", "Telma 40-H"],
+      ["Tab Telmisartan H 40 od", "Tab Telmisartan H 40"],
+      ["Tab Glycomet GP 1 bd", "Tab Glycomet GP 1"],
+      ["Amaryl 2 mg od", "Amaryl 2 mg"],
+      ["Amoxycillin CV 625 tds", "Amoxycillin CV 625"],
+      ["Olmezest Beta 40", "Olmezest Beta 40"],
+      ["Inj Amphotericin B 50 mg", "Inj Amphotericin B 50 mg"],
+      ["Inj. Magnesium sulphate 4 g IV", "Inj. Magnesium sulphate 4 g"],
+      ["potassium chloride infusion given", "potassium chloride infusion"],
+      ["Fluticasone propionate nasal spray", "Fluticasone propionate nasal spray"],
+      ["Tab. Folic acid 5mg OD", "Tab. Folic acid 5mg"],
+      ["Tab Metoprolol succinate 50 mg", "Tab Metoprolol succinate 50 mg"],
+      ["Vitamin D3 60,000 IU weekly", "Vitamin D3 60,000 IU"],
+      ["Inj Vit B12 1000 mcg", "Inj Vit B12 1000 mcg"],
+      ["Inj MgSO4 4 g", "Inj MgSO4 4 g"],
+      ["Inj KCl 20 meq", "Inj KCl"],
+      ["on ATT for 2 months", "ATT"],
+      ["Tab Amoxicillin + Clavulanate 625 mg BD", "Tab Amoxicillin + Clavulanate 625 mg"],
+      ["Paracetamol/Tramadol tablets", "Paracetamol/Tramadol tablets"],
+      ["given piperacillin-tazobactam", "piperacillin-tazobactam"],
+      // Two medicines given together stay two.
+      ["inj avil + inj hydrocort given", "inj avil", "inj hydrocort"],
+      ["avil + cetirizine given", "avil", "cetirizine"],
+      ["paracetamol and ibuprofen", "paracetamol", "ibuprofen"],
+    ])
+      expect(found(text), text).toEqual(names);
+  });
+
+  it("reads a list line by line", () => {
+    expect(found("Pantoprazole\nInjection ceftriaxone\nDolo 650\n10 days\nTelma\nAM and PM")).toEqual([
+      "Pantoprazole",
+      "Injection ceftriaxone",
+      "Dolo 650",
+      "Telma",
+    ]);
+  });
+
+  it("leaves out the medicines that were not taken, and only those", () => {
+    for (const [text, ...names] of [
+      ["no paracetamol but gave ibuprofen", "ibuprofen"],
+      ["fever did not subside with Dolo 650", "Dolo 650"],
+      ["pain not relieved by Combiflam tablets", "Combiflam tablets"],
+      ["Crocin not working so took Brufen", "Crocin", "Brufen"],
+      ["no allergies. on metformin", "metformin"],
+      ["No known drug allergy\nOn metformin", "metformin"],
+      // Taken this time, for the first or the last time.
+      ["never had Augmentin before", "Augmentin"],
+      ["Augmentin was not given again", "Augmentin"],
+      ["No paracetamol, ibuprofen or aspirin was given"],
+      ["Paracetamol was not given"],
+      ["paracetamol and ibuprofen were not given"],
+      ["not taking any metformin"],
+      ["denies use of aspirin tablets"],
+      ["not allergic to penicillin"],
+      ["no history of aspirin use"],
+      ["did not receive Inj. Ceftriaxone 1 g"],
+      ["cetirizine was advised but not given, known diabetic"],
+      ["cetirizine was refused by the patient"],
+      ["Paracetamol prescribed but the patient did not take it"],
+      ["cetirizine advised, but she never took it"],
+      ["told not to take aspirin"],
+      // Said of the next medicine, or of a later dose.
+      ["gave cetirizine but not given avil", "cetirizine"],
+      ["paracetamol advised, refused cetirizine", "paracetamol"],
+      ["cetirizine was advised but not given again", "cetirizine"],
+      ["Amoxicillin was prescribed and taken for 3 days", "Amoxicillin"],
+    ])
+      expect(found(text), text).toEqual(names);
+  });
+
+  it("names the medicines that were not taken", () => {
+    for (const [text, ...names] of [
+      ["patient refused cetirizine, no allergies", "cetirizine"],
+      ["cetirizine was advised but not given, known diabetic", "cetirizine"],
+      ["No paracetamol, ibuprofen or aspirin was given", "paracetamol", "ibuprofen", "aspirin"],
+      ["no cetirizine, Avil 1 amp IM given", "cetirizine"],
+      ["not allergic to penicillin", "penicillin"],
+      ["Avil given"],
+      ["Augmentin was not given again"],
+      ["never had Augmentin before"],
+      ["refused cetirizine at first, cetirizine given at night"],
+    ])
+      expect(medicinesNotTaken(text), text).toEqual(names);
+    // A name no list knows is looked for where the AI found it.
+    expect(medicinesNotTaken("patient refused Zorvix", ["Zorvix"])).toEqual(["Zorvix"]);
+    expect(medicinesNotTaken("Zorvix was advised but not given", ["Zorvix"])).toEqual(["Zorvix"]);
+    expect(medicinesNotTaken("Zorvix given", ["Zorvix"])).toEqual([]);
+    expect(medicinesNotTaken("refused", [""])).toEqual([]);
+    expect(medicinesNotTaken("refused cetirizine, gave Zorvix", ["Zorvix", "cetirizine"])).toEqual(["cetirizine"]);
+  });
+
+  it("reads a long message at once", () => {
+    const letters = (n: number) =>
+      [n % 26, (n * 7) % 26, (n * 11) % 25, n % 23].map((c) => String.fromCharCode(97 + c));
+    const text = Array.from({ length: 3000 }, (_, i) => `qu${letters(i).join("")}ost`).join(" ");
+    const start = performance.now();
+    expect(found(text)).toEqual([]);
+    expect(performance.now() - start).toBeLessThan(2500);
   });
 
   it("finds a listed medicine named on its own, but not ordinary words", () => {

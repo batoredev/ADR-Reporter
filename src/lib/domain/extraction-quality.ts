@@ -1,3 +1,4 @@
+import { plainMicrograms } from "./medicines";
 import { isValidPartialDate } from "./partial-date";
 import { SINGLE_FIELD_ORDER, singleValue, type DocumentExtraction, type ExtractedValue } from "./extraction";
 
@@ -100,9 +101,11 @@ export function reviewExtraction(input: DocumentExtraction) {
         flag("The proposed number does not appear in its source quote. Check dose, strength and units separately.");
       // Matching numbers alone cannot distinguish 5 mg from 5 mcg or mg/dL from mg/L.
       const quantities = (text: string) =>
-        [...text.matchAll(/(\d+(?:\.\d+)?)\s*(mcg|µg|ug|mg|kg|g|ml|l|mmol|mol|iu|u)(?:\s*\/\s*(dl|ml|l|kg))?\b/gi)].map(
-          (m) => `${Number(m[1])}:${m[2].toLowerCase()}/${m[3]?.toLowerCase() ?? ""}`,
-        );
+        [
+          ...plainMicrograms(text).matchAll(
+            /(\d+(?:\.\d+)?)\s*(mcg|mg|kg|g|ml|l|mmol|mol|iu|u)(?:\s*\/\s*(dl|ml|l|kg))?\b/gi,
+          ),
+        ].map((m) => `${Number(m[1])}:${m[2].toLowerCase()}/${m[3]?.toLowerCase() ?? ""}`);
       const knownQuantities = new Set(quantities(source));
       if (quantities(value).some((q) => !knownQuantities.has(q)))
         flag("The proposed quantity or units differ from the source quote. Unit conversions are not assumed.");

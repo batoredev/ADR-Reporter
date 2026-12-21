@@ -46,6 +46,18 @@ test("batch photos and multi-page PDFs fill the report directly, without duplica
   // The unclear "SOS" reading went in, marked for a look at the final confirmation.
   await expect(page.getByText(/Review required/)).toBeVisible();
   await page.screenshot({ path: "test-results/chat-desktop.png", fullPage: true });
+  // One tap each, shown in the conversation in words; "Not known" is offered once.
+  await expect(page.getByRole("button", { name: "Unknown", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Recovered", exact: true }).click();
+  await page.getByRole("button", { name: "Not serious", exact: true }).click();
+  await page.getByRole("button", { name: "Drug withdrawn", exact: true }).click();
+  await expect(page.getByRole("log").or(page.locator("main")).first()).not.toContainText(/NOT_SERIOUS|DRUG_WITHDRAWN/);
+  // The likely dates are buttons that fill the answer box, so that one answer gives every detail.
+  await page.getByRole("button", { name: /^Stopped 14 October 2026/ }).click();
+  await expect(page.getByLabel("Your answer or additional details")).toHaveValue(/stopped on 14\/10\/2026/);
+  await page.screenshot({ path: "test-results/chat-details.png", fullPage: true });
+  await page.getByRole("button", { name: "Send answer" }).click();
+  await expect(page.getByText(/date stopped 14 October 2026/).first()).toBeVisible();
   await page.getByRole("link", { name: "Open form", exact: true }).click();
   await expect(page.getByLabel("1. Patient initials")).toHaveValue("R.K.");
   await page.getByRole("button", { name: "3 Medicines", exact: true }).click();

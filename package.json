@@ -28,10 +28,13 @@
     "ai:check": "tsx --conditions=react-server scripts/check-ai.ts",
     "ai:evaluate": "tsx --conditions=react-server scripts/evaluate-extractor.ts",
     "ai:evaluate-chat": "tsx --conditions=react-server scripts/evaluate-chat-extraction.ts",
+    "ai:evaluate-report": "tsx --conditions=react-server scripts/evaluate-report.ts",
     "ai:evaluate-synthetic": "tsx --conditions=react-server scripts/evaluate-synthetic.ts",
     "ai:evaluate-pack-dates": "tsx --conditions=react-server scripts/evaluate-pack-dates.ts",
     "ai:evaluate-pack-names": "tsx --conditions=react-server scripts/evaluate-pack-names.ts",
+    "ai:evaluate-duplicates": "tsx --conditions=react-server scripts/evaluate-duplicates.ts",
     "ai:evaluate-chat-answers": "tsx --conditions=react-server scripts/evaluate-chat-answers.ts",
+    "ai:trace-answers": "tsx scripts/trace-answers.ts",
     "ml:export-learning": "tsx --conditions=react-server scripts/export-learning-examples.ts",
     "chatbot:prepare": "node scripts/prepare-chatbot-deploy.mjs",
     "ai:chat-check": "tsx --conditions=react-server scripts/check-chat-provider.ts"

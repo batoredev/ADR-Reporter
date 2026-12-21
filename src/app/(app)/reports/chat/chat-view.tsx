@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { CheckCircle2, FileText, Loader2, Paperclip, Send } from "lucide-react";
+import { Camera, CheckCircle2, FileText, Loader2, Paperclip, Send } from "lucide-react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { WorkspaceTabs, WorkspaceTabPanel } from "@/components/ui/workspace-tabs";
@@ -17,10 +17,14 @@ import { actions } from "@/lib/api/actions";
 import { ApiError, apiFile } from "@/lib/api/client";
 import { toolError } from "@/lib/api/tool-error";
 import { preparePdfPages } from "@/lib/api/prepare-pdf";
+import { prepareFile, uploadBatches } from "@/lib/api/prepare-photo";
 import { canReport } from "@/lib/domain/access";
+import { PAGE_MESSAGES } from "@/lib/domain/page-messages";
 import { UPLOAD_LIMITS } from "@/lib/domain/report-chat";
 import { files, pages } from "@/lib/routes";
 import type { ReportChatView } from "@/server/workflow/report-chat";
+
+const signature = (files: File[]) => files.map((f) => `${f.name}:${f.size}:${f.lastModified}`).join("|");
 
 export function ChatReportView() {
   const allowed = useRequireAccess(canReport);
@@ -33,11 +37,18 @@ export function ChatReportView() {
 function ChatSession({ id }: { id: string }) {
   const [data, setData] = useState<ReportChatView | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** The latest update failed. Shown only until one succeeds; it needs nothing from the reporter. */
+  const [updateError, setUpdateError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [text, setText] = useState("");
   const [screen, setScreen] = useState("conversation");
   const [sideTab, setSideTab] = useState("details");
   const [preparing, setPreparing] = useState<string | null>(null);
+  const [uploading, setUploading] = useState<string | null>(null);
+  /** One sentence for each chosen file that cannot be used. */
+  const [refused, setRefused] = useState<string[]>([]);
+  const [blurred, setBlurred] = useState<File[]>([]);
+  const [unsent, setUnsent] = useState<File[]>([]);
   const [preparationErrors, setPreparationErrors] = useState<Record<string, string>>({});
   const [initAttempt, setInitAttempt] = useState(0);
   const initialized = useRef(false);
@@ -45,8 +56,10 @@ function ChatSession({ id }: { id: string }) {
     reading = useRef(false),
     preparation = useRef(false);
   const messageAttempt = useRef<{ content: string; requestId: string; questionKey: string | null } | null>(null);
-  const uploadAttempt = useRef<{ signature: string; requestId: string } | null>(null);
+  /** An upload that is sent again keeps its identifier, so files that did arrive are not added twice. */
+  const uploadIds = useRef(new Map<string, string>());
   const fileInput = useRef<HTMLInputElement>(null);
+  const cameraInput = useRef<HTMLInputElement>(null);
   const historyPanel = useRef<HTMLDivElement>(null);
   const lastMessageId = data?.messages.at(-1)?.id;
   useEffect(() => {
@@ -56,8 +69,8 @@ function ChatSession({ id }: { id: string }) {
   const refresh = useCallback(async () => {
     const result = await actions.chat(id);
     if (!mounted.current) return;
+    setUpdateError(result.ok ? null : toolError(result.error));
     if (result.ok) setData(result.data);
-    else setError(toolError(result.error));
   }, [id]);
   useEffect(() => {
     mounted.current = true;
@@ -95,7 +108,8 @@ function ChatSession({ id }: { id: string }) {
     void Promise.all(
       Array.from({ length: Math.min(3, due) }, () =>
         actions.chatProcess(id).then((result) => {
-          if (mounted.current && !result.ok) setError(toolError(result.error));
+          // The page stays in the queue and is tried again, so this is no lasting error either.
+          if (mounted.current && !result.ok) setUpdateError(toolError(result.error));
         }),
       ),
     ).finally(() => {
@@ -135,6 +149,9 @@ function ChatSession({ id }: { id: string }) {
           },
         );
       } catch (error) {
+        if (!mounted.current) return;
+        // The report goes on without this PDF: its pages are given up and the conversation says what to do instead.
+        if ((await actions.chatPdfNotPrepared(id, doc.id)).ok) return;
         const reason = error instanceof Error && error.message ? ` (${error.message})` : "";
         if (mounted.current)
           setPreparationErrors((errors) => ({
@@ -153,34 +170,55 @@ function ChatSession({ id }: { id: string }) {
 
   async function upload(selected: File[]) {
     if (!selected.length) return;
-    if (
-      selected.length > UPLOAD_LIMITS.files ||
-      selected.some((f) => f.size > UPLOAD_LIMITS.fileBytes) ||
-      selected.reduce((n, f) => n + f.size, 0) > UPLOAD_LIMITS.batchBytes
-    ) {
-      setError("Use up to 20 JPG, PNG or PDF files, 10 MB each and 50 MB total.");
-      return;
-    }
-    const signature = selected.map((f) => `${f.name}:${f.size}:${f.lastModified}`).join("|");
-    const attempt =
-      uploadAttempt.current?.signature === signature
-        ? uploadAttempt.current
-        : { signature, requestId: crypto.randomUUID() };
-    uploadAttempt.current = attempt;
-    const form = new FormData();
-    form.set("requestId", attempt.requestId);
-    selected.forEach((f) => form.append("files", f));
-    setBusy("upload");
+    setRefused([]);
     setError(null);
-    const result = await actions.chatUpload(id, form);
-    if (result.ok) {
-      uploadAttempt.current = null;
+    const ready: File[] = [];
+    // One at a time: a phone has little memory for opened photos.
+    for (const [i, chosen] of selected.entries()) {
+      setUploading(selected.length > 1 ? `Preparing file ${i + 1} of ${selected.length}…` : "Preparing…");
+      try {
+        const { file, blurred } = await prepareFile(chosen);
+        if (blurred) setBlurred((files) => [...files, file]);
+        else ready.push(file);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : `“${chosen.name}” cannot be used.`;
+        setRefused((reasons) => [...reasons, reason]);
+      }
+    }
+    await sendFiles(ready);
+    for (const input of [fileInput, cameraInput]) if (input.current) input.current.value = "";
+  }
+  async function sendFiles(list: File[]) {
+    setUnsent((files) => files.filter((f) => !list.includes(f)));
+    let left = list;
+    for (const batch of uploadBatches(list)) {
+      setUploading(list.length > 1 ? `Uploading ${list.length - left.length + 1} of ${list.length}…` : "Uploading…");
+      const key = signature(batch);
+      const requestId = uploadIds.current.get(key) ?? crypto.randomUUID();
+      uploadIds.current.set(key, requestId);
+      const form = new FormData();
+      form.set("requestId", requestId);
+      batch.forEach((f) => form.append("files", f));
+      const result = await actions.chatUpload(id, form);
+      if (!result.ok) {
+        setError(toolError(result.error));
+        setUnsent((files) => [...files, ...left]);
+        break;
+      }
+      uploadIds.current.delete(key);
+      setRefused((reasons) => [...reasons, ...(result.data.refused ?? [])]);
+      left = left.slice(batch.length);
+    }
+    if (left.length < list.length) {
       await refresh();
       setSideTab("documents");
       if (screen !== "conversation") setScreen("documents");
-    } else setError(toolError(result.error));
-    setBusy(null);
-    if (fileInput.current) fileInput.current.value = "";
+    }
+    setUploading(null);
+  }
+  async function retryUnsent() {
+    setError(null);
+    await sendFiles(unsent);
   }
   async function send(content: string, retry?: { requestId: string; questionKey: string | null }) {
     if (!data || !content.trim()) return;
@@ -222,10 +260,11 @@ function ChatSession({ id }: { id: string }) {
     }
     setBusy(null);
   }
+  const problem = error ?? updateError;
   if (!data)
-    return error ? (
+    return problem ? (
       <div className="space-y-4">
-        <PageError error={new ApiError(error, 400)} />
+        <PageError error={new ApiError(problem, 400)} />
         <Button onClick={() => setInitAttempt((n) => n + 1)}>Try again</Button>
       </div>
     ) : (
@@ -245,6 +284,8 @@ function ChatSession({ id }: { id: string }) {
       </div>
     );
   const disabled = Boolean(busy) || data.activeMessage;
+  // Questions can be answered while files are on their way.
+  const uploadOff = disabled || Boolean(uploading);
   const waiting = data.jobs.filter((j) => ["WAITING_PAGES", "QUEUED", "RUNNING"].includes(j.status)).length;
   const done = data.jobs.filter((j) => j.status === "SUCCEEDED").length;
   return (
@@ -275,9 +316,15 @@ function ChatSession({ id }: { id: string }) {
           {!data.hasOpenEscalation ? <EscalateButton caseId={id} /> : null}
         </div>
       ) : null}
-      {error ? (
-        <div role="alert" className="rounded-xl border border-destructive/25 bg-card p-4 text-sm text-destructive">
-          {error}
+      {problem || refused.length ? (
+        <div
+          role="alert"
+          className="space-y-2 rounded-xl border border-destructive/25 bg-card p-4 text-sm text-destructive"
+        >
+          {problem ? <p>{problem}</p> : null}
+          {refused.map((reason) => (
+            <p key={reason}>{reason}</p>
+          ))}
         </div>
       ) : null}
       <nav aria-label="Report assistant panels" className="flex gap-1 overflow-x-auto border-b lg:hidden">
@@ -313,7 +360,7 @@ function ChatSession({ id }: { id: string }) {
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => {
               e.preventDefault();
-              if (!disabled) void upload(Array.from(e.dataTransfer.files));
+              if (!uploadOff) void upload(Array.from(e.dataTransfer.files));
             }}
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -323,24 +370,89 @@ function ChatSession({ id }: { id: string }) {
                   Prescriptions, photos, clinical notes and lab reports.
                 </p>
               </div>
-              <Button type="button" variant="outline" disabled={disabled} onClick={() => fileInput.current?.click()}>
-                <Paperclip aria-hidden />
-                {busy === "upload" ? "Uploading…" : "Add documents"}
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  className="hidden pointer-coarse:inline-flex"
+                  disabled={uploadOff}
+                  onClick={() => cameraInput.current?.click()}
+                >
+                  <Camera aria-hidden />
+                  Take photo
+                </Button>
+                <Button type="button" variant="outline" disabled={uploadOff} onClick={() => fileInput.current?.click()}>
+                  <Paperclip aria-hidden />
+                  Add documents
+                </Button>
+              </div>
             </div>
+            <input
+              ref={cameraInput}
+              aria-label="Photo from the camera"
+              type="file"
+              accept="image/*"
+              capture="environment"
+              className="hidden"
+              onChange={(e) => void upload(Array.from(e.target.files ?? []))}
+            />
             <input
               ref={fileInput}
               aria-label="Report documents"
               type="file"
               multiple
-              accept="image/jpeg,image/png,application/pdf"
+              accept="image/*,application/pdf"
               className="sr-only"
-              disabled={disabled}
+              disabled={uploadOff}
               onChange={(e) => void upload(Array.from(e.target.files ?? []))}
             />
             <p className="text-xs text-muted-foreground">
-              Up to 20 files · 10 MB each · 50 MB per batch. PDFs: up to 20 pages each, 100 pages per batch.
+              Photos and PDFs. A PDF can have up to {UPLOAD_LIMITS.pagesPerPdf} pages and 10 MB.
             </p>
+            {uploading ? (
+              <p role="status" className="flex items-start gap-2 text-sm text-primary">
+                <Loader2 className="mt-0.5 size-4 shrink-0 animate-spin" aria-hidden />
+                {uploading}
+              </p>
+            ) : null}
+            {unsent.length ? (
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" size="sm" disabled={uploadOff} onClick={() => void retryUnsent()}>
+                  {unsent.length === 1 ? "Send the file again" : `Send the ${unsent.length} files again`}
+                </Button>
+                <Button type="button" size="sm" variant="ghost" disabled={uploadOff} onClick={() => setUnsent([])}>
+                  Leave out
+                </Button>
+              </div>
+            ) : null}
+            {blurred.map((file, i) => (
+              <div key={`${signature([file])}:${i}`} className="flex flex-wrap items-center gap-2 text-sm">
+                <p className="text-warning">“{file.name}” looks blurred.</p>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={uploadOff}
+                  onClick={() => {
+                    setBlurred((files) => files.filter((f) => f !== file));
+                    const touch = window.matchMedia("(pointer: coarse)").matches;
+                    (touch ? cameraInput : fileInput).current?.click();
+                  }}
+                >
+                  Take again
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={uploadOff}
+                  onClick={() => {
+                    setBlurred((files) => files.filter((f) => f !== file));
+                    void sendFiles([file]);
+                  }}
+                >
+                  Use it anyway
+                </Button>
+              </div>
+            ))}
             {preparing || data.processing ? (
               <p role="status" className="flex items-start gap-2 text-sm text-primary">
                 <Loader2 className="mt-0.5 size-4 shrink-0 animate-spin" aria-hidden />
@@ -372,7 +484,7 @@ function ChatSession({ id }: { id: string }) {
                   <p className="mb-1 text-xs font-semibold text-muted-foreground">
                     {message.role === "USER" ? "You" : message.role === "SYSTEM" ? "Saved" : "Report assistant"}
                   </p>
-                  <p>{message.content}</p>
+                  <p>{message.text}</p>
                   {message.status === "FAILED" || (message.status === "PENDING" && !data.activeMessage) ? (
                     <Button
                       className="mt-2"
@@ -393,29 +505,60 @@ function ChatSession({ id }: { id: string }) {
               ))}
             </div>
             <div className="space-y-4 border-t p-5">
-              {data.processing ? (
+              {data.processing && !data.question ? (
                 <p className="text-sm text-muted-foreground">
                   Missing details are requested once the documents have been read. Case details can be entered
                   meanwhile.
                 </p>
               ) : data.question ? (
                 <div className="space-y-3">
+                  {data.processing ? (
+                    <p className="text-sm text-muted-foreground">
+                      The documents are still being read. This can be answered meanwhile.
+                    </p>
+                  ) : null}
                   <h3 className="font-medium">
                     {data.question.text}
                     {data.question.required ? <span className="sr-only"> (required)</span> : null}
                   </h3>
                   {data.question.options ? (
                     <div className="flex flex-wrap gap-2">
-                      {Object.entries(data.question.options).map(([value, label]) => (
+                      {/* "Not known", below, says the same as "Unknown". */}
+                      {Object.entries(data.question.options)
+                        .filter(([value]) => value !== "UNKNOWN")
+                        .map(([value, label]) => (
+                          <Button
+                            key={value}
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={disabled}
+                            onClick={() => void send(value)}
+                          >
+                            {label}
+                          </Button>
+                        ))}
+                    </div>
+                  ) : null}
+                  {data.question.quick?.length ? (
+                    <div className="flex flex-wrap gap-2">
+                      {data.question.quick.map((answer) => (
                         <Button
-                          key={value}
+                          key={answer.text}
                           type="button"
                           size="sm"
                           variant="outline"
-                          disabled={disabled}
-                          onClick={() => void send(value)}
+                          className="h-auto min-h-9 whitespace-normal text-left"
+                          disabled={disabled || Boolean(answer.add && text.includes(answer.text))}
+                          onClick={() =>
+                            answer.add
+                              ? setText((t) =>
+                                  t.trim() ? `${t.trim().replace(/,$/, "")}, ${answer.text}` : answer.text,
+                                )
+                              : void send(answer.text)
+                          }
                         >
-                          {label}
+                          {answer.label}
                         </Button>
                       ))}
                     </div>
@@ -608,7 +751,8 @@ function ChatSession({ id }: { id: string }) {
                       ) : null}
                       {jobs.some(
                         (j) =>
-                          ["WAITING_PAGES", "QUEUED", "FAILED"].includes(j.status) && j.error !== "Skipped by you.",
+                          ["WAITING_PAGES", "QUEUED", "RUNNING", "FAILED"].includes(j.status) &&
+                          j.error !== PAGE_MESSAGES.SKIPPED,
                       ) ? (
                         <Button
                           size="sm"

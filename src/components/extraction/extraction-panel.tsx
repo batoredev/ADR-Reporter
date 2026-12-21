@@ -22,6 +22,7 @@ import { AGE_UNIT_LABELS, GENDER_LABELS } from "@/lib/domain/labels";
 import { formatForDisplay } from "@/lib/domain/partial-date";
 import { FileLink, ProtectedFrame, useFileUrl } from "@/components/data/protected-file";
 import { actions, type UploadedDocumentView } from "@/lib/api/actions";
+import { prepareFile } from "@/lib/api/prepare-photo";
 import { toolError } from "@/lib/api/tool-error";
 import { files } from "@/lib/routes";
 import type { ExtractionView, ProposedValue } from "@/server/workflow/extraction";
@@ -158,14 +159,23 @@ export function ExtractionPanel({
   async function upload() {
     const file = fileRef.current?.files?.[0];
     if (!file) {
-      setError("Choose a JPG, PNG or PDF file first.");
+      setError("Choose a photo or PDF first.");
       return;
     }
     setBusy("upload");
     setError(null);
     setMessage(null);
     const data = new FormData();
-    data.set("file", file);
+    let blurred = false;
+    try {
+      const prepared = await prepareFile(file);
+      blurred = prepared.blurred;
+      data.set("file", prepared.file);
+    } catch (error) {
+      setBusy(null);
+      setError(error instanceof Error ? error.message : "This file cannot be used.");
+      return;
+    }
     const result = await actions.uploadDocument(caseId, data);
     setBusy(null);
     if (!result.ok) {
@@ -174,7 +184,15 @@ export function ExtractionPanel({
     }
     setDocuments((docs) => [result.data, ...docs]);
     if (fileRef.current) fileRef.current.value = "";
-    setMessage(`${result.data.name} uploaded.${ai.available ? " You can now read the document." : ""}`);
+    setMessage(
+      `${result.data.name} uploaded.${
+        blurred
+          ? " It looks blurred: a sharper photo is read better."
+          : ai.available
+            ? " You can now read the document."
+            : ""
+      }`,
+    );
   }
 
   async function extract(documentId: string) {
@@ -371,14 +389,14 @@ export function ExtractionPanel({
         <input
           ref={fileRef}
           type="file"
-          accept="image/png,image/jpeg,application/pdf"
+          accept="image/*,application/pdf"
           aria-label="Document file"
           className="text-sm file:mr-2 file:rounded-md file:border file:border-input file:bg-background file:px-2 file:py-1 file:text-sm"
         />
         <Button type="button" variant="outline" size="sm" onClick={() => void upload()} disabled={busy !== null}>
           {busy === "upload" ? <Loader2 className="animate-spin" aria-hidden /> : <Upload aria-hidden />} Upload
         </Button>
-        <span className="text-xs text-muted-foreground">JPG, PNG or PDF, up to 10 MB. Fictional documents only.</span>
+        <span className="text-xs text-muted-foreground">Photo or PDF, up to 10 MB. Fictional documents only.</span>
       </div>
 
       {documents.length ? (

@@ -28,6 +28,12 @@ const extracted = (description: string, maxLength = 4000) =>
           "For dates only: true if the document explicitly says about or approximately. Partial dates alone are not approximate.",
         ),
       uncertain: z.boolean().describe("True if the writing is unclear or you are not sure of the reading."),
+      alternative: z
+        .string()
+        .max(200)
+        .nullable()
+        .optional()
+        .describe("Another possible reading of the same characters, when two readings differ; otherwise leave it out."),
     })
     .describe(description);
 
