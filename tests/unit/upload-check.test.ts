@@ -58,6 +58,12 @@ function pdfUnpacking(sizes: number[], twice = false) {
 }
 const MB = 1024 * 1024;
 
+const onePage = [
+  "<< /Type /Catalog /Pages 2 0 R >>",
+  "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+  "<< /Type /Page /MediaBox [0 0 10 10] >>",
+];
+
 /** A PDF of plain objects numbered from 1; object 1 is the catalog. */
 function pdfFrom(objects: string[]) {
   const body = objects.map((o, k) => `${k + 1} 0 obj\n${o}\nendobj\n`).join("");
@@ -213,6 +219,39 @@ describe("one check for every upload", () => {
     ]);
     expect((await checkUpload(file(five, "five.pdf"))).pageCount).toBe(5);
   }, 60_000);
+
+  it("refuses many page branches leading through one shared list of missing pages", async () => {
+    // 2,000 branches that each lead through one shared list of 2,000 pages that do not exist.
+    const missing = Array.from({ length: 2000 }, (_, k) => `${k + 9000} 0 R`).join(" ");
+    const branches = Array.from({ length: 2000 }, (_, k) => `${k + 4} 0 R`).join(" ");
+    const sharedList = pdfFrom([
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      `<< /Type /Pages /Kids [${branches}] /Count 1 >>`,
+      `[${missing}]`,
+      ...Array.from({ length: 2000 }, () => "<< /Type /Pages /Kids 3 0 R /Count 0 >>"),
+    ]);
+    await expect(checkUpload(file(sharedList, "list.pdf"))).rejects.toThrow("list.pdf: this PDF cannot be read");
+  }, 60_000);
+
+  it("counts each entry of a plain reference table against the limit", async () => {
+    // A plain reference table of 400,000 entries, each a record in memory.
+    const table = `xref\n0 400000\n${"0000000000 65535 f\r\n".repeat(400_000)}`;
+    const withTable = Buffer.concat([
+      Buffer.from(pdfFrom(onePage)).subarray(0, -"trailer\n<< /Root 1 0 R /Size 4 >>\n%%EOF\n".length),
+      Buffer.from(`${table}trailer\n<< /Root 1 0 R /Size 4 >>\n%%EOF\n`, "latin1"),
+    ]);
+    await expect(checkUpload(file(new Uint8Array(withTable), "table.pdf"))).rejects.toThrow(
+      "this PDF is too large to open safely",
+    );
+  }, 60_000);
+
+  it("limits how far the library may search for the ends of packed parts", async () => {
+    // 3,000 packed parts with no end: the library searches the rest of the file for each one's end.
+    const unended = pdfFrom([...onePage, ...Array.from({ length: 3000 }, () => "<< >>\nstream\nx")]);
+    const started = Date.now();
+    await expect(checkUpload(file(unended, "unended.pdf"))).rejects.toThrow("this PDF is too large to open safely");
+    expect(Date.now() - started).toBeLessThan(5_000);
+  }, 120_000);
 
   it("keeps the earlier answers for empty, large, unknown and unreadable files, and counts PDF pages", async () => {
     await expect(checkUpload(file(new Uint8Array(), "empty.jpg"))).rejects.toThrow("empty.jpg is empty.");
