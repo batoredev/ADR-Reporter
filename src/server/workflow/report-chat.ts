@@ -940,25 +940,22 @@ async function applyFacts(
     const row = medicineRow(key);
     if (row?.id && (record.edited || row.name.trim() !== record.name.trim())) edited.add(row.id);
   }
-  const confirmedSame = new Set(
-    Object.entries(state.pairs).flatMap(([pair, { a, answer }]) =>
-      answer === "SAME" ? [data.keyOf(a), pair.split("|")[0]] : [],
-    ),
-  );
-  const made = new Set(state.made ?? []);
-  const typed = (row: { id?: string }) => !row.id?.startsWith("chat-new:") && !(row.id && made.has(row.id));
-  // Two entries both typed by the reporter, both made by the assistant, or made from separate lines of one
-  // prescription become one only when they are the same entry. An entry the reporter typed still takes what the
-  // assistant read of it (the batch on its pack).
-  const lineBase = (key: string) => key.split(LINE)[0];
-  const splitLines = new Set(facts.filter((f) => f.entityKey.includes(LINE)).map((f) => lineBase(f.entityKey)));
-  const fromLine = (row: { id?: string }) => {
-    const key = row.id?.startsWith("chat-new:")
-      ? row.id.slice("chat-new:".length)
-      : Object.entries(state.entities).find(([, e]) => e.rowId === row.id)?.[0];
-    return Boolean(key && splitLines.has(lineBase(key)));
-  };
-  const apart = (a: { id?: string }, b: { id?: string }) => typed(a) === typed(b) || (fromLine(a) && fromLine(b));
+  // A SAME answer covers the two mapped rows only. Never carry a blanket
+  // exception forward by ingredient or apply it to a third product.
+  const confirmedSame = new Set<string>();
+  const rows = [...values.suspectedMedicines, ...values.concomitantProducts];
+  for (const [pair, choice] of Object.entries(state.pairs)) {
+    if (choice.answer !== "SAME") continue;
+    const [a, b] = pair.split("|").map((k) => state.entities[k]?.rowId);
+    if (!a || !b || a === b) continue;
+    const key = data.keyOf(choice.a);
+    const matching = rows.filter((row) => data.keyOf(row.name) === key);
+    if (matching.length === 2 && matching.some((row) => row.id === a) && matching.some((row) => row.id === b))
+      confirmedSame.add(key);
+  }
+  // This pass compares existing entries before intake applies any new facts.
+  // Use the full field comparison regardless of how each entry was created.
+  const apart = () => true;
   for (const m of mergeDuplicateRows(values, data.keyOf, (key) => confirmedSame.has(key), equivalentValues, apart)) {
     for (const [key, entity] of Object.entries(state.entities))
       if (entity.rowId === m.droppedId) delete state.entities[key];
