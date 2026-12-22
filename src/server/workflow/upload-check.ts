@@ -10,7 +10,10 @@ import {
   PDFDocument,
   PDFName,
   PDFNumber,
+  PDFObjectParser,
   PDFObjectStreamParser,
+  PDFPageLeaf,
+  PDFPageTree,
   PDFRawStream,
   PDFXRefStreamParser,
 } from "pdf-lib";
@@ -26,16 +29,19 @@ export const IMAGE_LIMITS = { maxPixels: 120_000_000, maxSide: 20_000 };
 /**
  * What counting a PDF's pages may cost. Real prescriptions and reports unpack a few hundred kilobytes and hold a few
  * thousand objects; a 10 MB file can be made to unpack to gigabytes or to claim millions of entries. Each unpacker
- * also costs a fixed amount, so many tiny packed parts add up.
+ * also costs a fixed amount, so many tiny packed parts add up. `values` counts every value the library reads (each
+ * becomes a record in memory); `treeDepth` is far deeper than any real page tree.
  */
 export const PDF_LIMITS = {
   unpackedBytes: 32 * 1024 * 1024,
   perUnpacker: 16 * 1024,
   packingsInARow: 4,
   objects: 200_000,
+  values: 300_000,
+  treeDepth: 32,
 };
 
-type Budget = { left: number; objects: number; over: boolean };
+type Budget = { left: number; objects: number; values: number; over: boolean };
 const unpacking = new AsyncLocalStorage<Budget>();
 const asked = new WeakMap<object, number>();
 let guarded = false;
@@ -80,7 +86,8 @@ function referenceCount(dict: PDFDict) {
  * pdf-lib (pinned at 1.17.1) unpacks every kind of packing, and packings in a row, through one method,
  * DecodeStream.ensureBuffer, reached here through a stream the library itself unpacks, so it is the very copy that
  * PDFDocument uses. Its loader reads lists of objects and cross-references through the parsers' `forStream`, looked
- * up at each use. Only counts run inside `unpacking` are limited; making the report PDF and everything else is not.
+ * up at each use, and every value through PDFObjectParser.parseObject (inside lists and objects too). Only counts run
+ * inside `unpacking` are limited; making the report PDF and everything else is not.
  */
 function guardUnpacking() {
   if (guarded) return;
@@ -90,9 +97,16 @@ function guardUnpacking() {
   if (
     !own(shared, "ensureBuffer") ||
     !own(PDFObjectStreamParser, "forStream") ||
-    !own(PDFXRefStreamParser, "forStream")
+    !own(PDFXRefStreamParser, "forStream") ||
+    !own(PDFObjectParser.prototype, "parseObject")
   )
     throw new Error("pdf-lib has changed: PDF uploads can no longer be limited. See upload-check.ts.");
+  const parseObject = PDFObjectParser.prototype.parseObject;
+  PDFObjectParser.prototype.parseObject = function (this: PDFObjectParser) {
+    const budget = unpacking.getStore();
+    if (budget && --budget.values < 0) overBudget(budget);
+    return parseObject.call(this);
+  };
   const ensureBuffer = shared.ensureBuffer as (this: object, requested: number) => Uint8Array;
   shared.ensureBuffer = function (this: object, requested: number) {
     const budget = unpacking.getStore();
@@ -118,13 +132,43 @@ function guardUnpacking() {
   guarded = true;
 }
 
+/**
+ * Pages found by walking the page tree once (the library's own count walks a shared branch again for every branch
+ * leading to it, which multiplies at each level). A branch reached twice, or a tree deeper than any real one, is not a
+ * readable PDF. Stops once past the most pages an upload may have.
+ */
+function pagesIn(doc: PDFDocument) {
+  const root = doc.catalog.Pages();
+  const seen = new Set<object>([root]);
+  let pages = 0;
+  const walk = (tree: PDFPageTree, depth: number) => {
+    if (depth > PDF_LIMITS.treeDepth) throw new Error("The page tree is deeper than a PDF's may be.");
+    const kids = tree.Kids();
+    for (let k = 0; k < kids.size() && pages <= UPLOAD_LIMITS.pagesPerPdf; k++) {
+      const kid = doc.context.lookup(kids.get(k));
+      if (!kid) continue;
+      if (seen.has(kid)) throw new Error("A part of the page tree is reached twice.");
+      seen.add(kid);
+      if (kid instanceof PDFPageTree) walk(kid, depth + 1);
+      else if (kid instanceof PDFPageLeaf) pages++;
+    }
+  };
+  walk(root, 0);
+  return pages;
+}
+
 /** Pages of a PDF within PDF_LIMITS; "too large" when counting them would take more. */
 async function countPages(bytes: Uint8Array) {
   guardUnpacking();
-  const budget: Budget = { left: PDF_LIMITS.unpackedBytes, objects: PDF_LIMITS.objects, over: false };
+  const budget: Budget = {
+    left: PDF_LIMITS.unpackedBytes,
+    objects: PDF_LIMITS.objects,
+    values: PDF_LIMITS.values,
+    over: false,
+  };
   try {
     const pages = await unpacking.run(budget, async () =>
-      (await PDFDocument.load(bytes, { updateMetadata: false })).getPageCount(),
+      pagesIn(await PDFDocument.load(bytes, { updateMetadata: false })),
     );
     // The library sets some reading errors aside and goes on; the limit still counts.
     return budget.over ? ("too large" as const) : pages;

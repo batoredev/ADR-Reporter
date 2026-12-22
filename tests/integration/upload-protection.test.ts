@@ -22,15 +22,15 @@ vi.mock("@/server/audit", async (original) => {
 });
 
 const sha = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
-let n = 0;
+// Each file is new to the database, also when the tests run again on the same one: stored files are kept by content.
 async function photo() {
   const bytes = await readFile("samples/prescriptions/fictional-prescription-scan.jpg");
-  return new Uint8Array([...bytes, n++ % 250, 9, 9]); // each one a different file
+  return new Uint8Array([...bytes, ...new TextEncoder().encode(randomUUID())]);
 }
 async function pdf(pages: number) {
   const doc = await PDFDocument.create();
   for (let i = 0; i < pages; i++) doc.addPage();
-  doc.setTitle(`pages-${pages}-${n++}`);
+  doc.setTitle(`pages-${pages}-${randomUUID()}`);
   return new Uint8Array(await doc.save());
 }
 async function setup() {

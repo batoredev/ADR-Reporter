@@ -58,6 +58,13 @@ function pdfUnpacking(sizes: number[], twice = false) {
 }
 const MB = 1024 * 1024;
 
+/** A PDF of plain objects numbered from 1; object 1 is the catalog. */
+function pdfFrom(objects: string[]) {
+  const body = objects.map((o, k) => `${k + 1} 0 obj\n${o}\nendobj\n`).join("");
+  const tail = `trailer\n<< /Root 1 0 R /Size ${objects.length + 1} >>\n%%EOF\n`;
+  return new Uint8Array(Buffer.from(`%PDF-1.7\n${body}${tail}`, "latin1"));
+}
+
 /** A one-page PDF with one more stream object (number 4): its dictionary entries and its packed bytes. */
 function pdfWithStream(dict: string, body: Uint8Array) {
   const page = [
@@ -167,6 +174,44 @@ describe("one check for every upload", () => {
       deflateSync(Buffer.from("9 0 null")),
     );
     expect((await checkUpload(file(once, "once.pdf"))).pageCount).toBe(1);
+  }, 60_000);
+
+  it("counts pages without walking a branch twice, and refuses a PDF holding more values than an upload may", async () => {
+    // Branches that all lead to one sub-branch: walked naively, the count multiplies at every level.
+    const wide = (ref: number) => Array.from({ length: 200 }, () => `${ref} 0 R`).join(" ");
+    const shared = pdfFrom([
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      `<< /Type /Pages /Kids [${wide(3)}] /Count 40000 >>`,
+      `<< /Type /Pages /Kids [${wide(4)}] /Count 200 >>`,
+      "<< /Type /Page /MediaBox [0 0 10 10] >>",
+    ]);
+    await expect(checkUpload(file(shared, "tree.pdf"))).rejects.toThrow(
+      "tree.pdf: this PDF cannot be read. Remove its password or use clear photos.",
+    );
+    // A page tree deeper than any real one.
+    const deep = pdfFrom([
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      ...Array.from({ length: 60 }, (_, k) => `<< /Type /Pages /Kids [${k + 3} 0 R] /Count 1 >>`),
+      "<< /Type /Page /MediaBox [0 0 10 10] >>",
+    ]);
+    await expect(checkUpload(file(deep, "deep.pdf"))).rejects.toThrow("this PDF cannot be read");
+    // 600,000 values in one list: about a megabyte of file, each value a record in memory.
+    const values = pdfFrom([
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+      "<< /Type /Page /MediaBox [0 0 10 10] >>",
+      `[${"0 ".repeat(600_000)}]`,
+    ]);
+    await expect(checkUpload(file(values, "values.pdf"))).rejects.toThrow("this PDF is too large to open safely");
+    // A two-level tree of 5 pages, each reached once, is counted.
+    const five = pdfFrom([
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 5 >>",
+      "<< /Type /Pages /Kids [5 0 R 6 0 R 7 0 R] /Count 3 >>",
+      "<< /Type /Pages /Kids [8 0 R 9 0 R] /Count 2 >>",
+      ...Array.from({ length: 5 }, () => "<< /Type /Page /MediaBox [0 0 10 10] >>"),
+    ]);
+    expect((await checkUpload(file(five, "five.pdf"))).pageCount).toBe(5);
   }, 60_000);
 
   it("keeps the earlier answers for empty, large, unknown and unreadable files, and counts PDF pages", async () => {
