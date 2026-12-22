@@ -253,6 +253,40 @@ describe("one check for every upload", () => {
     expect(Date.now() - started).toBeLessThan(5_000);
   }, 120_000);
 
+  it("limits how often the library may go back over a file: a part whose length points backwards", async () => {
+    // A long comment near the start, then 100 packed parts whose lengths point back to it.
+    const head = `%PDF-1.7\n\n\n%${"c".repeat(1_000_000)}\nendstream\n`;
+    const back = 10; // where the comment's blank lines start
+    let body = head + onePage.map((o, k) => `${k + 1} 0 obj\n${o}\nendobj\n`).join("");
+    for (let k = 4; k < 104; k++) {
+      const before = `${k} 0 obj\n<< /Length `;
+      const after = ` >>\nstream\n`;
+      const start = body.length + before.length + 10 + after.length;
+      body += `${before}-${String(start - back).padStart(9, "0")}${after}\nendstream\nendobj\n`;
+    }
+    const pdf = new Uint8Array(Buffer.from(`${body}trailer\n<< /Root 1 0 R /Size 104 >>\n%%EOF\n`, "latin1"));
+    const started = Date.now();
+    await expect(checkUpload(file(pdf, "back.pdf"))).rejects.toThrow("this PDF is too large to open safely");
+    expect(Date.now() - started).toBeLessThan(5_000);
+  }, 60_000);
+
+  it("limits how often the library may go back over a file: values left open", async () => {
+    // 3,000 strings never closed: each is read to the end of the file, then the library goes back.
+    const open = pdfFrom([...onePage, ...Array.from({ length: 3000 }, () => "(x")]);
+    const started = Date.now();
+    await expect(checkUpload(file(open, "open.pdf"))).rejects.toThrow("this PDF is too large to open safely");
+    expect(Date.now() - started).toBeLessThan(5_000);
+  }, 60_000);
+
+  it("limits how often the library may go back over a file: a long run of digits", async () => {
+    // Junk, then a run of 300,000 digits the library tries to read as an object number again and again.
+    const tail = `x${"1".repeat(300_000)}\n`;
+    const digits = new Uint8Array(Buffer.concat([Buffer.from(pdfFrom(onePage)), Buffer.from(tail, "latin1")]));
+    const started = Date.now();
+    await expect(checkUpload(file(digits, "digits.pdf"))).rejects.toThrow("this PDF is too large to open safely");
+    expect(Date.now() - started).toBeLessThan(5_000);
+  }, 60_000);
+
   it("keeps the earlier answers for empty, large, unknown and unreadable files, and counts PDF pages", async () => {
     await expect(checkUpload(file(new Uint8Array(), "empty.jpg"))).rejects.toThrow("empty.jpg is empty.");
     await expect(checkUpload(file(new Uint8Array(10 * 1024 * 1024 + 1), "large.jpg"))).rejects.toThrow(

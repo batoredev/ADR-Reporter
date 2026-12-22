@@ -32,7 +32,9 @@ export const IMAGE_LIMITS = { maxPixels: 120_000_000, maxSide: 20_000 };
  * thousand objects; a 10 MB file can be made to unpack to gigabytes or to claim millions of entries. Each unpacker
  * also costs a fixed amount, so many tiny packed parts add up. `values` counts every value and reference the library
  * reads (each becomes a record in memory). `searchedBytes` limits how far the library may search a damaged file for
- * the ends of packed parts. `treeDepth` and `treeEntries` are far beyond any real page tree of up to 20 pages.
+ * the ends of packed parts, and `rereadBytes` how much it may go back over (real PDFs, also the official PvPI form
+ * and browser prints, go back over at most about a quarter of their size; a damaged file could go back again and
+ * again). `treeDepth` and `treeEntries` are far beyond any real page tree of up to 20 pages.
  */
 export const PDF_LIMITS = {
   unpackedBytes: 32 * 1024 * 1024,
@@ -41,11 +43,12 @@ export const PDF_LIMITS = {
   objects: 200_000,
   values: 300_000,
   searchedBytes: 32 * 1024 * 1024,
+  rereadBytes: 16 * 1024 * 1024,
   treeDepth: 32,
   treeEntries: 1_000,
 };
 
-type Budget = { left: number; objects: number; values: number; searched: number; over: boolean };
+type Budget = { left: number; objects: number; values: number; searched: number; reread: number; over: boolean };
 const unpacking = new AsyncLocalStorage<Budget>();
 const asked = new WeakMap<object, number>();
 let guarded = false;
@@ -92,8 +95,10 @@ function referenceCount(dict: PDFDict) {
  * PDFDocument uses. Its loader reads lists of objects and cross-references through the parsers' `forStream`, looked
  * up at each use, every value through PDFObjectParser.parseObject (inside lists and objects too), every reference
  * (also each entry of a plain cross-reference table) through PDFRef.of, and searches a damaged file for the end of a
- * packed part through PDFObjectParser.findEndOfStreamFallback. Only counts run inside `unpacking` are limited; making
- * the report PDF and everything else is not.
+ * packed part through PDFObjectParser.findEndOfStreamFallback. Its parsers only step forward through a file, except
+ * through ByteStream.moveTo, so going back is limited there; once over the limit, every move refuses, also inside the
+ * library's own catch blocks, which all move back before trying again. Only counts run inside `unpacking` are
+ * limited; making the report PDF and everything else is not.
  */
 function guardUnpacking() {
   if (guarded) return;
@@ -109,6 +114,21 @@ function guardUnpacking() {
     !own(PDFRef, "of")
   )
     throw new Error("pdf-lib has changed: PDF uploads can no longer be limited. See upload-check.ts.");
+  type Moving = { offset(): number; moveTo(to: number): void };
+  const stepper = PDFObjectParser.forBytes(new Uint8Array(1), PDFContext.create()) as unknown as { bytes: Moving };
+  const bytes = Object.getPrototypeOf(stepper.bytes) as Moving;
+  if (!own(bytes, "moveTo") || !own(bytes, "offset"))
+    throw new Error("pdf-lib has changed: PDF uploads can no longer be limited. See upload-check.ts.");
+  const moveTo = bytes.moveTo;
+  bytes.moveTo = function (this: Moving, to: number) {
+    const budget = unpacking.getStore();
+    if (budget) {
+      if (budget.over || !Number.isFinite(to)) overBudget(budget);
+      const back = this.offset() - to;
+      if (back > 0 && (budget.reread -= back) < 0) overBudget(budget);
+    }
+    return moveTo.call(this, to);
+  };
   const parseObject = PDFObjectParser.prototype.parseObject;
   PDFObjectParser.prototype.parseObject = function (this: PDFObjectParser) {
     const budget = unpacking.getStore();
@@ -199,6 +219,7 @@ async function countPages(bytes: Uint8Array) {
     objects: PDF_LIMITS.objects,
     values: PDF_LIMITS.values,
     searched: PDF_LIMITS.searchedBytes,
+    reread: PDF_LIMITS.rereadBytes,
     over: false,
   };
   try {
