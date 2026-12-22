@@ -880,7 +880,9 @@ async function applyFacts(
       answer === "SAME" ? [data.keyOf(a), pair.split("|")[0]] : [],
     ),
   );
-  for (const m of mergeDuplicateRows(values, data.keyOf, (key) => confirmedSame.has(key), equivalentValues)) {
+  const made = new Set(state.made ?? []);
+  const typed = (row: { id?: string }) => !row.id?.startsWith("chat-new:") && !(row.id && made.has(row.id));
+  for (const m of mergeDuplicateRows(values, data.keyOf, (key) => confirmedSame.has(key), equivalentValues, typed)) {
     for (const [key, entity] of Object.entries(state.entities))
       if (entity.rowId === m.droppedId) delete state.entities[key];
     const list = values.suspectedMedicines.some((r) => r.id === m.keptId)
@@ -1685,6 +1687,12 @@ async function applyFacts(
       concomitantProducts: ids.concomitant,
       investigations: ids.investigations,
     };
+    // Rows the assistant added, so they are never taken for the reporter's own (see mergeDuplicateRows).
+    const kept = new Set([...rowIds.suspectedMedicines, ...rowIds.concomitantProducts]);
+    const added = (["suspectedMedicines", "concomitantProducts"] as const).flatMap((list) =>
+      values[list].flatMap((row, i) => (row.id?.startsWith("chat-new:") ? [rowIds[list][i]] : [])),
+    );
+    state.made = [...new Set([...(state.made ?? []).filter((id) => kept.has(id)), ...added])];
   }
   const pathOf = (location: ReturnType<typeof rowFor>, field: string) =>
     location

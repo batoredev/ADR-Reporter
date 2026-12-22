@@ -295,15 +295,34 @@ export interface MergedRow {
   lost: { field: string; value: string }[];
 }
 /**
+ * Two names of one medicine with the same wording after the medicine's own word, which may be a brand, the generic name
+ * or a misspelling of either ("Crocin 500 mg", "Paracetamol 500 mg"). Numbers, units and the signs / + % must be the
+ * same and in the same order ("120 mg/5 mL" is not "120 mg/mL", "100 IU/mL" not "100 mg/mL"); other words may differ
+ * by a slip only.
+ */
+function sameWording(a: string, b: string) {
+  const words = (name: string) => (name.toLowerCase().match(/[a-z]+|\d+(?:\.\d+)?|[/+%]/g) ?? []).slice(1);
+  const [x, y] = [words(a), words(b)];
+  // The two entries already name one medicine, so a slip is measured as in looksAlike, recognised spellings included.
+  const slip = (v: string, w: string) => {
+    const length = Math.min(v.length, w.length);
+    return /^[a-z]+$/.test(v) && /^[a-z]+$/.test(w) && length >= 5 && slipDistance(v, w) <= (length >= 7 ? 2 : 1);
+  };
+  return x.length === y.length && x.every((w, i) => w === y[i] || slip(w, y[i]));
+}
+
+/**
  * Two entries of one medicine become one: the kept one takes what only the other says. Entries that contradict each
  * other (another dose, strength, salt, form, brand or batch) stay, unless the reporter said they are the same medicine; so do a medicine
- * taken before the reaction and the same one given to treat it.
+ * taken before the reaction and the same one given to treat it. Two entries the reporter typed (`typed`) become one only
+ * when they are the same entry twice: nothing the assistant reads may join what the reporter kept apart.
  */
 export function mergeDuplicateRows(
   values: CaseFormValues,
   keyOf: (name: string) => string,
   confirmed: (key: string) => boolean,
   same: (field: string, a: string, b: string) => boolean,
+  typed: (row: { id?: string }) => boolean = () => false,
 ): MergedRow[] {
   const merged: MergedRow[] = [];
   const kept = new Map<string, Row[]>();
@@ -317,6 +336,16 @@ export function mergeDuplicateRows(
       const target = earlier.find((other) => {
         if (Boolean(other.usedToTreatReaction) !== Boolean(row.usedToTreatReaction)) return false;
         if (confirmed(key)) return true;
+        if (typed(other) && typed(row))
+          return (
+            sameWording(other.name, row.name) &&
+            Boolean(other.ongoing) === Boolean(row.ongoing) &&
+            Object.keys(row).every((field) => {
+              if (NOT_COMPARED.has(field) || !(field in other)) return true;
+              const [a, b] = [textOf(other[field]), textOf(row[field])];
+              return a === b || (Boolean(a) && Boolean(b) && same(field, a, b));
+            })
+          );
         if (differentProducts(other.name, row.name)) return false;
         if ((other.ongoing && textOf(row.stopDate)) || (row.ongoing && textOf(other.stopDate))) return false;
         return Object.keys(row).every((field) => {

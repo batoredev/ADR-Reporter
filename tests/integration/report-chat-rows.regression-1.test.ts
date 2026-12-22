@@ -1,0 +1,83 @@
+// Regression: ISSUE-010..013 — two medicines the reporter typed into the form became one after an unrelated answer
+// Found by /qa on 2026-12-22
+// Report: .gstack/qa-reports/run-20261221T022423Z/qa-report-adr-reporter-2026-12-22.md
+import { randomUUID } from "node:crypto";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { db } from "@/server/db";
+import { createDraft, loadCase, saveDraft } from "@/server/workflow/cases";
+import { getReportChat, sendReportChatMessage } from "@/server/workflow/report-chat";
+import { emptySuspectedMedicine, type SuspectedMedicineValues } from "@/lib/domain/case-form";
+import { form } from "../fixtures/form";
+import { hasTestDb, userFor } from "./helpers";
+
+type Row = Partial<SuspectedMedicineValues> & { name: string };
+const date = (value: string) => ({ value, approx: false });
+
+/** Saves the rows as the reporter typed them, then answers the patient question, which says nothing about medicines. */
+async function afterPatientAnswer(rows: Row[]) {
+  const user = await userFor("pharmacist@demo.test");
+  const { id } = await createDraft(user);
+  const suspectedMedicines = rows.map((r) => ({ ...emptySuspectedMedicine(), ...r }));
+  await saveDraft(user, id, 0, form({ patientInitials: "", suspectedMedicines }));
+  let view = await getReportChat(user, id);
+  for (let i = 0; i < 15 && view.question && view.question.field !== "patient"; i++)
+    view = await sendReportChatMessage(user, id, {
+      requestId: randomUUID(),
+      revision: view.revision,
+      lockVersion: view.lockVersion,
+      content: "not known",
+      questionKey: view.question?.key ?? null,
+    });
+  expect(view.question?.field).toBe("patient");
+  view = await sendReportChatMessage(user, id, {
+    requestId: randomUUID(),
+    revision: view.revision,
+    lockVersion: view.lockVersion,
+    content: "AB, 32 M",
+    questionKey: view.question?.key ?? null,
+  });
+  const { c } = await loadCase(user, id);
+  return { view, rows: c.suspectedMedicines };
+}
+
+describe.skipIf(!hasTestDb)("medicines the reporter typed into the form are not joined by another answer", () => {
+  beforeEach(() => vi.stubEnv("AI_PROVIDER", "fixture"));
+  afterEach(() => vi.unstubAllEnvs());
+  afterAll(async () => {
+    await db.$disconnect();
+  });
+
+  it.each([
+    ["Diclofenac 1% gel", "Diclofenac 1% cream"],
+    ["Azithromycin 250 mg tablet", "Azithromycin 250 mg dispersible tablet"],
+    ["Amoxicillin 500 mg + Clavulanate 125 mg", "Amoxicillin 125 mg + Clavulanate 500 mg"],
+    ["Paracetamol 120 mg/5 mL", "Paracetamol 120 mg/mL"],
+    ["Insulin 100 IU/mL", "Insulin 100 mg/mL"],
+  ])("keeps %s and %s as two entries, with the listed-twice warning", async (a, b) => {
+    const { view, rows } = await afterPatientAnswer([{ name: a }, { name: b }]);
+    expect(rows.map((r) => r.name)).toEqual([a, b]);
+    expect(JSON.stringify(view.summary)).not.toMatch(/are now one|entered once/);
+  });
+
+  it("keeps two courses of one medicine apart instead of making one course of them", async () => {
+    const { rows } = await afterPatientAnswer([
+      { name: "Paracetamol 500 mg", startDate: date("2024-01-01") },
+      { name: "Paracetamol 500 mg", stopDate: date("2025-12-10") },
+    ]);
+    expect(rows.map((r) => [r.name, r.startDate ?? "", r.stopDate ?? ""])).toEqual([
+      ["Paracetamol 500 mg", "2024-01-01", ""],
+      ["Paracetamol 500 mg", "", "2025-12-10"],
+    ]);
+  });
+
+  it.each([
+    [{ name: "Amoxycillin 500 mg" }, { name: "Amoxicillin 500 mg" }],
+    [
+      { name: "Paracetamol 500 mg", dose: "1 tablet", frequency: "TDS" },
+      { name: "paracetamol 500 mg", dose: "1 tablet", frequency: "TDS" },
+    ],
+  ])("still enters the same entry typed twice once: %o", async (a, b) => {
+    const { rows } = await afterPatientAnswer([a, b]);
+    expect(rows).toHaveLength(1);
+  });
+});

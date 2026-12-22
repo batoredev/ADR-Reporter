@@ -200,6 +200,11 @@ export interface ChatState {
   medicines: Record<string, MedicineRecord>;
   /** Names that may be one medicine, with the reporter's answer. The key is "one medicine's key|the other's". */
   pairs: Record<string, MedicinePair>;
+  /**
+   * Medicine rows the assistant added to the form. Any other row was typed by the reporter, and two of those are joined
+   * only when they are the same entry twice.
+   */
+  made?: string[];
 }
 const emptyState = (): ChatState => ({
   decisions: {},
@@ -299,6 +304,7 @@ export function chatState(raw: unknown): ChatState {
         )
         .catch({})
         .default({}),
+      made: z.array(z.string()).catch([]).default([]),
     })
     .safeParse(raw ?? {});
   return parsed.success ? parsed.data : emptyState();
@@ -810,7 +816,9 @@ export function moveMedicine(values: CaseFormValues, state: ChatState, key: stri
     if (field in old) base[field] = old[field];
   const allowed = target === "suspectedMedicines" ? SUSPECTED_UNKNOWABLE : CONCOMITANT_UNKNOWABLE;
   base.unknownFields = old.unknownFields.filter((f) => (allowed as readonly string[]).includes(f));
-  base.id = `chat-new:${key}`;
+  // A row the reporter typed stays theirs when it moves to the other list.
+  const typed = typeof old.id === "string" && !old.id.startsWith("chat-new:") && !state.made?.includes(old.id);
+  base.id = `${typed ? "chat-moved" : "chat-new"}:${key}`;
   (values[target] as unknown[]).push(base);
   delete state.entities[key];
 }
