@@ -109,6 +109,7 @@ import {
   suspectNotKnown,
   unplacedMedicines,
   LINE,
+  PRODUCT,
   deferQuestion,
   moveMedicine,
   setNote,
@@ -381,6 +382,8 @@ async function loadChatContext(user: CurrentUser, caseId: string, client: Client
   const prescriptionDates: string[] = [];
   // Medicines read from each document, and pack photos with no medicine name to attach afterwards.
   const readFrom = new Map<string, Set<string>>();
+  // Packs of another type or salt than the prescription says, kept apart until the reporter says they are one.
+  const otherProducts: { a: string; b: string; keys: [string, string] }[] = [];
   type Add = (
     entity: ChatFact["entity"],
     name: string,
@@ -494,7 +497,22 @@ async function loadChatContext(user: CurrentUser, caseId: string, client: Client
           });
         return;
       }
-      const base = resolveMedicine(name);
+      const same = resolveMedicine(name);
+      // A pack of another type or salt than the prescription says ("Metformin XR 500 mg" for "Metformin 500 mg"):
+      // its batch, expiry and maker are not linked to the prescribed medicine until the reporter says they are one.
+      const prescribedAs = isPack(output)
+        ? prescribedNames.find((p) => {
+            const reason = keyOf(p) === same ? productDifference(p, name) : null;
+            return reason === "kind" || reason === "salt";
+          })
+        : undefined;
+      const own = prescribedAs && joinedKey(`${same}${PRODUCT}${name.trim().toLowerCase()}`);
+      const base = own && own !== same ? own : same;
+      if (prescribedAs && base !== same) {
+        if (!otherProducts.some((p) => p.keys[1] === base))
+          otherProducts.push({ a: prescribedAs, b: name, keys: [same, base] });
+        namesByKey.set(base, new Set([name.trim()]));
+      }
       const shown = detailsOf(med, index);
       const twice = lines.find(
         (l) => l.base === base && sameWording(l.name, name) && l.shown.every((s, i) => s === shown[i]),
@@ -735,6 +753,7 @@ async function loadChatContext(user: CurrentUser, caseId: string, client: Client
     namesByKey,
     similar,
     onePack: onePack.map(([a, b]) => ({ a, b, keys: [keyOf(a), keyOf(b)] as [string, string] })),
+    otherProducts,
     keyOf,
     seen,
     renamed,
@@ -1502,6 +1521,7 @@ async function applyFacts(
       return unsure(a, x) || unsure(b, y) || firstWord(a) === firstWord(b);
     }),
     ...data.onePack.filter(({ keys }) => keys[0] !== keys[1]),
+    ...data.otherProducts,
   ].filter(
     ({ keys }) =>
       keys.every((k) => state.roles[k] !== "SKIP") &&

@@ -584,6 +584,8 @@ export const medicineDisplayName = (name: string) => tidyMedicineName(name);
 
 /** Joins a medicine key and the prescription line it was read from, for a second line of one ingredient. */
 export const LINE = "#line:";
+/** Joins a medicine key and a pack's name, for a pack of another type or salt than the prescription says. */
+export const PRODUCT = "#product:";
 
 export function rowFor(
   values: CaseFormValues,
@@ -595,8 +597,9 @@ export function rowFor(
     const index = values[saved.list].findIndex((r) => r.id === saved.rowId);
     if (index >= 0) return { list: saved.list, index };
   }
-  // A line of a prescription that shares its ingredient with another line has only the entry made for it.
-  if (fact.entityKey.includes(LINE)) return null;
+  // A line of a prescription that shares its ingredient with another line, or a pack of another type or salt, has
+  // only the entry made for it.
+  if (fact.entityKey.includes(LINE) || fact.entityKey.includes(PRODUCT)) return null;
   for (const list of fact.entity === "medicine"
     ? (["suspectedMedicines", "concomitantProducts"] as const)
     : (["investigations"] as const)) {

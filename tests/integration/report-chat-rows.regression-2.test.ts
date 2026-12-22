@@ -224,4 +224,49 @@ describe.skipIf(!hasTestDb)("two lines of one prescription that name one ingredi
       ["suspected", "Metformin 500 mg", "TDS"],
     ]);
   });
+  // T-17: a pack of another type than the prescription says is not linked to it until the reporter says so.
+  describe("a pack of another type than the prescription says", () => {
+    const xr = async () => {
+      const { user, id } = await setup();
+      const view = await show(
+        user,
+        id,
+        ["prescription", { name: "Metformin 500 mg" }],
+        ["pack", { name: "Metformin XR 500 mg", batchLot: "XR2026A" }],
+      );
+      return { user, id, view };
+    };
+    const batches = async (user: User, id: string) => {
+      const { c } = await loadCase(user, id);
+      return [
+        ...c.suspectedMedicines.map((m) => [m.name, m.batchLot ?? ""]),
+        ...c.concomitantProducts.map((m) => [m.name, ""]),
+      ];
+    };
+
+    it("asks whether they are one medicine before its batch goes anywhere", async () => {
+      const { user, id, view } = await xr();
+      expect(view.question?.kind).toBe("pair");
+      expect(view.question?.text).toContain("Metformin 500 mg");
+      expect(view.question?.text).toContain("Metformin XR 500 mg");
+      expect((await batches(user, id)).filter(([, batch]) => batch === "XR2026A")).toEqual([]);
+    });
+
+    it("links the pack to the prescribed medicine when the reporter says they are one, and asks to check the type", async () => {
+      const { user, id } = await xr();
+      const view = await answer(user, id, "SAME");
+      expect(await batches(user, id)).toEqual([["Metformin 500 mg", "XR2026A"]]);
+      expect(view.summary.attention.some((n) => n.kind === "CONFLICT" && /another type/.test(n.message))).toBe(true);
+    });
+
+    it("keeps the pack's batch with the pack when the reporter says they are two medicines", async () => {
+      const { user, id } = await xr();
+      const view = await answer(user, id, "DIFFERENT");
+      expect(view.question?.kind).toBe("suspect");
+      await answer(user, id, "Metformin XR 500 mg");
+      const { c } = await loadCase(user, id);
+      expect(c.suspectedMedicines.map((m) => [m.name, m.batchLot])).toEqual([["Metformin XR 500 mg", "XR2026A"]]);
+      expect(c.concomitantProducts.map((m) => m.name)).toEqual(["Metformin 500 mg"]);
+    });
+  });
 });

@@ -720,12 +720,15 @@ describe.skipIf(!hasTestDb)("report assistant: several photos of one medicine", 
       ["Metoprolol tartrate 50 mg", "Metoprolol succinate 50 mg"],
     ]) {
       const { user, id } = await setup();
-      const view = await show(
+      let view = await show(
         user,
         id,
         ["prescription", { name: prescribed }],
         ["pack", { name: packed, batchLot: "PK10001", expiryDate: "2027-08" }],
       );
+      // The pack is linked only once the reporter says they are one medicine (T-17).
+      expect(view.question?.kind).toBe("pair");
+      view = await say(user, id, view, "SAME");
       const notes = view.summary.attention.filter((n) => n.message.includes("The prescription says"));
       expect(notes.map((n) => n.message)).toEqual([
         expect.stringContaining(`The prescription says "${prescribed}", the pack "${packed}": another `),
