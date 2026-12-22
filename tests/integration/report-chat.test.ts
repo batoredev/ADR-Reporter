@@ -877,7 +877,7 @@ describe.skipIf(!hasTestDb)("report assistant: automatic filling with one final 
     let view = await getReportChat(user, id);
     // The only medicine is the suspected one: no "which medicine caused it?" with a single answer.
     expect(lastReply(view)).toMatch(/Suspected medicine: Flutifer Nasal spray/);
-    expect(view.summary.info.some((n) => /only medicine in this report/.test(n.message))).toBe(true);
+    expect(view.summary.attention.some((n) => /only medicine in this report/.test(n.message))).toBe(true);
     view = await giveReaction(user, id, view);
     expect(view.question?.kind).not.toBe("suspect");
     const c = (await loadCase(user, id)).c;

@@ -285,7 +285,8 @@ describe.skipIf(!hasTestDb)("report assistant: several photos of one medicine", 
       });
       view = await show(user, id, ["pack", COMBIFLAM]);
       expect(await lists(user, id)).toEqual([["Combiflam"], ["Augmentin 625 Duo"]]);
-      expect(toCheck(view)).toEqual([]);
+      // Combiflam is suspected only because it is the only medicine left: to be checked, not counted as named.
+      expect(toCheck(view)).toEqual(["PRESUMED"]);
       await show(user, id, ["pack", { name: "Zerodol SP" }]);
       expect(await lists(user, id)).toEqual([["Combiflam", "Zerodol SP"], ["Augmentin 625 Duo"]]);
     }, 60_000);

@@ -833,6 +833,9 @@ export async function autoApply(user: CurrentUser, caseId: string): Promise<Auto
   );
 }
 
+const PRESUMED_MESSAGE =
+  "The only medicine in this report, so it was recorded as the suspected medicine. Check that it is the one suspected of causing the reaction, or change it in the form.";
+
 async function applyFacts(
   user: CurrentUser,
   caseId: string,
@@ -1112,14 +1115,18 @@ async function applyFacts(
       result.inferred.push({ label: "Suspected medicine", to: only.name });
       setNote(state, {
         key: `placed:${only.key}`,
-        kind: "INFERRED",
+        kind: "PRESUMED",
         label: only.name,
         value: "",
-        message:
-          "The only medicine in this report, so it was recorded as the suspected medicine. Change it in the form if that is not right.",
+        message: PRESUMED_MESSAGE,
       });
     }
   }
+  // Until the reporter names it, the suspected medicine stays to be checked (also in reports filled before this rule).
+  const presumedNote = state.inferredSuspect
+    ? state.notes.find((n) => n.key === `placed:${state.inferredSuspect}` && n.kind === "INFERRED")
+    : undefined;
+  if (presumedNote) Object.assign(presumedNote, { kind: "PRESUMED", message: PRESUMED_MESSAGE });
   if (suspectKnown) unplacedMedicines(values, state, open).forEach(placeAsOther);
   for (const f of open)
     if (f.entity === "medicine" && state.roles[f.entityKey] === "SKIP" && !state.decisions[f.id])

@@ -203,7 +203,7 @@ describe.skipIf(!hasTestDb)("report assistant with the reporter's sample photos"
     ]);
     // The duration is never turned into a stop date.
     expect(m.stopDate).toBeNull();
-    expect(view.summary.info.some((n) => /only medicine in this report/.test(n.message))).toBe(true);
+    expect(view.summary.attention.some((n) => /only medicine in this report/.test(n.message))).toBe(true);
     // The first question is the reaction, with no example text.
     expect(view.question?.field).toBe("reaction");
     expect(view.question?.text).not.toMatch(/example/i);
@@ -250,7 +250,7 @@ describe.skipIf(!hasTestDb)("report assistant with the reporter's sample photos"
       "Moxikind CV 1 gm (Amoxycillin & Potassium Clavulanate Tablets IP)",
     ]);
     expect(c.concomitantProducts.map((m) => m.name)).toEqual(["Flutifer Nasal spray"]);
-    expect(view.summary.info.some((n) => /only medicine in this report/.test(n.message))).toBe(false);
+    expect(view.summary.attention.some((n) => /only medicine in this report/.test(n.message))).toBe(false);
     expect(view.question?.kind).not.toBe("suspect");
   }, 60_000);
 

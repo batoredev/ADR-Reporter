@@ -16,6 +16,7 @@ const KIND_TITLES: Record<ChatNote["kind"], string> = {
   INFERRED: "Completed automatically",
   MERGED: "Duplicates merged",
   CHANGED: "Changed by your answer",
+  PRESUMED: "Suspected medicine to check",
 };
 
 /**

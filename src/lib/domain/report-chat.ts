@@ -160,10 +160,20 @@ export const NOTE_KINDS = [
   "INFERRED",
   "MERGED",
   "CHANGED",
+  /** The suspected medicine was taken to be the only medicine in the report; the reporter has not named it. */
+  "PRESUMED",
 ] as const;
 export type NoteKind = (typeof NOTE_KINDS)[number];
 /** Kinds the reporter should look at before confirming; the others only explain what the app did. */
-export const ATTENTION_KINDS: NoteKind[] = ["UNCLEAR", "CONFLICT", "HELD", "INVALID", "SIMILAR", "UNDECIDED"];
+export const ATTENTION_KINDS: NoteKind[] = [
+  "UNCLEAR",
+  "CONFLICT",
+  "HELD",
+  "INVALID",
+  "SIMILAR",
+  "UNDECIDED",
+  "PRESUMED",
+];
 
 /** Something the app decided while filling the report, shown at the final confirmation. */
 export interface ChatNote {
@@ -615,6 +625,18 @@ export function rowFor(
       if (index >= 0) return { list, index };
     }
   return null;
+}
+
+/**
+ * The suspected medicine the reporter has not named: recorded as suspected only because it was the only medicine in
+ * the report. It stays provisional, to be checked, until the reporter names it as suspected, answers which medicine
+ * is suspected, or moves or removes it in the form. Null when every suspected medicine was the reporter's choice.
+ */
+export function presumedSuspect(values: CaseFormValues, state: ChatState): { rowId: string; name: string } | null {
+  if (!state.inferredSuspect) return null;
+  const at = rowFor(values, state, { entity: "medicine", entityKey: state.inferredSuspect, entityName: "" });
+  const row = at?.list === "suspectedMedicines" ? values.suspectedMedicines[at.index] : null;
+  return row?.id && row.name.trim() ? { rowId: row.id, name: row.name } : null;
 }
 export function readFactValue(values: CaseFormValues, state: ChatState, fact: ChatFact): string {
   const row =
