@@ -34,11 +34,10 @@ import type { DocumentMimeType } from "@/server/ai/types";
 import { writeAudit } from "@/server/audit";
 import type { CurrentUser } from "@/server/auth/current-user";
 import { db } from "@/server/db";
-import { readStoredFile, saveFile, sniffType } from "@/server/storage";
+import { readStoredFile, saveFile } from "@/server/storage";
 import { loadCase, lockCase } from "./cases";
 import { WorkflowError } from "./errors";
-
-const MAX_BYTES = 10 * 1024 * 1024;
+import { checkUpload } from "./upload-check";
 
 /** A document that was not read, with the reason: it decides whether another try can help. */
 export class ReadingFailedError extends WorkflowError {
@@ -50,37 +49,46 @@ export class ReadingFailedError extends WorkflowError {
   }
 }
 
+/** The form's upload: the same check as the chat's, and the file, its record and the audit saved together or not at all. */
 export async function uploadDocument(user: CurrentUser, caseId: string, file: File | null) {
   if (!file || file.size === 0) throw new WorkflowError("Choose a file to upload.");
-  if (file.size > MAX_BYTES) throw new WorkflowError("The file is larger than 10 MB.");
-  const { c, access } = await loadCase(user, caseId);
+  const { access } = await loadCase(user, caseId);
   if (!access.edit)
     throw new WorkflowError("Documents can only be added while the report is being edited.", "FORBIDDEN");
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  const type = sniffType(bytes);
-  if (!type) throw new WorkflowError("Only JPG, PNG or PDF files are accepted.");
-  const stored = await saveFile("uploads", type.extension, bytes);
-  const name = (file.name || `document.${type.extension}`).replace(/[^\w.\- ()]/g, "_").slice(0, 120);
-  const doc = await db.uploadedDocument.create({
-    data: {
-      caseId: c.id,
-      uploadedById: user.id,
-      originalName: name,
-      mimeType: type.mimeType,
-      sizeBytes: bytes.length,
-      sha256: stored.sha256,
-      storageKey: stored.key,
+  const { bytes, type, pageCount, name } = await checkUpload(file);
+  return db.$transaction(
+    async (tx) => {
+      const { c, access } = await lockCase(user, caseId, tx);
+      if (!access.edit)
+        throw new WorkflowError("Documents can only be added while the report is being edited.", "CONFLICT");
+      const stored = await saveFile("uploads", type.extension, bytes, tx);
+      const doc = await tx.uploadedDocument.create({
+        data: {
+          caseId: c.id,
+          uploadedById: user.id,
+          originalName: name,
+          mimeType: type.mimeType,
+          sizeBytes: bytes.length,
+          sha256: stored.sha256,
+          storageKey: stored.key,
+          pageCount,
+        },
+        select: { id: true, originalName: true, mimeType: true, createdAt: true },
+      });
+      await writeAudit(
+        {
+          institutionId: user.institutionId,
+          actorId: user.id,
+          caseId: c.id,
+          action: "DOCUMENT_UPLOADED",
+          details: { documentId: doc.id, name, mimeType: type.mimeType, sizeBytes: bytes.length, pages: pageCount },
+        },
+        tx,
+      );
+      return { id: doc.id, name: doc.originalName, mimeType: doc.mimeType, uploadedAt: doc.createdAt.toISOString() };
     },
-    select: { id: true, originalName: true, mimeType: true, createdAt: true },
-  });
-  await writeAudit({
-    institutionId: user.institutionId,
-    actorId: user.id,
-    caseId: c.id,
-    action: "DOCUMENT_UPLOADED",
-    details: { documentId: doc.id, name, mimeType: type.mimeType, sizeBytes: bytes.length },
-  });
-  return { id: doc.id, name: doc.originalName, mimeType: doc.mimeType, uploadedAt: doc.createdAt.toISOString() };
+    { timeout: 30_000 },
+  );
 }
 
 export interface ProposedValue {

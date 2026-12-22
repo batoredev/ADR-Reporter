@@ -1,6 +1,5 @@
 import "server-only";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
-import { PDFDocument } from "pdf-lib";
 import { z } from "zod";
 import type { Prisma } from "@/generated/prisma/client";
 import { PAGE_MESSAGES, unreadPagesMessage } from "@/lib/domain/page-messages";
@@ -15,6 +14,7 @@ import { lockCase, loadCase } from "./cases";
 import { ReadingFailedError, runExtraction } from "./extraction";
 import { autoApply, describeFill, fillAfterReading } from "./report-chat";
 import { WorkflowError } from "./errors";
+import { checkUpload, IMAGE_LIMITS, imageSize, type CheckedUpload } from "./upload-check";
 
 const keySchema = z.string().uuid();
 const digest = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
@@ -51,28 +51,6 @@ export async function limitedFormData(request: Request, maxBytes: number) {
   }
 }
 
-/** One file of an upload, ready to store. The reason a file cannot be used names it, so the reporter knows which one. */
-async function checkFile(file: File) {
-  if (!file.size) throw new WorkflowError(`${file.name} is empty.`);
-  if (file.size > UPLOAD_LIMITS.fileBytes) throw new WorkflowError(`${file.name} is larger than 10 MB.`);
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  const type = sniffType(bytes);
-  if (!type) throw new WorkflowError(`${file.name} cannot be used. Add a JPG or PNG photo, or a PDF.`);
-  let pageCount = 1;
-  if (type.extension === "pdf") {
-    try {
-      pageCount = (await PDFDocument.load(bytes, { updateMetadata: false })).getPageCount();
-    } catch {
-      throw new WorkflowError(`${file.name}: this PDF cannot be read. Remove its password or use clear photos.`);
-    }
-    if (!pageCount) throw new WorkflowError(`${file.name} has no pages.`);
-    if (pageCount > UPLOAD_LIMITS.pagesPerPdf)
-      throw new WorkflowError(`${file.name} has more than 20 pages. Split it into smaller files.`);
-  }
-  const name = file.name.replace(/[^\w.\- ()]/g, "_").slice(0, 120) || `document.${type.extension}`;
-  return { bytes, type, pageCount, hash: digest(bytes), name };
-}
-
 /**
  * Originals are stored atomically. PDF page preparation can resume independently. A file that cannot be used does not
  * hold back the others: `refused` says which and why.
@@ -84,11 +62,11 @@ export async function uploadChatBatch(user: CurrentUser, caseId: string, request
   if (totalBytes > UPLOAD_LIMITS.batchBytes) throw new WorkflowError("The batch is larger than 50 MB.");
   const { access } = await loadCase(user, caseId);
   if (!access.edit) throw new WorkflowError("This report can no longer be edited.", "FORBIDDEN");
-  const prepared: Awaited<ReturnType<typeof checkFile>>[] = [];
+  const prepared: CheckedUpload[] = [];
   const refused: string[] = [];
   for (const file of files) {
     try {
-      prepared.push(await checkFile(file));
+      prepared.push(await checkUpload(file));
     } catch (error) {
       if (!(error instanceof WorkflowError)) throw error;
       refused.push(error.message);
@@ -210,6 +188,13 @@ export async function uploadPdfPage(
     throw new WorkflowError("Each prepared page must be smaller than 2 MB.");
   const bytes = new Uint8Array(await file.arrayBuffer());
   if (sniffType(bytes)?.mimeType !== "image/jpeg") throw new WorkflowError("A prepared page must be a JPEG image.");
+  const size = imageSize(bytes, "jpg");
+  if (
+    !size ||
+    size.width * size.height > IMAGE_LIMITS.maxPixels ||
+    Math.max(size.width, size.height) > IMAGE_LIMITS.maxSide
+  )
+    throw new WorkflowError("This prepared page is incomplete or damaged. Open the PDF again to prepare it.");
   const hash = digest(bytes);
   return db.$transaction(
     async (tx) => {
