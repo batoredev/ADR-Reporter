@@ -14,12 +14,23 @@ type Row = Partial<SuspectedMedicineValues> & { name: string };
 const date = (value: string) => ({ value, approx: false });
 
 /** Saves the rows as the reporter typed them, then answers the patient question, which says nothing about medicines. */
-async function afterPatientAnswer(rows: Row[]) {
+async function afterPatientAnswer(rows: Row[], madeByAssistant = false) {
   const user = await userFor("pharmacist@demo.test");
   const { id } = await createDraft(user);
   const suspectedMedicines = rows.map((r) => ({ ...emptySuspectedMedicine(), ...r }));
   await saveDraft(user, id, 0, form({ patientInitials: "", suspectedMedicines }));
   let view = await getReportChat(user, id);
+  if (madeByAssistant) {
+    // As if the assistant had entered both from what it read.
+    const { c } = await loadCase(user, id);
+    const chat = await db.reportChat.findUniqueOrThrow({ where: { caseId: id } });
+    const made = c.suspectedMedicines.map((m) => m.id);
+    await db.reportChat.update({
+      where: { id: chat.id },
+      data: { state: { ...(chat.state as Record<string, unknown>), made } },
+    });
+    view = await getReportChat(user, id);
+  }
   for (let i = 0; i < 15 && view.question && view.question.field !== "patient"; i++)
     view = await sendReportChatMessage(user, id, {
       requestId: randomUUID(),
@@ -99,5 +110,31 @@ describe.skipIf(!hasTestDb)("medicines the reporter typed into the form are not 
   ])("still enters the same entry typed twice once: %o", async (a, b) => {
     const { rows } = await afterPatientAnswer([a, b]);
     expect(rows).toHaveLength(1);
+  });
+  // ISSUE-015: two entries the assistant made joined when one had a detail the other lacked.
+  describe("entries the assistant made", () => {
+    it.each<[string, Row, Row]>([
+      ["a dose on one only", { name: "Alpha 125 mg/5 mL", dose: "1 tablet" }, { name: "Alpha 125 mg/5 mL" }],
+      ["a batch on one only", { name: "Alpha 125 mg/5 mL" }, { name: "Alpha 125 mg/5 mL", batchLot: "AL2201" }],
+      [
+        "an approximate start date on one",
+        { name: "Alpha 125 mg/5 mL", startDate: date("2025-12") },
+        { name: "Alpha 125 mg/5 mL", startDate: { value: "2025-12", approx: true } },
+      ],
+      [
+        "a detail not known on one",
+        { name: "Alpha 125 mg/5 mL" },
+        { name: "Alpha 125 mg/5 mL", unknownFields: ["frequency"] },
+      ],
+    ])("stay two when they differ by %s", async (_, a, b) => {
+      const { rows } = await afterPatientAnswer([a, b], true);
+      expect(rows).toHaveLength(2);
+    });
+
+    it("still become one when they are the same entry twice", async () => {
+      const row = { name: "Alpha 125 mg/5 mL", dose: "1 tablet", frequency: "BD" };
+      const { rows } = await afterPatientAnswer([row, { ...row }], true);
+      expect(rows).toHaveLength(1);
+    });
   });
 });

@@ -944,7 +944,9 @@ async function applyFacts(
   );
   const made = new Set(state.made ?? []);
   const typed = (row: { id?: string }) => !row.id?.startsWith("chat-new:") && !(row.id && made.has(row.id));
-  // Entries made from separate lines of one prescription are kept apart like the reporter's own.
+  // Two entries both typed by the reporter, both made by the assistant, or made from separate lines of one
+  // prescription become one only when they are the same entry. An entry the reporter typed still takes what the
+  // assistant read of it (the batch on its pack).
   const lineBase = (key: string) => key.split(LINE)[0];
   const splitLines = new Set(facts.filter((f) => f.entityKey.includes(LINE)).map((f) => lineBase(f.entityKey)));
   const fromLine = (row: { id?: string }) => {
@@ -953,7 +955,7 @@ async function applyFacts(
       : Object.entries(state.entities).find(([, e]) => e.rowId === row.id)?.[0];
     return Boolean(key && splitLines.has(lineBase(key)));
   };
-  const apart = (a: { id?: string }, b: { id?: string }) => (typed(a) && typed(b)) || (fromLine(a) && fromLine(b));
+  const apart = (a: { id?: string }, b: { id?: string }) => typed(a) === typed(b) || (fromLine(a) && fromLine(b));
   for (const m of mergeDuplicateRows(values, data.keyOf, (key) => confirmedSame.has(key), equivalentValues, apart)) {
     for (const [key, entity] of Object.entries(state.entities))
       if (entity.rowId === m.droppedId) delete state.entities[key];
