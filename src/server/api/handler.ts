@@ -33,6 +33,12 @@ function matchRoute(method: string, path: string): { route: Route; params: Recor
   return null;
 }
 
+/** The database gave up on a save that waited too long for another save of the same thing, or that clashed with one. */
+function busy(error: unknown) {
+  const code = error instanceof Error && "code" in error ? error.code : undefined;
+  return code === "P2028" || code === "P2034";
+}
+
 function bearerToken(request: Request): string | null {
   const header = request.headers.get("authorization") ?? "";
   const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
@@ -60,6 +66,13 @@ export async function handleApiRequest(request: Request): Promise<Response> {
   } catch (error) {
     if (error instanceof WorkflowError) return json({ error: error.message, code: error.code }, statusFor(error));
     console.error(error);
+    if (busy(error)) {
+      const refusal = new WorkflowError(
+        "Someone else is saving this report right now. Try again in a moment.",
+        "CONFLICT",
+      );
+      return json({ error: refusal.message, code: refusal.code }, statusFor(refusal));
+    }
     return json({ error: "Something went wrong on the server. Please try again." }, 500);
   }
 }

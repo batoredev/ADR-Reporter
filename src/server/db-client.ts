@@ -15,12 +15,20 @@ export function withLibpqSslModes(connectionString: string): string {
   return `${connectionString}&uselibpqcompat=true`;
 }
 
+/**
+ * How long a save may wait for another save of the same report, and take in all. Prisma's own defaults (2 s to start,
+ * 5 s in all) failed an ordinary save while photos of the same report were being stored. Saves that set their own
+ * limits (uploads, readings) keep them.
+ */
+export const TRANSACTION_LIMITS = { maxWait: 10_000, timeout: 30_000 };
+
 export function createPrismaClient(connectionString = process.env.DATABASE_URL, pool: PoolConfig = {}) {
   if (!connectionString) {
     throw new Error("DATABASE_URL is not set. Copy .env.example to .env and configure it.");
   }
   return new PrismaClient({
     adapter: new PrismaPg({ ...pool, connectionString: withLibpqSslModes(connectionString) }),
+    transactionOptions: TRANSACTION_LIMITS,
   });
 }
 
