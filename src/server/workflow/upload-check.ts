@@ -2,7 +2,18 @@ import "server-only";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { deflateSync } from "node:zlib";
-import { decodePDFRawStream, PDFContext, PDFDocument, PDFRawStream } from "pdf-lib";
+import {
+  decodePDFRawStream,
+  PDFArray,
+  PDFContext,
+  type PDFDict,
+  PDFDocument,
+  PDFName,
+  PDFNumber,
+  PDFObjectStreamParser,
+  PDFRawStream,
+  PDFXRefStreamParser,
+} from "pdf-lib";
 import { UPLOAD_LIMITS } from "@/lib/domain/report-chat";
 import { sniffType } from "@/server/storage";
 import { WorkflowError } from "./errors";
@@ -13,47 +24,104 @@ import { WorkflowError } from "./errors";
  */
 export const IMAGE_LIMITS = { maxPixels: 120_000_000, maxSide: 20_000 };
 /**
- * The most a PDF may unpack, in all, while its pages are counted. Real prescriptions and reports unpack a few hundred
- * kilobytes there; a 10 MB file can be made to unpack to gigabytes.
+ * What counting a PDF's pages may cost. Real prescriptions and reports unpack a few hundred kilobytes and hold a few
+ * thousand objects; a 10 MB file can be made to unpack to gigabytes or to claim millions of entries. Each unpacker
+ * also costs a fixed amount, so many tiny packed parts add up.
  */
-export const PDF_LIMITS = { unpackedBytes: 32 * 1024 * 1024 };
+export const PDF_LIMITS = {
+  unpackedBytes: 32 * 1024 * 1024,
+  perUnpacker: 16 * 1024,
+  packingsInARow: 4,
+  objects: 200_000,
+};
 
-const unpacking = new AsyncLocalStorage<{ left: number; over: boolean }>();
+type Budget = { left: number; objects: number; over: boolean };
+const unpacking = new AsyncLocalStorage<Budget>();
 const asked = new WeakMap<object, number>();
 let guarded = false;
 
+function overBudget(budget: Budget): never {
+  budget.over = true;
+  throw new Error("This PDF holds more than an upload may.");
+}
+const whole = (value: unknown) => (value instanceof PDFNumber ? value.asNumber() : NaN);
+
+/**
+ * Before the library unpacks a list of objects or of cross-references and loops over its entries: at most a few
+ * packings in a row, and the entries it claims are counted against the budget (a claim that is not a plain number
+ * is refused). Cross-reference entries must each take at least one byte.
+ */
+function checkList(raw: PDFRawStream, entries: (dict: PDFDict) => number) {
+  const budget = unpacking.getStore();
+  if (!budget) return;
+  const filter = raw.dict.lookup(PDFName.of("Filter"));
+  if (filter instanceof PDFArray && filter.size() > PDF_LIMITS.packingsInARow) overBudget(budget);
+  const n = entries(raw.dict);
+  if (!Number.isInteger(n) || n < 0) overBudget(budget);
+  budget.objects -= n;
+  if (budget.objects < 0) overBudget(budget);
+}
+const objectCount = (dict: PDFDict) => whole(dict.lookup(PDFName.of("N")));
+function referenceCount(dict: PDFDict) {
+  const widths = dict.lookup(PDFName.of("W"));
+  if (!(widths instanceof PDFArray)) return NaN;
+  const w = widths.asArray().map(whole);
+  if (w.some((x) => !Number.isInteger(x) || x < 0 || x > 8) || w.reduce((a, b) => a + b, 0) < 1) return NaN;
+  const index = dict.lookup(PDFName.of("Index"));
+  if (!(index instanceof PDFArray)) return whole(dict.lookup(PDFName.of("Size")));
+  const counts = index
+    .asArray()
+    .filter((_, k) => k % 2 === 1)
+    .map(whole);
+  return counts.some((x) => !Number.isInteger(x) || x < 0) ? NaN : counts.reduce((a, b) => a + b, 0);
+}
+
 /**
  * pdf-lib (pinned at 1.17.1) unpacks every kind of packing, and packings in a row, through one method,
- * DecodeStream.ensureBuffer. It is reached through a stream the library itself unpacks, so it is the very copy that
- * PDFDocument uses. Only counts run inside `unpacking` are limited; making the report PDF and everything else is not.
+ * DecodeStream.ensureBuffer, reached here through a stream the library itself unpacks, so it is the very copy that
+ * PDFDocument uses. Its loader reads lists of objects and cross-references through the parsers' `forStream`, looked
+ * up at each use. Only counts run inside `unpacking` are limited; making the report PDF and everything else is not.
  */
 function guardUnpacking() {
   if (guarded) return;
   const raw = PDFRawStream.of(PDFContext.create().obj({ Filter: "FlateDecode" }), deflateSync(Buffer.alloc(1)));
   const shared = Object.getPrototypeOf(Object.getPrototypeOf(decodePDFRawStream(raw)));
-  if (!Object.prototype.hasOwnProperty.call(shared, "ensureBuffer"))
+  const own = (o: object, key: string) => Object.prototype.hasOwnProperty.call(o, key);
+  if (
+    !own(shared, "ensureBuffer") ||
+    !own(PDFObjectStreamParser, "forStream") ||
+    !own(PDFXRefStreamParser, "forStream")
+  )
     throw new Error("pdf-lib has changed: PDF uploads can no longer be limited. See upload-check.ts.");
   const ensureBuffer = shared.ensureBuffer as (this: object, requested: number) => Uint8Array;
   shared.ensureBuffer = function (this: object, requested: number) {
     const budget = unpacking.getStore();
-    const grown = requested - (asked.get(this) ?? 0);
+    const before = asked.get(this);
+    const grown = requested - (before ?? 0) + (before === undefined ? PDF_LIMITS.perUnpacker : 0);
     if (budget && grown > 0) {
       asked.set(this, requested);
       budget.left -= grown;
-      if (budget.left < 0) {
-        budget.over = true;
-        throw new Error("This PDF unpacks to more than an upload may.");
-      }
+      if (budget.left < 0) overBudget(budget);
     }
     return ensureBuffer.call(this, requested);
+  };
+  const objects = PDFObjectStreamParser.forStream;
+  PDFObjectStreamParser.forStream = (raw, shouldWaitForTick) => {
+    checkList(raw, objectCount);
+    return objects(raw, shouldWaitForTick);
+  };
+  const references = PDFXRefStreamParser.forStream;
+  PDFXRefStreamParser.forStream = (raw) => {
+    checkList(raw, referenceCount);
+    return references(raw);
   };
   guarded = true;
 }
 
-/** Pages of a PDF, unpacking at most PDF_LIMITS.unpackedBytes; "too large" when it would unpack more. */
+/** Pages of a PDF within PDF_LIMITS; "too large" when counting them would take more. */
 async function countPages(bytes: Uint8Array) {
   guardUnpacking();
-  const budget = { left: PDF_LIMITS.unpackedBytes, over: false };
+  const budget: Budget = { left: PDF_LIMITS.unpackedBytes, objects: PDF_LIMITS.objects, over: false };
   try {
     const pages = await unpacking.run(budget, async () =>
       (await PDFDocument.load(bytes, { updateMetadata: false })).getPageCount(),

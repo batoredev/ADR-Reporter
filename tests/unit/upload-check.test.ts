@@ -58,6 +58,19 @@ function pdfUnpacking(sizes: number[], twice = false) {
 }
 const MB = 1024 * 1024;
 
+/** A one-page PDF with one more stream object (number 4): its dictionary entries and its packed bytes. */
+function pdfWithStream(dict: string, body: Uint8Array) {
+  const page = [
+    "%PDF-1.7\n",
+    "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+    "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+    "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>\nendobj\n",
+    `4 0 obj\n<< ${dict} /Length ${body.length} >>\nstream\n`,
+  ].join("");
+  const tail = "\nendstream\nendobj\ntrailer\n<< /Root 1 0 R /Size 5 >>\n%%EOF\n";
+  return new Uint8Array(Buffer.concat([Buffer.from(page, "latin1"), body, Buffer.from(tail, "latin1")]));
+}
+
 describe("one check for every upload", () => {
   it("reads the size of real PNG and JPEG photos, also with bytes after the end", async () => {
     expect(imageSize(await picture("png"), "png")).toEqual({ width: 400, height: 300 });
@@ -127,6 +140,33 @@ describe("one check for every upload", () => {
     await expect(checkUpload(file(pdfUnpacking([half, half]), "parts.pdf"))).rejects.toThrow(tooLarge);
     // Only uploads are limited: the same file still opens elsewhere (making the report PDF uses the same library).
     expect((await PDFDocument.load(one, { updateMetadata: false })).getPageCount()).toBe(1);
+  }, 60_000);
+
+  it("refuses a PDF whose parts claim more entries than they hold, or pack too many times in a row", async () => {
+    const tooLarge = "this PDF is too large to open safely";
+    // A cross-reference list of a million and a half entries of no size each: nothing to unpack, yet each entry
+    // would become a record in memory.
+    const empty = pdfWithStream("/Type /XRef /W [0 0 0] /Index [0 1500000] /Size 1500000", new Uint8Array());
+    await expect(checkUpload(file(empty, "xref.pdf"))).rejects.toThrow(`xref.pdf: ${tooLarge}`);
+    // An object list claiming a million objects in a few bytes.
+    const claims = pdfWithStream("/Type /ObjStm /N 1000000 /First 4", new Uint8Array(Buffer.from("9 0 null")));
+    await expect(checkUpload(file(claims, "objects.pdf"))).rejects.toThrow(tooLarge);
+    // Packed six times over: a few bytes, many unpackers in a row.
+    let packed: Uint8Array = Buffer.from("9 0 null");
+    for (let k = 0; k < 6; k++) packed = deflateSync(packed);
+    const chain = pdfWithStream(`/Type /ObjStm /N 1 /First 4 /Filter [${"/FlateDecode ".repeat(6)}]`, packed);
+    await expect(checkUpload(file(chain, "chain.pdf"))).rejects.toThrow(tooLarge);
+    // Real lists pass: a cross-reference list sized by its entries, and an object list packed once.
+    const xref = new Uint8Array(5 * 3);
+    expect(
+      (await checkUpload(file(pdfWithStream("/Type /XRef /W [1 3 1] /Index [100 3] /Size 103", xref), "ok.pdf")))
+        .pageCount,
+    ).toBe(1);
+    const once = pdfWithStream(
+      "/Type /ObjStm /N 1 /First 4 /Filter /FlateDecode",
+      deflateSync(Buffer.from("9 0 null")),
+    );
+    expect((await checkUpload(file(once, "once.pdf"))).pageCount).toBe(1);
   }, 60_000);
 
   it("keeps the earlier answers for empty, large, unknown and unreadable files, and counts PDF pages", async () => {
