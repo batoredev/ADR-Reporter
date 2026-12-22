@@ -78,6 +78,7 @@ import {
   joinByBatch,
   looksAlike,
   mergeDuplicateRows,
+  sameWording,
   oneApart,
   packCode,
   reportName,
@@ -107,6 +108,7 @@ import {
   rowFor,
   suspectNotKnown,
   unplacedMedicines,
+  LINE,
   deferQuestion,
   moveMedicine,
   setNote,
@@ -154,6 +156,8 @@ import { buildReportSummary } from "./report-summary";
 const json = (value: unknown) => value as Prisma.InputJsonValue;
 const idSchema = z.string().uuid();
 const LISTS = ["suspectedMedicines", "concomitantProducts", "investigations"] as const;
+/** The words and numbers of a name, for "is one name inside another". */
+const wordsOf = (text: string) => (text.toLowerCase().match(/[a-z0-9]+/g) ?? []).join(" ");
 const singlePaths: Record<string, string> = { "patient.age": "ageValue", "patient.ageUnit": "ageUnit" };
 type Client = Prisma.TransactionClient | typeof db;
 type Answer = z.infer<typeof chatAnswerSchema>["updates"][number];
@@ -397,6 +401,16 @@ async function loadChatContext(user: CurrentUser, caseId: string, client: Client
   }[] = [];
   for (const source of readings) {
     const { run, job, output } = source;
+    // Lines of one prescription page that name one ingredient are separate medicines, unless they are the same line
+    // written twice: another strength, form, dose, frequency or a detail on only one of them is another line.
+    const lines: { base: string; key: string; name: string; shown: string[] }[] = [];
+    const lineKey = new Map<number, string>();
+    const detailsOf = (med: ChatExtraction["medications"][number], index: number) => [
+      ...Object.entries(med)
+        .filter(([field]) => field !== "name")
+        .map(([field, reading]) => `${field}=${(reading?.value ?? "").trim().toLowerCase()}`),
+      `composition=${(compositionOf(output, index) ?? "").trim().toLowerCase()}`,
+    ];
     const written = output.documentDate?.value;
     if (written && /^\d{4}-\d{2}-\d{2}$/.test(written) && !output.documentDate?.uncertain)
       prescriptionDates.push(written);
@@ -447,8 +461,25 @@ async function loadChatContext(user: CurrentUser, caseId: string, client: Client
         `case:${field}`,
       );
     }
+    // Ingredients written on more than one line of this page.
+    const onLines = output.medications.map((med, index) => {
+      const given = med.name.value || compositionOf(output, index);
+      return given ? entityKey("medicine", given) : null;
+    });
     output.medications.forEach((med, index) => {
-      const name = med.name.value || compositionOf(output, index);
+      const composition = compositionOf(output, index);
+      const given = med.name.value || composition;
+      // Two lines of one ingredient with no strength in the name ("Cefixime"): the composition names each one.
+      const name =
+        given &&
+        composition &&
+        given !== composition &&
+        onLines.filter((k) => k && k === onLines[index]).length > 1 &&
+        !strengthOf(given) &&
+        strengthOf(composition) &&
+        ` ${wordsOf(composition)} `.includes(` ${wordsOf(given)} `)
+          ? composition
+          : given;
       if (!name) {
         // The back of a pack: batch, expiry and maker, but no name. Matched to its medicine below.
         if ([med.manufacturer, med.batchLot, med.expiryDate, med.dose].some((r) => r.value))
@@ -463,7 +494,19 @@ async function loadChatContext(user: CurrentUser, caseId: string, client: Client
           });
         return;
       }
-      const key = resolveMedicine(name);
+      const base = resolveMedicine(name);
+      const shown = detailsOf(med, index);
+      const twice = lines.find(
+        (l) => l.base === base && sameWording(l.name, name) && l.shown.every((s, i) => s === shown[i]),
+      );
+      const key = twice
+        ? twice.key
+        : lines.some((l) => l.base === base)
+          ? `${base}${LINE}${run.documentId}:${run.sourcePage ?? 1}:${index}`
+          : base;
+      lines.push({ base, key, name, shown });
+      lineKey.set(index, key);
+      if (key !== base) namesByKey.set(key, new Set([name.trim()]));
       readFrom.set(run.documentId, new Set([...(readFrom.get(run.documentId) ?? []), key]));
       for (const [field, reading] of Object.entries(med)) add("medicine", name, field, reading, field, index, key);
       const unclear = facts.some(
@@ -514,7 +557,7 @@ async function loadChatContext(user: CurrentUser, caseId: string, client: Client
         extra.reading,
         `extra:${extra.entity}:${extra.field}`,
         extra.medicationIndex ?? 0,
-        extra.entity === "medicine" ? resolveMedicine(name) : undefined,
+        extra.entity === "medicine" ? (lineKey.get(extra.medicationIndex ?? 0) ?? resolveMedicine(name)) : undefined,
       );
     });
   }
@@ -882,7 +925,17 @@ async function applyFacts(
   );
   const made = new Set(state.made ?? []);
   const typed = (row: { id?: string }) => !row.id?.startsWith("chat-new:") && !(row.id && made.has(row.id));
-  for (const m of mergeDuplicateRows(values, data.keyOf, (key) => confirmedSame.has(key), equivalentValues, typed)) {
+  // Entries made from separate lines of one prescription are kept apart like the reporter's own.
+  const lineBase = (key: string) => key.split(LINE)[0];
+  const splitLines = new Set(facts.filter((f) => f.entityKey.includes(LINE)).map((f) => lineBase(f.entityKey)));
+  const fromLine = (row: { id?: string }) => {
+    const key = row.id?.startsWith("chat-new:")
+      ? row.id.slice("chat-new:".length)
+      : Object.entries(state.entities).find(([, e]) => e.rowId === row.id)?.[0];
+    return Boolean(key && splitLines.has(lineBase(key)));
+  };
+  const apart = (a: { id?: string }, b: { id?: string }) => (typed(a) && typed(b)) || (fromLine(a) && fromLine(b));
+  for (const m of mergeDuplicateRows(values, data.keyOf, (key) => confirmedSame.has(key), equivalentValues, apart)) {
     for (const [key, entity] of Object.entries(state.entities))
       if (entity.rowId === m.droppedId) delete state.entities[key];
     const list = values.suspectedMedicines.some((r) => r.id === m.keptId)
@@ -2270,6 +2323,10 @@ export async function sendReportChatMessage(user: CurrentUser, caseId: string, i
   let roles: z.infer<typeof chatAnswerSchema>["roles"] = [];
   let role: MedicineRole | null = null;
   let suspects: string[] = [];
+  /** The medicine each offered name stands for: two lines of one prescription may share a name. */
+  const offered = new Map(unplacedMedicines(data.values, data.state, data.facts).map((m) => [m.name, m]));
+  const keyFor = (name: string) => offered.get(name)?.key ?? data.resolveMedicine(name);
+  const nameFor = (name: string) => offered.get(name)?.plain ?? name;
   /** Offered as the suspected medicine, and said not to be it. */
   let ruledOut: string[] = [];
   let paired: "SAME" | "DIFFERENT" | null = null;
@@ -2771,9 +2828,10 @@ export async function sendReportChatMessage(user: CurrentUser, caseId: string, i
         else if (!state.deferred.includes(question.key)) state.deferred.push(question.key);
       }
       if (role && question) setRole(question.entityKey, question.entityName, role);
-      for (const name of suspects) setRole(data.resolveMedicine(name), name, "SUSPECTED");
-      for (const name of ruledOut) {
-        const key = data.resolveMedicine(name);
+      for (const name of suspects) setRole(keyFor(name), nameFor(name), "SUSPECTED");
+      for (const offeredName of ruledOut) {
+        const key = keyFor(offeredName);
+        const name = nameFor(offeredName);
         const location = rowFor(values, state, { entity: "medicine", entityKey: key, entityName: name });
         if (location?.list !== "concomitantProducts") setRole(key, name, "CONCOMITANT");
         if (!state.deferred.includes(notSuspected(key))) state.deferred.push(notSuspected(key));

@@ -299,7 +299,7 @@ export interface MergedRow {
  * number, unit and sign / + % must be the same and in the same order ("120 mg/5 mL" is not "120 mg/mL", "5% Dextrose"
  * not "25% Dextrose"), and a brand is not the generic name ("Crocin 500 mg" is not "Paracetamol 500 mg").
  */
-function sameWording(a: string, b: string) {
+export function sameWording(a: string, b: string) {
   // Letters of any script ("µg" is not "g"), numbers with their decimal point (".5" is not "5") and every sign but
   // the separators , ; ( ) [ ] and a full stop outside a number ("5-10 mg" is not "5 10 mg", "1:1000" not "1 1000").
   const words = (name: string) =>
@@ -319,15 +319,16 @@ function sameWording(a: string, b: string) {
 /**
  * Two entries of one medicine become one: the kept one takes what only the other says. Entries that contradict each
  * other (another dose, strength, salt, form, brand or batch) stay, unless the reporter said they are the same medicine; so do a medicine
- * taken before the reaction and the same one given to treat it. Two entries the reporter typed (`typed`) become one only
- * when they are the same entry twice: nothing the assistant reads may join what the reporter kept apart.
+ * taken before the reaction and the same one given to treat it. Two entries kept apart on purpose (`apart`: both typed
+ * by the reporter, or two lines of one prescription) become one only when they are the same entry twice: nothing the
+ * assistant reads may join what the reporter or the prescriber kept apart.
  */
 export function mergeDuplicateRows(
   values: CaseFormValues,
   keyOf: (name: string) => string,
   confirmed: (key: string) => boolean,
   same: (field: string, a: string, b: string) => boolean,
-  typed: (row: { id?: string }) => boolean = () => false,
+  apart: (a: { id?: string }, b: { id?: string }) => boolean = () => false,
 ): MergedRow[] {
   const merged: MergedRow[] = [];
   const kept = new Map<string, Row[]>();
@@ -345,7 +346,7 @@ export function mergeDuplicateRows(
       const target = earlier.find((other) => {
         if (Boolean(other.usedToTreatReaction) !== Boolean(row.usedToTreatReaction)) return false;
         if (confirmed(key)) return true;
-        if (typed(other) && typed(row))
+        if (apart(other, row))
           return (
             listOf.get(other) === list &&
             !differentProducts(other.name, row.name) &&

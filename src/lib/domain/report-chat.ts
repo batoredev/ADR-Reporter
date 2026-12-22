@@ -582,6 +582,9 @@ export function needsEvidenceCheck(field: string, value: string, quote: string):
  */
 export const medicineDisplayName = (name: string) => tidyMedicineName(name);
 
+/** Joins a medicine key and the prescription line it was read from, for a second line of one ingredient. */
+export const LINE = "#line:";
+
 export function rowFor(
   values: CaseFormValues,
   state: ChatState,
@@ -592,6 +595,8 @@ export function rowFor(
     const index = values[saved.list].findIndex((r) => r.id === saved.rowId);
     if (index >= 0) return { list: saved.list, index };
   }
+  // A line of a prescription that shares its ingredient with another line has only the entry made for it.
+  if (fact.entityKey.includes(LINE)) return null;
   for (const list of fact.entity === "medicine"
     ? (["suspectedMedicines", "concomitantProducts"] as const)
     : (["investigations"] as const)) {
@@ -649,8 +654,15 @@ export function parsedFactValue(field: string, value: string, approximate = fals
 /** Whitelist first, validate the complete form afterwards. No protected properties can be written. */
 export function putFact(values: CaseFormValues, state: ChatState, fact: ChatFact, value: string) {
   if (!permittedField(fact.entity, fact.field)) throw new Error("This field cannot be filled here.");
+  // An entry the assistant made for this very medicine (one line of a prescription) is its own, whatever its name.
+  const saved = state.entities[fact.entityKey];
+  const own =
+    saved &&
+    (saved.rowId === `chat-new:${fact.entityKey}` || Boolean(state.made?.includes(saved.rowId))) &&
+    values[saved.list].some((row) => row.id === saved.rowId);
   if (
     fact.entity === "medicine" &&
+    !own &&
     [...values.suspectedMedicines, ...values.concomitantProducts].filter(
       (row) => entityKey("medicine", row.name) === fact.entityKey,
     ).length > 1
@@ -792,7 +804,19 @@ export function unplacedMedicines(values: CaseFormValues, state: ChatState, fact
     if (state.roles[f.entityKey] || rowFor(values, state, f)) continue;
     seen.set(f.entityKey, medicineDisplayName(f.entityName));
   }
-  return [...seen.entries()].map(([key, name]) => ({ key, name }));
+  const open = [...seen.entries()].map(([key, plain]) => ({ key, name: plain, plain }));
+  // Two lines of one prescription that give one name are told apart by what else each line says.
+  for (const m of open) {
+    if (open.filter((o) => o.plain === m.plain).length < 2) continue;
+    const written = ["dose", "frequency", "route", "duration", "composition"]
+      .map((field) => facts.find((f) => f.entityKey === m.key && f.field === field)?.value)
+      .filter(Boolean);
+    m.name = `${m.plain} (${written.length ? written.join(", ") : "nothing else written"})`;
+  }
+  open.forEach((m, i) => {
+    if (open.findIndex((o) => o.name === m.name) !== i) m.name = `${m.name} (line ${i + 1})`;
+  });
+  return open;
 }
 
 /** Moves an existing medicine row to the list its new role needs, keeping the shared details. */
