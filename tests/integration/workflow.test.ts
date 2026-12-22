@@ -189,6 +189,8 @@ describe.skipIf(!hasTestDb)("external submission tracking (test database)", () =
   it("lets only coordinators record submissions and acknowledgements", async () => {
     const u = await users();
     const id = await approvedCase(u.pharmacist, u.hod);
+    // Approved six hours ago, so the submission and acknowledgement times below come after it.
+    await db.adrCase.update({ where: { id }, data: { approvedAt: new Date(Date.now() - 6 * 3600_000) } });
     const input = {
       method: "AMC_EMAIL",
       destination: "AMC, Demo Medical College (fictional)",

@@ -1,6 +1,7 @@
 import "server-only";
 import { ExternalSubmissionMethod } from "@/generated/prisma/enums";
 import { canCoordinate, canViewSubmissions } from "@/lib/domain/access";
+import { formatDateTime } from "@/lib/format";
 import { writeAudit } from "@/server/audit";
 import type { CurrentUser } from "@/server/auth/current-user";
 import { db } from "@/server/db";
@@ -51,6 +52,12 @@ export async function recordSubmission(user: CurrentUser, caseId: string, input:
     const { c, access } = await lockCase(user, caseId, tx);
     if (!access.recordSubmission)
       throw new WorkflowError("Only coordinators can record the submission of approved reports.", "FORBIDDEN");
+    // A routine report goes out only after it is approved. The time is entered to the minute, so the approval's
+    // own minute still counts (India is a whole number of minutes ahead of UTC, so the minutes line up).
+    if (c.approvedAt && data.submittedAt.getTime() < Math.floor(c.approvedAt.getTime() / 60_000) * 60_000)
+      throw new WorkflowError(
+        `The time it was sent cannot be earlier than its approval (${formatDateTime(c.approvedAt)}).`,
+      );
     await tx.externalSubmission.create({ data: { caseId: c.id, kind: "ROUTINE", ...data, recordedById: user.id } });
     await tx.adrCase.update({
       where: { id: c.id },

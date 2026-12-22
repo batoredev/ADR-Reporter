@@ -55,6 +55,8 @@ describe.skipIf(!hasTestDb)("the same action sent at the same moment (test datab
 
     await onlyOneWins([1, 2, 3].map(() => () => approveCase(hod, id)));
     expect(await db.caseVersion.count({ where: { caseId: id, reason: "APPROVED" } })).toBe(1);
+    // Approved six hours ago, so the submission and acknowledgement times below come after it.
+    await db.adrCase.update({ where: { id }, data: { approvedAt: new Date(Date.now() - 6 * 3600_000) } });
 
     const sent = { method: "AMC_EMAIL", destination: "Fictional AMC", submittedAt: hoursAgo(3) };
     await onlyOneWins([1, 2, 3].map(() => () => recordSubmission(amc, id, sent)));
