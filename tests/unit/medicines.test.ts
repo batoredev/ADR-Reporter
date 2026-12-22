@@ -33,6 +33,14 @@ describe("two names of one medicine that tell two products", () => {
     ["Cefixime 100 mg tablet", "Cefixime 100 mg dispersible tablet", "kind"],
     ["Ondansetron 4 mg", "Ondansetron MD 4 mg", "kind"],
     ["Paracetamol 120 mg/5 mL", "Paracetamol 120 mg/mL", "strength"],
+    // The same concentration written another way is still kept apart: only every detail the same is one product.
+    ["Paracetamol 125 mg/5 ml", "Paracetamol 250 mg/10 ml", "strength"],
+    ["Amoxicillin 0.25 g/5 ml", "Amoxicillin 125 mg/2.5 ml", "strength"],
+    // Units and decimal points are part of the strength.
+    ["Folic acid .5 mg", "Folic acid 5 mg", "strength"],
+    ["Cyanocobalamin 5 µg", "Cyanocobalamin 5 g", "strength"],
+    ["Cyanocobalamin 5 μg", "Cyanocobalamin 5 mg", "strength"],
+    ["Adrenaline 1:1000", "Adrenaline 1:10000", "strength"],
     ["Amoxicillin 250 mg", "Amoxicillin 250 mg/5 ml", "strength"],
     ["Insulin 100 IU/mL", "Insulin 100 mg/mL", "strength"],
     ["Amoxicillin 500 mg + Clavulanate 125 mg", "Amoxicillin 125 mg + Clavulanate 500 mg", "strength"],
@@ -40,8 +48,10 @@ describe("two names of one medicine that tell two products", () => {
     ["Metoprolol 50 mg", "Metoprolol succinate 50 mg", null],
     ["Augmentin 625", "Augmentin 625 Duo (Amoxicillin 500 mg + Clavulanate 125 mg)", null],
     // The same product written another way.
-    ["Paracetamol 125 mg/5 ml", "Paracetamol 250 mg/10 ml", null],
     ["Amoxicillin 250mg/5ml", "Amoxicillin 250 mg per 5 ml", null],
+    ["Amoxicillin 0.25 g/5 ml", "Amoxicillin 250 mg/5 mL", null],
+    ["Folic acid 0.5 mg", "Folic acid .5 mg", null],
+    ["Cyanocobalamin 500 µg", "Cyanocobalamin 500 mcg", null],
     ["Syp Amoxicillin 250 mg", "Amoxicillin 250 mg/5 ml oral suspension", null],
     ["Ciprofloxacin 0.3% w/v eye drops", "Ciprofloxacin eye drops 0.3%", null],
     ["Ciplox eye/ear drops", "Ciprofloxacin eye drops 0.3%", null],

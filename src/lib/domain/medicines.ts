@@ -121,6 +121,9 @@ const SALTS = new Set(
 export const plainMicrograms = (text: string) =>
   text.replace(/(?<![a-z])(?:[\u00b5\u03bc]g|ug|mcgs|micrograms?)(?![a-z])/gi, "mcg");
 
+/** Amounts in one spelling: micrograms as "mcg", and ".5 mg" as "0.5 mg" (else it is read as 5 mg). */
+const plainAmounts = (text: string) => plainMicrograms(text).replace(/(?<![\w.])\.(\d)/g, "0.$1");
+
 /**
  * The words of a name. A hyphen or digit only separates the strength or variant: "Pan-40", "Dolo650", "Telma AM40",
  * "Telma H40" (but "vitamin B12"). "C Flox" and "G Flox" are names of their own.
@@ -517,7 +520,7 @@ const saltsOf = (name: string) =>
     .map((w) => SALT_SPELLING[w] ?? w);
 /** Every strength in a name, in milligrams where it is a weight: "Dolo650", "1 g", "500 mg + 62.5 mg". */
 function amountsOf(name: string): number[] {
-  const text = plainMicrograms(name)
+  const text = plainAmounts(name)
     .toLowerCase()
     // "10 tablets", "15's", "1-0-1" and "per 5 ml" are no strength; nor is the number of "B12".
     .replace(/\d+\s*(?:'s\b|x\s*\d+|tab\w*|cap\w*|strips?|sachets?|doses?|md\b|pieces|pcs)/g, " ")
@@ -550,15 +553,17 @@ const detailsOf = (rules: [RegExp, string][], name: string) =>
   new Set(rules.flatMap(([words, detail]) => (words.test(name.toLowerCase()) ? [detail] : [])));
 const shareNone = (x: Set<string>, y: Set<string>) => x.size > 0 && y.size > 0 && ![...x].some((d) => y.has(d));
 
-/** A strength as written: how much, in what, and per what ("120 mg/5 ml" is 24 mg in each ml). */
+/** A strength as written: how much, in what, and per what ("120 mg/5 ml": 120 mg in 5 ml). */
 interface Measure {
   unit: "mass" | "iu" | "percent";
   per: "volume" | "weight" | "dose" | null;
-  /** In milligrams, or units; per ml or per g when it is per a volume or a weight. */
+  /** In milligrams, or units. */
   amount: number;
+  /** In ml or g, when it is per a volume or a weight ("/5 ml" is 5, "/ml" is 1). */
+  each: number;
 }
 function measuresOf(name: string): Measure[] {
-  const text = plainMicrograms(name)
+  const text = plainAmounts(name)
     .toLowerCase()
     .replace(/\bunits?\b/g, "iu");
   return [
@@ -572,7 +577,8 @@ function measuresOf(name: string): Measure[] {
     return {
       unit: unit === "iu" ? "iu" : unit === "%" ? "percent" : "mass",
       per: !per ? null : /^(?:ml|l)$/.test(per) ? "volume" : /^gm?$/.test(per) ? "weight" : "dose",
-      amount: (Number(value) * scale) / (per && !/^(?:doses?|puffs?|sprays?|actuations?|drops?)$/.test(per) ? each : 1),
+      amount: Number(value) * scale,
+      each: per && !/^(?:doses?|puffs?|sprays?|actuations?|drops?)$/.test(per) ? each : 1,
     };
   });
 }
@@ -581,7 +587,8 @@ const LIQUID = new Set(["syrup", "eye or ear drops", "nasal spray", "injection"]
 const nearly = (n: number, m: number) => Math.abs(n - m) <= 1e-6 * Math.max(1, Math.abs(n), Math.abs(m));
 /**
  * A difference in how strong the two are that their amounts alone do not show: another unit ("100 IU/ml", "100
- * mg/ml"), another amount in each ml ("120 mg/5 ml", "120 mg/ml"), a liquid and a tablet ("250 mg/5 ml", "250 mg"), or
+ * mg/ml"), another amount in another volume ("120 mg/5 ml", "120 mg/ml"; also "125 mg/5 ml" and "250 mg/10 ml": two
+ * products are one only when every detail is the same, so the same ratio written otherwise is kept apart), a liquid and a tablet ("250 mg/5 ml", "250 mg"), or
  * the amounts of a combination the other way round. True or false when it can tell, undefined when it cannot.
  */
 function strengthDiffers(a: string, b: string): boolean | undefined {
@@ -593,9 +600,9 @@ function strengthDiffers(a: string, b: string): boolean | undefined {
     ms.some((m) => m.per === "volume") ? "volume" : ms.some((m) => m.per === "dose") ? "dose" : null;
   const [s, t] = [basis(x), basis(y)];
   if (s === "volume" && t === "volume") {
-    const each = (ms: Measure[]) => ms.filter((m) => m.per === "volume").map((m) => m.amount);
+    const each = (ms: Measure[]) => ms.filter((m) => m.per === "volume");
     const [few, many] = [each(x), each(y)].sort((p, q) => p.length - q.length);
-    return !few.every((n) => many.some((m) => nearly(n, m)));
+    return !few.every((n) => many.some((m) => nearly(n.amount, m.amount) && nearly(n.each, m.each)));
   }
   if ((s === "volume" && t === "dose") || (s === "dose" && t === "volume")) return true;
   if ((s === "volume" && !t) || (!s && t === "volume")) {
