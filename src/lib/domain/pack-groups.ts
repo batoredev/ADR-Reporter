@@ -295,18 +295,23 @@ export interface MergedRow {
   lost: { field: string; value: string }[];
 }
 /**
- * Two names of one medicine with the same wording after the medicine's own word, which may be a brand, the generic name
- * or a misspelling of either ("Crocin 500 mg", "Paracetamol 500 mg"). Numbers, units and the signs / + % must be the
- * same and in the same order ("120 mg/5 mL" is not "120 mg/mL", "100 IU/mL" not "100 mg/mL"); other words may differ
- * by a slip only.
+ * Two names worded the same but for slips in the spelling of a word ("Amoxycillin 500 mg", "Amoxicillin 500 mg"). Every
+ * number, unit and sign / + % must be the same and in the same order ("120 mg/5 mL" is not "120 mg/mL", "5% Dextrose"
+ * not "25% Dextrose"), and a brand is not the generic name ("Crocin 500 mg" is not "Paracetamol 500 mg").
  */
 function sameWording(a: string, b: string) {
-  const words = (name: string) => (name.toLowerCase().match(/[a-z]+|\d+(?:\.\d+)?|[/+%]/g) ?? []).slice(1);
+  // Letters of any script ("µg" is not "g"), numbers with their decimal point (".5" is not "5") and every sign but
+  // the separators , ; ( ) [ ] and a full stop outside a number ("5-10 mg" is not "5 10 mg", "1:1000" not "1 1000").
+  const words = (name: string) =>
+    name
+      .normalize("NFKC")
+      .toLowerCase()
+      .match(/\p{L}+|\d*\.\d+|\d+|[^\s\p{L}\d.,;()[\]]/gu) ?? [];
   const [x, y] = [words(a), words(b)];
   // The two entries already name one medicine, so a slip is measured as in looksAlike, recognised spellings included.
   const slip = (v: string, w: string) => {
     const length = Math.min(v.length, w.length);
-    return /^[a-z]+$/.test(v) && /^[a-z]+$/.test(w) && length >= 5 && slipDistance(v, w) <= (length >= 7 ? 2 : 1);
+    return /^\p{L}+$/u.test(v) && /^\p{L}+$/u.test(w) && length >= 5 && slipDistance(v, w) <= (length >= 7 ? 2 : 1);
   };
   return x.length === y.length && x.every((w, i) => w === y[i] || slip(w, y[i]));
 }
@@ -326,6 +331,10 @@ export function mergeDuplicateRows(
 ): MergedRow[] {
   const merged: MergedRow[] = [];
   const kept = new Map<string, Row[]>();
+  const listOf = new Map<Row, string>();
+  const approx = (value: unknown) =>
+    Boolean(value && typeof value === "object" && (value as { approx?: unknown }).approx);
+  const unknown = (row: Row) => [...new Set(row.unknownFields ?? [])].sort().join("|");
   for (const list of ["suspectedMedicines", "concomitantProducts"] as const) {
     const rows = values[list] as unknown as Row[];
     for (let i = 0; i < rows.length; i++) {
@@ -338,10 +347,14 @@ export function mergeDuplicateRows(
         if (confirmed(key)) return true;
         if (typed(other) && typed(row))
           return (
+            listOf.get(other) === list &&
+            !differentProducts(other.name, row.name) &&
             sameWording(other.name, row.name) &&
             Boolean(other.ongoing) === Boolean(row.ongoing) &&
+            unknown(other) === unknown(row) &&
             Object.keys(row).every((field) => {
               if (NOT_COMPARED.has(field) || !(field in other)) return true;
+              if (approx(other[field]) !== approx(row[field])) return false;
               const [a, b] = [textOf(other[field]), textOf(row[field])];
               return a === b || (Boolean(a) && Boolean(b) && same(field, a, b));
             })
@@ -355,6 +368,7 @@ export function mergeDuplicateRows(
         });
       });
       if (!target) {
+        listOf.set(row, list);
         kept.set(key, [...earlier, row]);
         continue;
       }

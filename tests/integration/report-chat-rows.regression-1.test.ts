@@ -53,6 +53,15 @@ describe.skipIf(!hasTestDb)("medicines the reporter typed into the form are not 
     ["Amoxicillin 500 mg + Clavulanate 125 mg", "Amoxicillin 125 mg + Clavulanate 500 mg"],
     ["Paracetamol 120 mg/5 mL", "Paracetamol 120 mg/mL"],
     ["Insulin 100 IU/mL", "Insulin 100 mg/mL"],
+    // ISSUE-014: a leading number was not compared, and a brand was taken for its generic name.
+    ["5% Dextrose", "25% Dextrose"],
+    ["Crocin 500 mg", "Dolo 500 mg"],
+    ["Crocin 500 mg", "Paracetamol 500 mg"],
+    // Units in other scripts, leading decimals, ranges and ratios are part of the name.
+    ["Fentanyl 50 µg", "Fentanyl 50 g"],
+    ["Clonazepam .5 mg", "Clonazepam 5 mg"],
+    ["Prednisolone 5-10 mg", "Prednisolone 5 10 mg"],
+    ["Adrenaline 1:1000", "Adrenaline 1 1000"],
   ])("keeps %s and %s as two entries, with the listed-twice warning", async (a, b) => {
     const { view, rows } = await afterPatientAnswer([{ name: a }, { name: b }]);
     expect(rows.map((r) => r.name)).toEqual([a, b]);
@@ -68,6 +77,17 @@ describe.skipIf(!hasTestDb)("medicines the reporter typed into the form are not 
       ["Paracetamol 500 mg", "2024-01-01", ""],
       ["Paracetamol 500 mg", "", "2025-12-10"],
     ]);
+  });
+
+  it.each([
+    [
+      { name: "Paracetamol 500 mg", startDate: date("2025-12") },
+      { name: "Paracetamol 500 mg", startDate: { value: "2025-12", approx: true } },
+    ],
+    [{ name: "Paracetamol 500 mg" }, { name: "Paracetamol 500 mg", unknownFields: ["frequency"] }],
+  ])("keeps an entry apart from one that differs only in what is approximate or not known: %o", async (a, b) => {
+    const { rows } = await afterPatientAnswer([a, b]);
+    expect(rows).toHaveLength(2);
   });
 
   it.each([

@@ -954,10 +954,18 @@ describe.skipIf(!hasTestDb)("report assistant: several photos of one medicine", 
     }
   }, 60_000);
 
-  it("tidies a draft that already has one medicine twice", async () => {
+  // ISSUE-014: two entries the reporter typed are joined only when they are the same entry; a brand and its generic
+  // name stay two, told by the "listed twice" warning; the pack's batch is not guessed onto either, but shown to check.
+  it("keeps a brand and its generic name typed into the draft as two entries, and says the medicine is listed twice", async () => {
     const { user, id } = await setup(["Crocin 500 mg", "Paracetamol 500 mg"]);
     await show(user, id, ["pack", { name: "Crocin 500 mg", batchLot: "PX22014" }]);
-    expect(await medicines(user, id)).toHaveLength(1);
-    expect((await suspect(user, id)).batchLot).toBe("PX22014");
+    const { c } = await loadCase(user, id);
+    expect(c.suspectedMedicines.map((m) => [m.name, m.batchLot ?? ""])).toEqual([
+      ["Crocin 500 mg", ""],
+      ["Paracetamol 500 mg", ""],
+    ]);
+    const view = await getReportChat(user, id);
+    expect(view.completeness.warnings.some((w) => w.message.includes("is listed twice"))).toBe(true);
+    expect(JSON.stringify(view.summary)).toMatch(/PX22014.{1,4} from pack-\d+\.png, page 1 could not be used/);
   }, 60_000);
 });
