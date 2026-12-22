@@ -392,6 +392,15 @@ export async function processChatJob(caseId?: string, user?: CurrentUser) {
   }
 }
 
+/** A reading that ended after its page had gone to another server: kept for the record, used nowhere. */
+const LATE_READING = "Read again after this reading ran out of time. Not used.";
+
+/**
+ * Reads one page and puts what it says into the report: two steps, each done once. A page is SUCCEEDED with its
+ * reading as soon as it is read, and keeps its claim until the report is filled from it. A server that stops in
+ * between leaves a read page whose claim runs out: the next server fills the report from that reading and does not
+ * read the page again. Reading and filling share the page's tries.
+ */
 async function readNextPage(caseId?: string) {
   const token = randomUUID();
   const now = new Date();
@@ -407,16 +416,35 @@ async function readNextPage(caseId?: string) {
       data: { status: "FAILED", leaseUntil: null, leaseToken: null, errorMessage: PAGE_MESSAGES.FAILED },
       select: { caseId: true, documentId: true, requestedById: true },
     });
+    // A read page whose filling failed on its last try keeps its reading; the report takes it up on its next change.
+    const notFilled = await tx.documentExtractionJob.updateManyAndReturn({
+      where: {
+        ...(caseId ? { caseId } : {}),
+        status: "SUCCEEDED",
+        leaseToken: { not: null },
+        leaseUntil: { lt: now },
+        attempts: { gte: MAX_READ_ATTEMPTS },
+      },
+      data: { leaseUntil: null, leaseToken: null },
+      select: { id: true },
+    });
+    if (notFilled.length) console.error("A read page could not be put into the report", notFilled);
     const rows = await tx.$queryRaw<
-      { id: string }[]
-    >`SELECT j.id FROM "DocumentExtractionJob" j JOIN "AdrCase" c ON c.id=j."caseId"
+      { id: string; status: string }[]
+    >`SELECT j.id, j.status FROM "DocumentExtractionJob" j JOIN "AdrCase" c ON c.id=j."caseId"
       WHERE (${caseId ?? null}::text IS NULL OR j."caseId"=${caseId ?? null}) AND c.status IN ('DRAFT','RETURNED') AND j.attempts<${MAX_READ_ATTEMPTS}
-      AND ((j.status='QUEUED' AND j."nextAttemptAt"<=${now}) OR (j.status='RUNNING' AND j."leaseUntil"<${now}))
+      AND ((j.status='QUEUED' AND j."nextAttemptAt"<=${now}) OR (j.status='RUNNING' AND j."leaseUntil"<${now})
+        OR (j.status='SUCCEEDED' AND j."leaseToken" IS NOT NULL AND j."leaseUntil"<${now}))
       ORDER BY j."createdAt",j."pageNumber" FOR UPDATE OF j SKIP LOCKED LIMIT 1`;
     const job = rows[0]
       ? await tx.documentExtractionJob.update({
           where: { id: rows[0].id },
-          data: { status: "RUNNING", attempts: { increment: 1 }, leaseToken: token, leaseUntil: leaseEnd() },
+          data: {
+            ...(rows[0].status === "SUCCEEDED" ? {} : { status: "RUNNING" }),
+            attempts: { increment: 1 },
+            leaseToken: token,
+            leaseUntil: leaseEnd(),
+          },
           include: { document: { select: { mimeType: true, originalName: true, pageCount: true } } },
         })
       : null;
@@ -430,6 +458,8 @@ async function readNextPage(caseId?: string) {
       where: { id: job.id, leaseToken: token, status: "RUNNING" },
       data: { ...data, leaseToken: null, leaseUntil: null },
     });
+  /** Read already, the report still to be filled from it. */
+  let filling = job.status === "SUCCEEDED";
   // A reading can take minutes. The claim is renewed while it runs, so a slow reading keeps its page and a page whose
   // server stopped is free again soon.
   const signOfLife = setInterval(() => {
@@ -440,35 +470,62 @@ async function readNextPage(caseId?: string) {
   try {
     const actor = await activeUserById(job.requestedById);
     if (!actor) throw new WorkflowError("The upload owner is no longer active.");
-    const isPdf = job.document.mimeType === "application/pdf";
-    const page = isPdf
-      ? await db.documentPage.findUnique({
-          where: { documentId_pageNumber: { documentId: job.documentId, pageNumber: job.pageNumber } },
-        })
-      : null;
-    if (isPdf && !page) {
-      // Queued without its picture (by an earlier version): the browser prepares it first.
-      await finish({ status: "WAITING_PAGES", attempts: 0 });
+    if (!filling) {
+      const isPdf = job.document.mimeType === "application/pdf";
+      const page = isPdf
+        ? await db.documentPage.findUnique({
+            where: { documentId_pageNumber: { documentId: job.documentId, pageNumber: job.pageNumber } },
+          })
+        : null;
+      if (isPdf && !page) {
+        // Queued without its picture (by an earlier version): the browser prepares it first.
+        await finish({ status: "WAITING_PAGES", attempts: 0 });
+        return { processed: true };
+      }
+      const run = await runExtraction(actor, job.caseId, job.documentId, {
+        extended: true,
+        ...(page
+          ? { page: { bytes: new Uint8Array(await readStoredFile(page.storageKey)), pageNumber: job.pageNumber } }
+          : {}),
+      });
+      // Saved with its page before the report is filled, and the page stays claimed until it is.
+      const read = await db.documentExtractionJob.updateMany({
+        where: { id: job.id, leaseToken: token, status: "RUNNING" },
+        data: { status: "SUCCEEDED", runId: run.runId, errorMessage: null },
+      });
+      if (!read.count) {
+        // The page went to another server while this one read it: that server's reading is the one used.
+        await db.extractionRun.update({
+          where: { id: run.runId },
+          data: { status: "FAILED", errorMessage: LATE_READING },
+        });
+        return { processed: true };
+      }
+      filling = true;
+    }
+    // The details go straight into the report; the reporter confirms the whole report once before submitting.
+    await fillAfterReading(
+      actor,
+      job.caseId,
+      job.id,
+      job.document.originalName,
+      job.pageNumber,
+      job.document.pageCount,
+    );
+    await db.documentExtractionJob.updateMany({
+      where: { id: job.id, leaseToken: token },
+      data: { leaseToken: null, leaseUntil: null },
+    });
+  } catch (error) {
+    if (filling) {
+      // Read and kept: filling the report from it is tried again shortly.
+      console.error("Filling the report after reading failed", error);
+      await db.documentExtractionJob.updateMany({
+        where: { id: job.id, leaseToken: token },
+        data: { leaseUntil: new Date(Date.now() + 20_000) },
+      });
       return { processed: true };
     }
-    const run = await runExtraction(actor, job.caseId, job.documentId, {
-      extended: true,
-      ...(page
-        ? { page: { bytes: new Uint8Array(await readStoredFile(page.storageKey)), pageNumber: job.pageNumber } }
-        : {}),
-    });
-    const done = await finish({ status: "SUCCEEDED", runId: run.runId, errorMessage: null });
-    // The details go straight into the report; the reporter confirms the whole report once before submitting.
-    if (done.count)
-      await fillAfterReading(
-        actor,
-        job.caseId,
-        job.id,
-        job.document.originalName,
-        job.pageNumber,
-        job.document.pageCount,
-      ).catch((error) => console.error("Filling the report after reading failed", error));
-  } catch (error) {
     if (!(error instanceof WorkflowError)) console.error("Reading a page failed", error);
     const reason = error instanceof ReadingFailedError ? error.reason : "TEMPORARY";
     await finish(
