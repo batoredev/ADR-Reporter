@@ -339,10 +339,12 @@ export function caseFieldsFromForm(v: CaseFormValues) {
   const death = dateOut(v.deathDate);
   const criteria = v.seriousnessCriteria;
   const seriousAnswer = unless(u, "seriousAnswer", v.seriousAnswer || null);
+  const outcome = unless(u, "outcome", v.outcome || null);
   return {
     patientInitials: n(v.patientInitials)?.toUpperCase() ?? null,
     ageValue: v.ageValue ? Number(v.ageValue) : null,
-    ageUnit: v.ageValue ? v.ageUnit || "YEARS" : null,
+    // Never taken as years: "3" could be months. A missing unit is asked for (completeness).
+    ageUnit: v.ageValue ? v.ageUnit || null : null,
     dateOfBirth: dob.value,
     dateOfBirthApprox: dob.approx,
     gender: unless(u, "gender", v.gender || null),
@@ -361,10 +363,10 @@ export function caseFieldsFromForm(v: CaseFormValues) {
     seriousnessCriteria: criteria,
     deathDate: criteria.includes("DEATH") ? death.value : null,
     deathDateApprox: criteria.includes("DEATH") ? death.approx : false,
-    outcome: unless(u, "outcome", v.outcome || null),
+    outcome,
     additionalInformation: n(v.additionalInformation),
     unknownFields: u,
-    isPotentiallySerious: isPotentiallySerious(seriousAnswer, criteria),
+    isPotentiallySerious: isPotentiallySerious(seriousAnswer, criteria, outcome),
   };
 }
 

@@ -6,7 +6,7 @@ import type { CurrentUser } from "@/server/auth/current-user";
 import { db } from "@/server/db";
 import { ddmmyyyy, generatePvpiPdf } from "@/server/pdf/pvpi-form";
 import { readStoredFile } from "@/server/storage";
-import { loadCase } from "@/server/workflow/cases";
+import { documentsLeftOut, loadCase } from "@/server/workflow/cases";
 import { WorkflowError } from "@/server/workflow/errors";
 import { file } from "./http";
 
@@ -65,9 +65,11 @@ export async function casePdf(user: CurrentUser, caseId: string, requested: stri
 
 /** An uploaded document, served only to people who may view the case. */
 export async function caseDocument(user: CurrentUser, caseId: string, documentId: string) {
-  await loadCase(user, caseId);
+  const { c } = await loadCase(user, caseId);
   const doc = await db.uploadedDocument.findFirst({ where: { id: documentId, caseId } });
-  if (!doc) throw new WorkflowError("Document not found.", "NOT_FOUND");
+  // A photo left out as another patient's is served only to the reporter who left it out.
+  if (!doc || (user.id !== c.reporterId && (await documentsLeftOut(db, caseId)).has(doc.id)))
+    throw new WorkflowError("Document not found.", "NOT_FOUND");
   return file(await readStoredFile(doc.storageKey), doc.mimeType, doc.originalName, {
     "Content-Security-Policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; object-src 'self'",
   });

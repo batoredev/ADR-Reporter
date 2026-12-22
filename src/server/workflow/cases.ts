@@ -10,7 +10,9 @@ import {
   type CaseFormValues,
 } from "@/lib/domain/case-form";
 import { changedPaths } from "@/lib/domain/case-fields";
-import { assessCompleteness } from "@/lib/domain/completeness";
+import { assessCompleteness, type Finding } from "@/lib/domain/completeness";
+import { PAGE_MESSAGES } from "@/lib/domain/page-messages";
+import { chatState } from "@/lib/domain/report-chat";
 import { canReport } from "@/lib/domain/access";
 import { formatCaseNumber } from "@/lib/domain/labels";
 import { buildCaseSnapshot, caseSnapshotInclude } from "@/lib/domain/snapshot";
@@ -186,6 +188,60 @@ export async function saveDraft(
   });
 }
 
+/**
+ * Documents the reporter left out as another patient's: read, then skipped (only a page read successfully has a
+ * reading, so a skipped page with one was left out, not abandoned unread). Only their reporter may still see them.
+ */
+export async function documentsLeftOut(client: Tx, caseId: string) {
+  const jobs = await client.documentExtractionJob.findMany({
+    where: { caseId, status: "FAILED", errorMessage: PAGE_MESSAGES.SKIPPED, runId: { not: null } },
+    select: { documentId: true },
+  });
+  return new Set(jobs.map((j) => j.documentId));
+}
+
+/**
+ * Photos the report cannot be submitted with: one still being read (its details would be missing), or one showing
+ * another patient's initials that the reporter has neither confirmed nor left out (two patients would be mixed).
+ */
+export async function photosBlockingSubmit(client: Tx, caseId: string): Promise<Finding[]> {
+  const [jobs, chat] = await Promise.all([
+    client.documentExtractionJob.findMany({
+      where: { caseId },
+      orderBy: [{ createdAt: "asc" }, { pageNumber: "asc" }],
+      select: { documentId: true, status: true, document: { select: { originalName: true } } },
+    }),
+    client.reportChat.findUnique({ where: { caseId }, select: { state: true } }),
+  ]);
+  const state = chatState(chat?.state);
+  const names = new Map(jobs.map((j) => [j.documentId, j.document.originalName]));
+  const reading = new Set(
+    jobs.filter((j) => ["WAITING_PAGES", "QUEUED", "RUNNING"].includes(j.status)).map((j) => j.documentId),
+  );
+  const read = new Set(jobs.filter((j) => j.status === "SUCCEEDED").map((j) => j.documentId));
+  const held = new Set(
+    state.notes.flatMap((n) =>
+      n.kind === "HELD" &&
+      n.documentId &&
+      read.has(n.documentId) &&
+      !reading.has(n.documentId) &&
+      !state.identityConfirmed.includes(n.documentId)
+        ? [n.documentId]
+        : [],
+    ),
+  );
+  return [
+    ...[...reading].map((id) => ({
+      path: "documents",
+      message: `${names.get(id)} is still being read. Wait for it, or skip it in the Files tab of the chat`,
+    })),
+    ...[...held].map((id) => ({
+      path: "documents",
+      message: `${names.get(id)} shows other patient initials. In the chat, confirm it is the same patient or leave it out`,
+    })),
+  ];
+}
+
 export async function submitCase(
   user: CurrentUser,
   caseId: string,
@@ -201,6 +257,9 @@ export async function submitCase(
     const check = assessCompleteness(toFormValues(c), profile);
     if (!check.ready)
       throw new WorkflowError(`Mandatory information is missing: ${check.missing.map((m) => m.message).join("; ")}.`);
+    const photos = await photosBlockingSubmit(tx, c.id);
+    if (photos.length)
+      throw new WorkflowError(`Before submitting: ${photos.map((m) => m.message).join("; ")}.`, "CONFLICT");
 
     const resubmission = c.status === "RETURNED";
     const versionNo = c.currentVersion + 1;

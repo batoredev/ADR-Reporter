@@ -671,6 +671,7 @@ function ChatSession({ id }: { id: string }) {
                 review={data.summary}
                 busy={disabled}
                 onBelongs={(documentId) => void act("belongs", () => actions.chatDocumentBelongs(id, documentId))}
+                onLeaveOut={(documentId) => void act("skip-document", () => actions.chatSkipDocument(id, documentId))}
               />
               <ReportSoFar review={data.summary} />
             </WorkspaceTabPanel>

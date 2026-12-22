@@ -27,9 +27,30 @@ describe("two names of one medicine that tell two products", () => {
     ["Metoprolol tartrate 50 mg", "Metoprolol succinate 50 mg", "salt"],
     ["Dolo 500", "Dolo 650", "strength"],
     ["Amoxicillin 500 mg + Clavulanate 125 mg", "Amoxicillin 500 mg + Clavulanate 62.5 mg", "strength"],
+    // Where it goes, what it is made as, and how much there is in what.
+    ["Ciprofloxacin eye drops 0.3%", "Ciprofloxacin ear drops 0.3%", "form"],
+    ["Diclofenac 1% gel", "Diclofenac 1% cream", "form"],
+    ["Cefixime 100 mg tablet", "Cefixime 100 mg dispersible tablet", "kind"],
+    ["Ondansetron 4 mg", "Ondansetron MD 4 mg", "kind"],
+    ["Paracetamol 120 mg/5 mL", "Paracetamol 120 mg/mL", "strength"],
+    ["Amoxicillin 250 mg", "Amoxicillin 250 mg/5 ml", "strength"],
+    ["Insulin 100 IU/mL", "Insulin 100 mg/mL", "strength"],
+    ["Amoxicillin 500 mg + Clavulanate 125 mg", "Amoxicillin 125 mg + Clavulanate 500 mg", "strength"],
     // What only one name leaves out is no difference.
     ["Metoprolol 50 mg", "Metoprolol succinate 50 mg", null],
     ["Augmentin 625", "Augmentin 625 Duo (Amoxicillin 500 mg + Clavulanate 125 mg)", null],
+    // The same product written another way.
+    ["Paracetamol 125 mg/5 ml", "Paracetamol 250 mg/10 ml", null],
+    ["Amoxicillin 250mg/5ml", "Amoxicillin 250 mg per 5 ml", null],
+    ["Syp Amoxicillin 250 mg", "Amoxicillin 250 mg/5 ml oral suspension", null],
+    ["Ciprofloxacin 0.3% w/v eye drops", "Ciprofloxacin eye drops 0.3%", null],
+    ["Ciplox eye/ear drops", "Ciprofloxacin eye drops 0.3%", null],
+    ["Insulin 100 IU/ml", "Insulin 100 units/mL", null],
+    ["Cefixime 200 mg tablets", "Cefixime 200 mg film coated tablets", null],
+    ["Methylcobalamin 1500 mcg", "Methylcobalamin 1.5 mg", null],
+    ["Amoxicillin 500 mg + Clavulanate 125 mg", "Clavulanate 125 mg + Amoxicillin 500 mg", null],
+    ["Salbutamol 100 mcg/puff", "Salbutamol inhaler 100 mcg per actuation", null],
+    ["Diclofenac gel", "Diclofenac 1% w/w gel", null],
   ] as const)("%s and %s: %s", (a, b, reason) => {
     expect(productDifference(a, b)).toBe(reason);
     expect(productDifference(b, a)).toBe(reason);
@@ -50,6 +71,11 @@ describe("recognising the same medicine", () => {
     expect(medicineKey("Crocin")).toBe("paracetamol");
     expect(medicineKey("Fluticasone propionate nasal spray 50 mcg")).toBe("fluticasone");
     expect(medicineKey("Amlodipine besylate 5 mg")).toBe("amlodipine");
+    // What a strength is measured in is no ingredient.
+    expect(medicineKey("Ciprofloxacin 0.3% w/v eye drops")).toBe("ciprofloxacin");
+    expect(medicineKey("Diclofenac 1% w/w gel")).toBe("diclofenac");
+    expect(medicineKey("Salbutamol 100 mcg/puff")).toBe("salbutamol");
+    expect(medicineKey("Salbutamol inhaler 100 mcg per actuation")).toBe("salbutamol");
   });
   it("keeps combination products as their own medicine", () => {
     expect(medicineKey("Augmentin 625 mg")).toBe("amoxicillin+clavulanate");

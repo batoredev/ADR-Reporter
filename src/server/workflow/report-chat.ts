@@ -2968,13 +2968,25 @@ export async function confirmDocumentBelongs(user: CurrentUser, caseId: string, 
   return getReportChat(user, caseId);
 }
 
-/** Stops waiting for a document that cannot be prepared or read; pages already read are kept. */
+/**
+ * Stops waiting for a document that cannot be prepared or read; pages already read are kept. A document held
+ * because it shows another patient's initials is left out whole: nothing read from it is used, the file is kept.
+ */
 export async function skipChatDocument(user: CurrentUser, caseId: string, documentId: string) {
-  await db.$transaction(async (tx) => {
+  const leftOut = await db.$transaction(async (tx) => {
     const { access } = await lockCase(user, caseId, tx);
     if (!access.edit) throw new WorkflowError("This report can no longer be edited.", "FORBIDDEN");
+    const chat = await tx.reportChat.findUnique({ where: { caseId }, select: { state: true } });
+    const state = chatState(chat?.state);
+    const held =
+      !state.identityConfirmed.includes(documentId) &&
+      state.notes.some((n) => n.kind === "HELD" && n.documentId === documentId);
     const result = await tx.documentExtractionJob.updateMany({
-      where: { caseId, documentId, status: { in: ["WAITING_PAGES", "QUEUED", "RUNNING", "FAILED"] } },
+      where: {
+        caseId,
+        documentId,
+        status: { in: ["WAITING_PAGES", "QUEUED", "RUNNING", "FAILED", ...(held ? (["SUCCEEDED"] as const) : [])] },
+      },
       data: {
         status: "FAILED",
         attempts: MAX_READ_ATTEMPTS,
@@ -2990,14 +3002,22 @@ export async function skipChatDocument(user: CurrentUser, caseId: string, docume
         actorId: user.id,
         caseId,
         action: "CHAT_DOCUMENT_SKIPPED",
-        details: { documentId },
+        details: { documentId, ...(held ? { otherPatient: true } : {}) },
       },
       tx,
     );
+    return held
+      ? ((await tx.uploadedDocument.findFirst({ where: { id: documentId, caseId } }))?.originalName ?? "The document")
+      : null;
   });
   // What waited for these pages is completed now, as it is after a page that could not be read.
   const fill = await autoApply(user, caseId).catch((error) => console.error("Filling the report failed", error));
-  const told = fill ? describeFill(fill) : "";
+  const told = [
+    leftOut ? `You left out ${leftOut}: it is for another patient. Nothing from it is used.` : "",
+    fill ? describeFill(fill) : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
   if (told) {
     const chat = await db.reportChat.findUniqueOrThrow({ where: { caseId } });
     await db.reportChatMessage.create({ data: { chatId: chat.id, role: "SYSTEM", content: told } });

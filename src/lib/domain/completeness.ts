@@ -42,6 +42,9 @@ export function assessCompleteness(
   if (blank(v.patientInitials)) missing.push({ path: "patientInitials", message: "Patient initials" });
   if (blank(v.ageValue) && blank(v.dateOfBirth.value))
     missing.push({ path: "age", message: "Age at onset of reaction, or date of birth" });
+  // "3" could be 3 months or 3 years: an age is known only with its unit.
+  else if (!blank(v.ageValue) && blank(v.ageUnit))
+    missing.push({ path: "age", message: "Unit of the age: years, months, weeks or days" });
   if (blank(v.reactionTerms)) missing.push({ path: "reactionTerms", message: "Reaction term(s)" });
   if (blank(v.reactionStartDate.value))
     missing.push({ path: "reactionStartDate", message: "Date the reaction started" });

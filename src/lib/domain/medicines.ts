@@ -380,6 +380,9 @@ export function medicineKey(name: string): string {
     .toLowerCase()
     // "e/d" (eye drops), "i/v", "s/c" are not two medicines.
     .replace(/\b(?:e\/[do]|i\/[vm]|s\/[cl]|p\/o)\b/g, " ")
+    // What a strength is measured in is no ingredient: "0.3% w/v", "100 mcg/puff", "per actuation".
+    .replace(/\b[wv]\s*\/\s*[wv]\b/g, " ")
+    .replace(/(?:\/|\bper\b)\s*(?:metered\s+)?(?:puffs?|actuations?|doses?|sprays?|drops?)\b/g, " ")
     .replace(/\s*(?:\+|&|\/|\band\b|\bwith\b)\s*/g, " + ")
     .trim();
   const direct = listedName(raw.replace(/[^a-z-]/g, ""));
@@ -499,6 +502,11 @@ const KINDS: [RegExp, string][] = [
   [/(?<![a-z])forte(?![a-z])/i, "forte"],
   [/(?<![a-z])plus(?![a-z])/i, "plus"],
   [/(?<![a-z])(?:kids?|paed\w*|pediatric|junior)(?![a-z])/i, "child"],
+  // Tablets made to be dissolved, melted in the mouth, chewed or fizzed are other products than the plain tablet.
+  [/(?<![a-z])(?:dt|dispersible)(?![a-z])/i, "dispersible"],
+  [/(?<![a-z])(?:md|odt|orodispersible|mouth[\s-]+dissolving)(?![a-z])/i, "mouth"],
+  [/(?<![a-z])chewable(?![a-z])/i, "chewable"],
+  [/(?<![a-z])effervescent(?![a-z])/i, "effervescent"],
 ];
 /** Water in the salt, or the word "acid", does not make another product. */
 const NO_SALT = /^(?:acid|\w*hydrate|anhydrous)$/;
@@ -526,6 +534,85 @@ const brandsOf = (name: string) =>
       .name.toLowerCase()
       .match(/[a-z]+/g) ?? []
   ).filter((w) => BRANDS.has(w));
+/** Where drops go, and what a product for the skin is made as. Two names that share none of these are two products. */
+const SITES: [RegExp, string][] = [
+  [/\b(?:eye|eyes|ophthalmic|e\/d)\b/, "eye"],
+  [/\b(?:ear|ears|otic)\b/, "ear"],
+  [/\bnasal\b/, "nose"],
+];
+const SKIN: [RegExp, string][] = [
+  [/\bgel\b/, "gel"],
+  [/\bcream\b/, "cream"],
+  [/\b(?:ointment|oint)\b/, "ointment"],
+  [/\blotion\b/, "lotion"],
+];
+const detailsOf = (rules: [RegExp, string][], name: string) =>
+  new Set(rules.flatMap(([words, detail]) => (words.test(name.toLowerCase()) ? [detail] : [])));
+const shareNone = (x: Set<string>, y: Set<string>) => x.size > 0 && y.size > 0 && ![...x].some((d) => y.has(d));
+
+/** A strength as written: how much, in what, and per what ("120 mg/5 ml" is 24 mg in each ml). */
+interface Measure {
+  unit: "mass" | "iu" | "percent";
+  per: "volume" | "weight" | "dose" | null;
+  /** In milligrams, or units; per ml or per g when it is per a volume or a weight. */
+  amount: number;
+}
+function measuresOf(name: string): Measure[] {
+  const text = plainMicrograms(name)
+    .toLowerCase()
+    .replace(/\bunits?\b/g, "iu");
+  return [
+    ...text.matchAll(
+      /(?<![\d.])(\d+(?:\.\d+)?)\s*(mg|mcg|gm?|iu|%)(?![a-z])(?:\s*(?:\/|\bper\b)\s*(\d+(?:\.\d+)?)?\s*(ml|l|gm?|doses?|puffs?|sprays?|actuations?|drops?)(?![a-z]))?/g,
+    ),
+  ].map((m) => {
+    const [, value, unit, count, per] = m;
+    const scale = unit === "mcg" ? 0.001 : unit === "g" || unit === "gm" ? 1000 : 1;
+    const each = per === "l" ? 1000 * Number(count || 1) : Number(count || 1);
+    return {
+      unit: unit === "iu" ? "iu" : unit === "%" ? "percent" : "mass",
+      per: !per ? null : /^(?:ml|l)$/.test(per) ? "volume" : /^gm?$/.test(per) ? "weight" : "dose",
+      amount: (Number(value) * scale) / (per && !/^(?:doses?|puffs?|sprays?|actuations?|drops?)$/.test(per) ? each : 1),
+    };
+  });
+}
+/** Forms that are liquids: their strength is often written without "/5 ml" ("Syp. Amoxicillin 250 mg"). */
+const LIQUID = new Set(["syrup", "eye or ear drops", "nasal spray", "injection"]);
+const nearly = (n: number, m: number) => Math.abs(n - m) <= 1e-6 * Math.max(1, Math.abs(n), Math.abs(m));
+/**
+ * A difference in how strong the two are that their amounts alone do not show: another unit ("100 IU/ml", "100
+ * mg/ml"), another amount in each ml ("120 mg/5 ml", "120 mg/ml"), a liquid and a tablet ("250 mg/5 ml", "250 mg"), or
+ * the amounts of a combination the other way round. True or false when it can tell, undefined when it cannot.
+ */
+function strengthDiffers(a: string, b: string): boolean | undefined {
+  const [x, y] = [measuresOf(a), measuresOf(b)];
+  if (!x.length || !y.length) return undefined;
+  const units = (ms: Measure[]) => new Set(ms.map((m) => m.unit));
+  if (shareNone(units(x), units(y))) return true;
+  const basis = (ms: Measure[]) =>
+    ms.some((m) => m.per === "volume") ? "volume" : ms.some((m) => m.per === "dose") ? "dose" : null;
+  const [s, t] = [basis(x), basis(y)];
+  if (s === "volume" && t === "volume") {
+    const each = (ms: Measure[]) => ms.filter((m) => m.per === "volume").map((m) => m.amount);
+    const [few, many] = [each(x), each(y)].sort((p, q) => p.length - q.length);
+    return !few.every((n) => many.some((m) => nearly(n, m)));
+  }
+  if ((s === "volume" && t === "dose") || (s === "dose" && t === "volume")) return true;
+  if ((s === "volume" && !t) || (!s && t === "volume")) {
+    const plain = s ? b : a;
+    if (!LIQUID.has(dosageForm(plain) ?? "")) return true;
+  }
+  // "Amoxicillin 500 mg + Clavulanate 125 mg" and "Amoxicillin 125 mg + Clavulanate 500 mg": the amounts of each part.
+  const parts = (name: string) => name.split("+").map((part) => [medicineKey(part), amountsOf(part)] as const);
+  const [p, q] = [parts(a), parts(b)];
+  if (p.length > 1 && q.length > 1)
+    for (const [key, amounts] of p) {
+      const other = q.find(([k]) => k === key)?.[1];
+      if (amounts.length && other?.length && !amounts.some((n) => other.some((m) => nearly(n, m)))) return true;
+    }
+  return undefined;
+}
+
 /** Forms measured in drops, puffs or a layer on the skin: "Ciplox 500" is not the eye drops. */
 const NOT_IN_MILLIGRAMS = new Set(["eye or ear drops", "nasal spray", "inhaler", "cream or ointment"]);
 /**
@@ -539,6 +626,8 @@ export const differentProducts = (a: string, b: string): boolean => productDiffe
 export function productDifference(a: string, b: string): "form" | "brand" | "kind" | "salt" | "strength" | null {
   const [f, g] = [dosageForm(a), dosageForm(b)];
   if (f && g && f !== g) return "form";
+  if (shareNone(detailsOf(SITES, a), detailsOf(SITES, b)) || shareNone(detailsOf(SKIN, a), detailsOf(SKIN, b)))
+    return "form";
   const inMilligrams = (form: string | null, name: string) => !form && amountsOf(name).some((n) => n >= 1);
   if ((f && NOT_IN_MILLIGRAMS.has(f) && inMilligrams(g, b)) || (g && NOT_IN_MILLIGRAMS.has(g) && inMilligrams(f, a)))
     return "form";
@@ -548,6 +637,8 @@ export function productDifference(a: string, b: string): "form" | "brand" | "kin
   if (kinds(a) !== kinds(b)) return "kind";
   const [x, y] = [saltsOf(a), saltsOf(b)];
   if (x.length && y.length && !x.some((salt) => y.includes(salt))) return "salt";
+  const told = strengthDiffers(a, b);
+  if (told !== undefined) return told ? "strength" : null;
   const [p, q] = [amountsOf(a), amountsOf(b)];
   const [few, many] = p.length <= q.length ? [p, q] : [q, p];
   if (!few.length) return null;

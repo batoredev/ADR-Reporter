@@ -16,11 +16,13 @@ export interface SubmissionInput {
   notes?: string;
 }
 
-/** "2026-10-06T11:00" entered in India -> Date. */
+/** "2026-10-06T11:00" entered in India -> Date. A day the month does not have ("2026-02-31") is no date. */
 export function parseLocalDateTime(value: string): Date | null {
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) return null;
   const date = new Date(`${value}:00+05:30`);
-  return Number.isNaN(date.getTime()) ? null : date;
+  if (Number.isNaN(date.getTime())) return null;
+  // The date rolls over ("31 February" becomes 3 March): it is real only if it reads back the same in India.
+  return new Date(date.getTime() + 330 * 60_000).toISOString().slice(0, 16) === value ? date : null;
 }
 
 export function parseSubmissionInput(input: SubmissionInput) {

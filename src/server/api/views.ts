@@ -11,6 +11,7 @@ import { aiStatus } from "@/server/ai/provider";
 import type { CurrentUser } from "@/server/auth/current-user";
 import { db } from "@/server/db";
 import { getCaseDetails } from "@/server/workflow/case-details";
+import { photosBlockingSubmit } from "@/server/workflow/cases";
 import { WorkflowError } from "@/server/workflow/errors";
 
 // Data for the pages that need more than one service call.
@@ -120,6 +121,9 @@ export async function editView(user: CurrentUser, caseId: string) {
 export async function submitView(user: CurrentUser, caseId: string) {
   const d = await getCaseDetails(user, caseId);
   if (!d.access.edit) return { editable: false as const, caseNumber: d.c.caseNumber };
+  const check = assessCompleteness(toFormValues(d.c), d.reporter);
+  // Photos still being read or of another patient block submitting, as missing information does.
+  const photos = await photosBlockingSubmit(db, caseId);
   return {
     editable: true as const,
     chatAvailable: true,
@@ -127,7 +131,7 @@ export async function submitView(user: CurrentUser, caseId: string) {
     status: d.c.status,
     lockVersion: d.c.lockVersion,
     resubmission: d.c.status === "RETURNED",
-    check: assessCompleteness(toFormValues(d.c), d.reporter),
+    check: { ...check, ready: check.ready && !photos.length, missing: [...check.missing, ...photos] },
     // Everything filled from documents and answers, with notes, for the single confirmation before submitting.
     review: await buildReportSummary(
       caseId,

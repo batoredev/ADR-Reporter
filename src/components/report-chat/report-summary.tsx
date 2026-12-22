@@ -27,13 +27,17 @@ export function ReviewNotes({
   review,
   busy = false,
   onBelongs,
+  onLeaveOut,
 }: {
   review: ReportSummary;
   busy?: boolean;
   /** Offered for documents held back because their patient initials differ. */
   onBelongs?: (documentId: string) => void;
+  /** Offered for the same documents: they are for another patient, and nothing from them is used. */
+  onLeaveOut?: (documentId: string) => void;
 }) {
   if (!review.attention.length && !review.info.length) return null;
+  const held = review.attention.some((n) => n.kind === "HELD");
   return (
     <div className="space-y-3">
       {review.attention.length ? (
@@ -47,22 +51,40 @@ export function ReviewNotes({
                 <p className="text-xs font-semibold text-warning">{KIND_TITLES[n.kind]}</p>
                 <p className="font-medium">{n.label}</p>
                 <p className="text-muted-foreground">{n.message}</p>
-                {n.kind === "HELD" && n.documentId && onBelongs ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="mt-2"
-                    disabled={busy}
-                    onClick={() => onBelongs(n.documentId!)}
-                  >
-                    Confirm same patient and add details
-                  </Button>
+                {n.kind === "HELD" && n.documentId && (onBelongs || onLeaveOut) ? (
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {onBelongs ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => onBelongs(n.documentId!)}
+                      >
+                        Confirm same patient and add details
+                      </Button>
+                    ) : null}
+                    {onLeaveOut ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => onLeaveOut(n.documentId!)}
+                      >
+                        Not this patient: leave it out
+                      </Button>
+                    ) : null}
+                  </div>
                 ) : null}
               </li>
             ))}
           </ul>
-          <p className="text-xs text-warning">Correct any errors in the form. No other action is needed.</p>
+          <p className="text-xs text-warning">
+            {held
+              ? "Confirm or leave out each photo of another patient before submitting. Correct any other errors in the form."
+              : "Correct any errors in the form. No other action is needed."}
+          </p>
         </section>
       ) : null}
       {review.info.length ? (

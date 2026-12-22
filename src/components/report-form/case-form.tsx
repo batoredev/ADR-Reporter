@@ -290,7 +290,11 @@ export function CaseForm({
   }, [getValues]);
 
   const completeness = useMemo(() => assessCompleteness(values, reporter), [values, reporter]);
-  const serious = isPotentiallySerious(values.seriousAnswer || null, values.seriousnessCriteria);
+  const serious = isPotentiallySerious(
+    values.seriousAnswer || null,
+    values.seriousnessCriteria,
+    values.unknownFields.includes("outcome") ? null : values.outcome || null,
+  );
   const criteria = values.seriousnessCriteria ?? [];
   const issues = (path: string) => issuesByPath[path];
 

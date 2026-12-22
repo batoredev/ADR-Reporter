@@ -2,7 +2,7 @@ import "server-only";
 import { buildCaseSnapshot, type CaseSnapshot } from "@/lib/domain/snapshot";
 import type { CurrentUser } from "@/server/auth/current-user";
 import { db } from "@/server/db";
-import { loadCase } from "./cases";
+import { documentsLeftOut, loadCase } from "./cases";
 
 /** Everything the case page and the reviewer workspace show about one case. */
 export async function getCaseDetails(user: CurrentUser, caseId: string) {
@@ -101,6 +101,7 @@ export async function getCaseDetails(user: CurrentUser, caseId: string) {
       },
     }),
   ]);
+  const leftOut = await documentsLeftOut(db, caseId);
 
   const live = buildCaseSnapshot(c);
   const latest = versions.at(-1);
@@ -120,7 +121,8 @@ export async function getCaseDetails(user: CurrentUser, caseId: string) {
     checklist,
     escalations,
     submissions,
-    documents,
+    // A photo left out as another patient's is shown only to the reporter who left it out.
+    documents: user.id === c.reporterId ? documents : documents.filter((d) => !leftOut.has(d.id)),
     provenance: Object.fromEntries(
       provenance
         .filter((p) => p.document)
