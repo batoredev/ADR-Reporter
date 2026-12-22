@@ -1,7 +1,8 @@
+import { deflateSync } from "node:zlib";
 import sharp from "sharp";
 import { PDFDocument } from "pdf-lib";
 import { describe, expect, it } from "vitest";
-import { checkUpload, IMAGE_LIMITS, imageSize } from "@/server/workflow/upload-check";
+import { checkUpload, IMAGE_LIMITS, imageSize, PDF_LIMITS } from "@/server/workflow/upload-check";
 
 const picture = (format: "png" | "jpeg", width = 400, height = 300) =>
   sharp({ create: { width, height, channels: 3, background: { r: 40, g: 120, b: 200 } } })
@@ -14,94 +15,63 @@ const ascii = (s: string) => [...s].map((c) => c.charCodeAt(0));
 
 /** A PNG whose header claims a size; nothing behind it. A small file can describe a huge picture. */
 function pngClaiming(width: number, height: number) {
-  return new Uint8Array([
-    0x89,
-    0x50,
-    0x4e,
-    0x47,
-    0x0d,
-    0x0a,
-    0x1a,
-    0x0a,
-    ...be32(13),
-    ...ascii("IHDR"),
-    ...be32(width),
-    ...be32(height),
-    8,
-    2,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    ...be32(0),
-    ...ascii("IEND"),
-    0xae,
-    0x42,
-    0x60,
-    0x82,
-  ]);
+  const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  const header = [...be32(13), ...ascii("IHDR"), ...be32(width), ...be32(height), 8, 2, 0, 0, 0, ...be32(0)];
+  const end = [...be32(0), ...ascii("IEND"), ...be32(0xae426082)];
+  return new Uint8Array([...signature, ...header, ...end]);
 }
-/** A whole JPEG (frame header, picture data, end mark) whose frame header claims a size. */
-function jpegClaiming(width: number, height: number) {
-  return new Uint8Array([
-    0xff,
-    0xd8,
-    0xff,
-    0xc0,
-    0x00,
-    0x11,
-    8,
-    height >> 8,
-    height & 255,
-    width >> 8,
-    width & 255,
-    3,
-    1,
-    0x22,
-    0,
-    2,
-    0x11,
-    1,
-    3,
-    0x11,
-    1,
-    0xff,
-    0xda,
-    0x00,
-    0x0c,
-    3,
-    1,
-    0,
-    2,
-    0x11,
-    3,
-    0x11,
-    0,
-    0x3f,
-    0,
-    0x12,
-    0x34,
-    0xff,
-    0xd9,
-  ]);
+
+/** JPEG pieces: a marker segment, a frame header (3 colour parts), and a whole file around given segments. */
+const segment = (marker: number, body: number[]) => [
+  0xff,
+  marker,
+  (body.length + 2) >> 8,
+  (body.length + 2) & 255,
+  ...body,
+];
+const frame = (width: number, height: number) =>
+  segment(0xc0, [8, height >> 8, height & 255, width >> 8, width & 255, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1]);
+const scan = segment(0xda, [3, 1, 0, 2, 0x11, 3, 0x11, 0, 0x3f, 0]);
+const jpeg = (...segments: number[][]) =>
+  new Uint8Array([0xff, 0xd8, ...segments.flat(), ...scan, 0x12, 0x34, 0xff, 0xd9]);
+const jpegClaiming = (width: number, height: number) => jpeg(frame(width, height));
+
+/**
+ * A one-page PDF with object streams that unpack to the given sizes. `twice` packs each one twice over (two filters).
+ * A few kilobytes of file can unpack to gigabytes when its pages are counted.
+ */
+function pdfUnpacking(sizes: number[], twice = false) {
+  const objects = [
+    "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+    "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+    "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>\nendobj\n",
+  ].map((s) => Buffer.from(s, "latin1"));
+  const streams = sizes.map((size, k) => {
+    const content = Buffer.concat([Buffer.from(`${10 + k} 0 null`), Buffer.alloc(size, 0x20)]);
+    const packed = twice ? deflateSync(deflateSync(content)) : deflateSync(content);
+    const filter = twice ? "[/FlateDecode /FlateDecode]" : "/FlateDecode";
+    const head = `${4 + k} 0 obj\n<< /Type /ObjStm /N 1 /First ${`${10 + k} 0 `.length} /Filter ${filter} /Length ${packed.length} >>\nstream\n`;
+    return Buffer.concat([Buffer.from(head, "latin1"), packed, Buffer.from("\nendstream\nendobj\n", "latin1")]);
+  });
+  const tail = Buffer.from(`trailer\n<< /Root 1 0 R /Size ${4 + sizes.length} >>\n%%EOF\n`, "latin1");
+  return new Uint8Array(Buffer.concat([Buffer.from("%PDF-1.7\n"), ...objects, ...streams, tail]));
 }
+const MB = 1024 * 1024;
 
 describe("one check for every upload", () => {
   it("reads the size of real PNG and JPEG photos, also with bytes after the end", async () => {
     expect(imageSize(await picture("png"), "png")).toEqual({ width: 400, height: 300 });
     expect(imageSize(await picture("jpeg", 640, 480), "jpg")).toEqual({ width: 640, height: 480 });
+    expect(imageSize(jpegClaiming(400, 300), "jpg")).toEqual({ width: 400, height: 300 });
     const tail = new Uint8Array([...(await picture("jpeg")), ...ascii("photo-2.jpg")]);
     const checked = await checkUpload(file(tail, "photo-2.jpg"));
     expect(checked).toMatchObject({ pageCount: 1, name: "photo-2.jpg", type: { extension: "jpg" } });
   });
 
   it("refuses a photo cut off in the middle, as on a weak connection, and names it", async () => {
-    const jpeg = await picture("jpeg");
+    const jpg = await picture("jpeg");
     const png = await picture("png");
-    await expect(checkUpload(file(jpeg.slice(0, jpeg.length >> 1), "strip.jpg"))).rejects.toThrow(
+    await expect(checkUpload(file(jpg.slice(0, jpg.length >> 1), "strip.jpg"))).rejects.toThrow(
       "strip.jpg is incomplete or damaged. Choose the photo again or take a new one.",
     );
     await expect(checkUpload(file(png.slice(0, png.length - 20), "box.png"))).rejects.toThrow(
@@ -127,6 +97,37 @@ describe("one check for every upload", () => {
     // A 50-megapixel phone photo (8160 × 6120) is fine.
     expect((await checkUpload(file(pngClaiming(8160, 6120), "phone.png"))).name).toBe("phone.png");
   });
+
+  it("refuses a JPEG whose size a photo viewer could read differently (hidden or second frame header)", async () => {
+    const damaged = "incomplete or damaged";
+    // A large frame header hidden in a segment that is not a JPEG segment, before a small one.
+    await expect(
+      checkUpload(file(jpeg(segment(0x00, frame(30_000, 30_000)), frame(400, 300)), "a.jpg")),
+    ).rejects.toThrow(damaged);
+    await expect(checkUpload(file(jpeg(segment(0x02, [1, 2, 3]), frame(400, 300)), "b.jpg"))).rejects.toThrow(damaged);
+    // Two frame headers, in either order: viewers take the first, so only one is allowed.
+    await expect(checkUpload(file(jpeg(frame(400, 300), frame(30_000, 30_000)), "c.jpg"))).rejects.toThrow(damaged);
+    await expect(checkUpload(file(jpeg(frame(30_000, 30_000), frame(400, 300)), "d.jpg"))).rejects.toThrow(damaged);
+    // A frame header shorter than its colour parts say.
+    await expect(checkUpload(file(jpeg(segment(0xc0, [8, 1, 44, 1, 144, 3])), "e.jpg"))).rejects.toThrow(damaged);
+    // A second start mark before the picture data.
+    await expect(checkUpload(file(jpeg([0xff, 0xd8], frame(400, 300)), "f.jpg"))).rejects.toThrow(damaged);
+  });
+
+  it("refuses a PDF that unpacks to more than the server can hold while its pages are counted", async () => {
+    const tooLarge = "this PDF is too large to open safely. Add clear photos of its pages instead.";
+    expect((await checkUpload(file(pdfUnpacking([1000, 1000]), "small.pdf"))).pageCount).toBe(1);
+    const big = PDF_LIMITS.unpackedBytes + MB;
+    const one = pdfUnpacking([big]);
+    expect(one.length).toBeLessThan(2 * MB); // small on the way in
+    await expect(checkUpload(file(one, "bomb.pdf"))).rejects.toThrow(`bomb.pdf: ${tooLarge}`);
+    await expect(checkUpload(file(pdfUnpacking([big], true), "twice.pdf"))).rejects.toThrow(tooLarge);
+    // The limit is for the whole file, not for each part.
+    const half = PDF_LIMITS.unpackedBytes / 2 + MB;
+    await expect(checkUpload(file(pdfUnpacking([half, half]), "parts.pdf"))).rejects.toThrow(tooLarge);
+    // Only uploads are limited: the same file still opens elsewhere (making the report PDF uses the same library).
+    expect((await PDFDocument.load(one, { updateMetadata: false })).getPageCount()).toBe(1);
+  }, 60_000);
 
   it("keeps the earlier answers for empty, large, unknown and unreadable files, and counts PDF pages", async () => {
     await expect(checkUpload(file(new Uint8Array(), "empty.jpg"))).rejects.toThrow("empty.jpg is empty.");
