@@ -147,7 +147,7 @@ import { generateWithFallback } from "@/server/ai/provider";
 import { toolError } from "@/lib/api/tool-error";
 import { writeAudit } from "@/server/audit";
 import { initialsOf } from "@/server/ai/two-step";
-import { loadCase, lockCase, syncRows } from "./cases";
+import { documentsHeld, loadCase, lockCase, syncRows } from "./cases";
 import { WorkflowError } from "./errors";
 import { buildReportSummary } from "./report-summary";
 
@@ -2976,11 +2976,7 @@ export async function skipChatDocument(user: CurrentUser, caseId: string, docume
   const leftOut = await db.$transaction(async (tx) => {
     const { access } = await lockCase(user, caseId, tx);
     if (!access.edit) throw new WorkflowError("This report can no longer be edited.", "FORBIDDEN");
-    const chat = await tx.reportChat.findUnique({ where: { caseId }, select: { state: true } });
-    const state = chatState(chat?.state);
-    const held =
-      !state.identityConfirmed.includes(documentId) &&
-      state.notes.some((n) => n.kind === "HELD" && n.documentId === documentId);
+    const held = (await documentsHeld(tx, caseId)).has(documentId);
     const result = await tx.documentExtractionJob.updateMany({
       where: {
         caseId,

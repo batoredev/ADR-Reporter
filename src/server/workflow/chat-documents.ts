@@ -248,9 +248,18 @@ export async function retryChatJob(user: CurrentUser, caseId: string, jobId: str
     if (!access.edit) throw new WorkflowError("This report can no longer be edited.", "FORBIDDEN");
     const job = await tx.documentExtractionJob.findFirst({
       where: { id: jobId, caseId, status: "FAILED" },
-      select: { documentId: true, pageNumber: true, document: { select: { mimeType: true } } },
+      select: {
+        documentId: true,
+        pageNumber: true,
+        runId: true,
+        errorMessage: true,
+        document: { select: { mimeType: true } },
+      },
     });
     if (!job) throw new WorkflowError("This page is already queued or complete.", "CONFLICT");
+    // Read, then left out as another patient's: reading it again would bring it back into the report.
+    if (job.runId && job.errorMessage === PAGE_MESSAGES.SKIPPED)
+      throw new WorkflowError("This photo was left out as another patient's, so it is not read again.", "CONFLICT");
     const { documentId, pageNumber } = job;
     // A PDF page without its picture goes back to the browser, which prepares it; only then can it be read.
     const prepared =

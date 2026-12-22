@@ -125,7 +125,7 @@ export async function getCaseDetails(user: CurrentUser, caseId: string) {
     documents: user.id === c.reporterId ? documents : documents.filter((d) => !leftOut.has(d.id)),
     provenance: Object.fromEntries(
       provenance
-        .filter((p) => p.document)
+        .filter((p) => p.document && (user.id === c.reporterId || !leftOut.has(p.document.id)))
         .map((p) => [
           p.fieldPath,
           {

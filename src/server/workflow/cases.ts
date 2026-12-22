@@ -12,6 +12,7 @@ import {
 import { changedPaths } from "@/lib/domain/case-fields";
 import { assessCompleteness, type Finding } from "@/lib/domain/completeness";
 import { PAGE_MESSAGES } from "@/lib/domain/page-messages";
+import { patientInitialsMatch } from "@/lib/domain/extraction-quality";
 import { chatState } from "@/lib/domain/report-chat";
 import { canReport } from "@/lib/domain/access";
 import { formatCaseNumber } from "@/lib/domain/labels";
@@ -204,40 +205,91 @@ export async function documentsLeftOut(client: Tx, caseId: string) {
  * Photos the report cannot be submitted with: one still being read (its details would be missing), or one showing
  * another patient's initials that the reporter has neither confirmed nor left out (two patients would be mixed).
  */
+/**
+ * Read documents whose patient initials differ from the report's, and that the reporter has neither confirmed nor
+ * left out. Worked out from the readings themselves, as the chat does, and joined with the chat's own notes: those
+ * are brought up to date only when the chat fills the report, so initials typed in the form since then still count.
+ */
+export async function documentsHeld(client: Tx, caseId: string) {
+  const [c, jobs, chat] = await Promise.all([
+    client.adrCase.findUniqueOrThrow({ where: { id: caseId }, select: { patientInitials: true } }),
+    client.documentExtractionJob.findMany({
+      where: { caseId, status: "SUCCEEDED", runId: { not: null } },
+      select: { documentId: true, runId: true },
+    }),
+    client.reportChat.findUnique({ where: { caseId }, select: { state: true } }),
+  ]);
+  const state = chatState(chat?.state);
+  const runs = await client.extractionRun.findMany({
+    where: { id: { in: jobs.flatMap((j) => (j.runId ? [j.runId] : [])) } },
+    select: { documentId: true, rawResponse: true },
+  });
+  const shown: Record<string, string> = {};
+  for (const run of runs) {
+    const output = (run.rawResponse as { output?: { patient?: { initials?: { value?: unknown } } } } | null)?.output;
+    const initials = output?.patient?.initials?.value;
+    if (typeof initials !== "string" || !initials.trim()) continue;
+    const before = shown[run.documentId];
+    shown[run.documentId] = before && patientInitialsMatch(before, initials) === "DIFFERENT" ? "CONFLICTING" : initials;
+  }
+  const norm = (v: string) => v.toUpperCase().replace(/[^A-Z]/g, "");
+  const all = new Set(
+    Object.values(shown)
+      .filter((v) => v !== "CONFLICTING")
+      .map(norm),
+  );
+  const read = new Set(jobs.map((j) => j.documentId));
+  const held = new Set<string>();
+  for (const [documentId, initials] of Object.entries(shown))
+    if (
+      initials === "CONFLICTING" ||
+      (c.patientInitials ? patientInitialsMatch(c.patientInitials, initials) === "DIFFERENT" : all.size > 1)
+    )
+      held.add(documentId);
+  for (const n of state.notes) if (n.kind === "HELD" && n.documentId) held.add(n.documentId);
+  return new Set([...held].filter((id) => read.has(id) && !state.identityConfirmed.includes(id)));
+}
+
+/**
+ * What the report cannot be submitted with: a photo still being read (its details would be missing), one showing
+ * another patient's initials that the reporter has neither confirmed nor left out (two patients would be mixed), and
+ * details still taken from a photo that was left out.
+ */
 export async function photosBlockingSubmit(client: Tx, caseId: string): Promise<Finding[]> {
-  const [jobs, chat] = await Promise.all([
+  const [jobs, held, leftOut] = await Promise.all([
     client.documentExtractionJob.findMany({
       where: { caseId },
       orderBy: [{ createdAt: "asc" }, { pageNumber: "asc" }],
       select: { documentId: true, status: true, document: { select: { originalName: true } } },
     }),
-    client.reportChat.findUnique({ where: { caseId }, select: { state: true } }),
+    documentsHeld(client, caseId),
+    documentsLeftOut(client, caseId),
   ]);
-  const state = chatState(chat?.state);
   const names = new Map(jobs.map((j) => [j.documentId, j.document.originalName]));
   const reading = new Set(
     jobs.filter((j) => ["WAITING_PAGES", "QUEUED", "RUNNING"].includes(j.status)).map((j) => j.documentId),
   );
-  const read = new Set(jobs.filter((j) => j.status === "SUCCEEDED").map((j) => j.documentId));
-  const held = new Set(
-    state.notes.flatMap((n) =>
-      n.kind === "HELD" &&
-      n.documentId &&
-      read.has(n.documentId) &&
-      !reading.has(n.documentId) &&
-      !state.identityConfirmed.includes(n.documentId)
-        ? [n.documentId]
-        : [],
-    ),
-  );
+  const taken = leftOut.size
+    ? await client.fieldProvenance.groupBy({
+        by: ["documentId"],
+        where: { caseId, documentId: { in: [...leftOut] } },
+        _count: { _all: true },
+      })
+    : [];
   return [
     ...[...reading].map((id) => ({
       path: "documents",
       message: `${names.get(id)} is still being read. Wait for it, or skip it in the Files tab of the chat`,
     })),
-    ...[...held].map((id) => ({
+    ...[...held]
+      .filter((id) => !reading.has(id))
+      .map((id) => ({
+        path: "documents",
+        message: `${names.get(id)} shows other patient initials. In the chat, confirm it is the same patient or leave it out`,
+      })),
+    ...taken.map((t) => ({
       path: "documents",
-      message: `${names.get(id)} shows other patient initials. In the chat, confirm it is the same patient or leave it out`,
+      message: `${t._count._all} detail${t._count._all === 1 ? "" : "s"} in the report still come from ${names.get(t.documentId!) ?? "a photo"}, which was left out as another patient's. Change or clear them in the form`,
     })),
   ];
 }
