@@ -124,8 +124,14 @@ export async function recordAcknowledgement(
   });
 }
 
-export async function listSubmissionWork(user: CurrentUser) {
+export async function listSubmissionWork(user: CurrentUser, after?: string | null) {
   if (!canViewSubmissions(user)) throw new WorkflowError("You cannot view external submissions.", "FORBIDDEN");
+  const history = { institutionId: user.institutionId, status: "ACKNOWLEDGED" as const };
+  if (after && !/^[\w-]{1,128}$/.test(after)) throw new WorkflowError("Invalid submission history page.");
+  const cursor = after
+    ? await db.adrCase.findFirst({ where: { ...history, id: after }, select: { updatedAt: true, id: true } })
+    : null;
+  if (after && !cursor) throw new WorkflowError("Submission history has changed. Reload the list.", "CONFLICT");
   const select = {
     id: true,
     caseNumber: true,
@@ -158,11 +164,21 @@ export async function listSubmissionWork(user: CurrentUser) {
       select,
     }),
     db.adrCase.findMany({
-      where: { institutionId: user.institutionId, status: "ACKNOWLEDGED" },
-      orderBy: { updatedAt: "desc" },
-      take: 30,
+      where: {
+        ...history,
+        OR: cursor
+          ? [{ updatedAt: { lt: cursor.updatedAt } }, { updatedAt: cursor.updatedAt, id: { lt: cursor.id } }]
+          : undefined,
+      },
+      orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+      take: 31,
       select,
     }),
   ]);
-  return { awaiting, submitted, acknowledged };
+  return {
+    awaiting,
+    submitted,
+    acknowledged: acknowledged.slice(0, 30),
+    nextAfter: acknowledged.length > 30 ? acknowledged[29].id : null,
+  };
 }

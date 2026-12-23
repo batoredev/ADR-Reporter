@@ -9,6 +9,7 @@
 //  - a correction that cannot be found in the text marks the example not trainable for this step (the photo
 //    was misread, or the value came from elsewhere).
 import type { Prisma } from "@/generated/prisma/client";
+import { PAGE_MESSAGES } from "@/lib/domain/page-messages";
 import { toFormValues } from "@/lib/domain/case-form";
 import { caseSnapshotInclude } from "@/lib/domain/snapshot";
 import { compactSchema, isoDate, type CompactReading } from "@/server/ai/two-step";
@@ -41,21 +42,22 @@ export function writtenForm(transcript: string, kind: FieldKind, final: string):
     const us = /\b[A-Z]{2}\s+\d{5}\b/.test(transcript);
     return transcript.match(DATE_WRITTEN)?.find((w) => isoDate(w, us)?.value === final) ?? null;
   }
-  if (kind === "number")
+  if (kind === "number") {
+    if (!/^\d+(?:\.\d+)?$/.test(final)) return null;
     return new RegExp(`(?<![\\d.])${final.replace(".", "\\.")}(?![\\d.])`).test(transcript) ? final : null;
+  }
   const wanted = squash(final);
   if (wanted.length < 2) return null;
   for (const line of transcript.split("\n")) {
-    const at = squash(line).indexOf(wanted);
-    if (at < 0) continue;
-    // Return the document's own spelling of the same words.
-    const words = line.trim().split(/\s+/);
-    const count = wanted.split(" ").length;
-    for (let i = 0; i + count <= words.length; i++) {
-      const piece = words.slice(i, i + count).join(" ");
-      if (squash(piece) === wanted) return piece;
+    const source = line.trim().replace(/\s+/g, " ");
+    const lower = source.toLowerCase();
+    for (let at = lower.indexOf(wanted); at >= 0; at = lower.indexOf(wanted, at + 1)) {
+      // A fragment of a batch, decimal, strength or concentration is not evidence for the correction.
+      const end = at + wanted.length;
+      if (/[\p{L}\p{M}\p{N}._%+/-]$/u.test(source.slice(0, at))) continue;
+      if (/^(?:[\p{L}\p{M}\p{N}_%-]|\.\d|\s*[/+%]|\s+per\b)/iu.test(source.slice(end))) continue;
+      return source.slice(at, end);
     }
-    return final;
   }
   return null;
 }
@@ -63,11 +65,8 @@ export function writtenForm(transcript: string, kind: FieldKind, final: string):
 function same(kind: FieldKind, reading: string | null, final: string | null): boolean {
   if (!reading || !final) return !reading && !final;
   if (kind === "date") return isoDate(reading)?.value === final || isoDate(reading, true)?.value === final;
-  if (kind === "number") return Number.parseFloat(reading) === Number.parseFloat(final);
-  const a = squash(reading);
-  const b = squash(final);
-  // "Moxikind CV" and "Moxikind CV (amoxicillin+clavulanate)" are the same medicine named two ways.
-  return a === b || a.includes(b) || b.includes(a);
+  if (kind === "number") return Number.isFinite(Number(reading)) && Number(reading) === Number(final);
+  return squash(reading) === squash(final);
 }
 
 /** Applies the reporter's confirmed values to a reading; pure, so it can be tested without a database. */
@@ -158,9 +157,15 @@ function learningOf(raw: unknown): LearningMeta | null {
  * confirmed. Resubmitting refreshes them. Returns how many were saved.
  */
 export async function captureLearningExamples(tx: Prisma.TransactionClient, caseId: string) {
-  if (process.env.LEARN_FROM_REPORTS?.trim().toLowerCase() === "off") return 0;
+  if (process.env.LEARN_FROM_REPORTS?.trim().toLowerCase() !== "on") return 0;
+  // Exclude the entire source, including older readings of any of its pages.
+  const skipped = { extractionJobs: { some: { status: "FAILED", errorMessage: PAGE_MESSAGES.SKIPPED } } };
+  await tx.learningExample.updateMany({
+    where: { caseId, status: { not: "EXCLUDED" }, run: { document: skipped } },
+    data: { status: "EXCLUDED" },
+  });
   const runs = await tx.extractionRun.findMany({
-    where: { document: { caseId }, status: "SUCCEEDED" },
+    where: { document: { caseId, NOT: skipped }, status: "SUCCEEDED" },
     select: {
       id: true,
       rawResponse: true,
@@ -172,17 +177,15 @@ export async function captureLearningExamples(tx: Prisma.TransactionClient, case
     return learning ? [{ run, learning }] : [];
   });
   if (!readable.length) return 0;
-  const [record, provenance] = await Promise.all([
-    tx.adrCase.findUniqueOrThrow({ where: { id: caseId }, include: caseSnapshotInclude }),
-    tx.fieldProvenance.findMany({
-      where: { caseId },
-      select: {
-        fieldPath: true,
-        source: true,
-        extractedItem: { select: { runId: true, medicationIndex: true } },
-      },
-    }),
-  ]);
+  const record = await tx.adrCase.findUniqueOrThrow({ where: { id: caseId }, include: caseSnapshotInclude });
+  const provenance = await tx.fieldProvenance.findMany({
+    where: { caseId },
+    select: {
+      fieldPath: true,
+      source: true,
+      extractedItem: { select: { runId: true, medicationIndex: true } },
+    },
+  });
   const values = toFormValues(record);
   const byPath = new Map(provenance.map((p) => [p.fieldPath, p]));
   const rowsByKey = {
@@ -194,6 +197,7 @@ export async function captureLearningExamples(tx: Prisma.TransactionClient, case
 
   let saved = 0;
   for (const { run, learning } of readable) {
+    if (!run.items.some((item) => item.status === "ACCEPTED" || item.status === "EDITED")) continue;
     const used = (fieldName: string, index: number) =>
       run.items.some(
         (i) => i.fieldName === fieldName && i.medicationIndex === index && ["ACCEPTED", "EDITED"].includes(i.status),
@@ -280,20 +284,32 @@ export async function captureLearningExamples(tx: Prisma.TransactionClient, case
       trainable: result.trainable,
       status: "SUBMITTED" as const,
     };
-    await tx.learningExample.upsert({
-      where: { runId: run.id },
-      create: { caseId, runId: run.id, ...data },
-      update: data,
+    // An exclusion survives resubmission, even when made concurrently.
+    const inserted = await tx.learningExample.createMany({
+      data: [{ caseId, runId: run.id, ...data }],
+      skipDuplicates: true,
     });
-    saved++;
+    if (inserted.count) saved++;
+    else {
+      const updated = await tx.learningExample.updateMany({
+        where: { runId: run.id, status: { not: "EXCLUDED" } },
+        data,
+      });
+      saved += updated.count;
+    }
   }
   return saved;
 }
 
 /** A reviewer's decision: an approved report's examples become training data; a returned one waits again. */
 export async function setLearningStatus(tx: Prisma.TransactionClient, caseId: string, approved: boolean) {
+  if (process.env.LEARN_FROM_REPORTS?.trim().toLowerCase() !== "on") return;
   await tx.learningExample.updateMany({
-    where: { caseId, status: { not: "EXCLUDED" } },
+    where: {
+      caseId,
+      status: { not: "EXCLUDED" },
+      run: { document: { extractionJobs: { none: { status: "FAILED", errorMessage: PAGE_MESSAGES.SKIPPED } } } },
+    },
     data: { status: approved ? "APPROVED" : "SUBMITTED" },
   });
 }

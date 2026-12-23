@@ -1009,18 +1009,18 @@ function hideNames<T>(value: T, words: string[]): T {
 
 // Lines that identify a person or a record rather than describe the case.
 const IDENTIFYING_LINE =
-  /\b(?:address|addr|ph(?=\s*[:.-])|phone|mob(?:ile)?|tel(?=\s*[:.-])|e-?mail|aadhaar|aadhar|uhid|mrd|ip\s*no|op\s*no|reg(?:d|istration)?\.?\s*no|abha)\b\.?\s*[:.-]?\s*(.+)$/i;
+  /\b(?:address|addr|ph(?=\s*[:.-])|phone|mob(?:ile)?|tel(?=\s*[:.-])|e-?mail|aadhaar|aadhar|uhid|mrd|mrn|medical record (?:number|no)|patient id|ip\s*no|op\s*no|reg(?:d|istration)?\.?\s*no|abha)\b\.?\s*[:.-]?\s*(.+)$/i;
 /** Digit runs long enough to be a phone, Aadhaar or record number (batch numbers are shorter or have letters). */
 const LONG_NUMBER = /(?<![A-Za-z\d])\d(?:[\s-]?\d){7,}(?![A-Za-z\d])/g;
 
 /**
- * A copy of one document's transcript and reading that is safe to keep for teaching the reader: the
- * patient's name becomes initials everywhere, and contact details, record numbers and addresses are removed.
+ * Best-effort redaction only. Free text may still identify a patient and requires restricted access.
  */
 export function deidentify(transcript: string, reading: CompactReading) {
   const words = patientNameWords(transcript, reading.patientName);
   const scrub = (text: string) =>
     text
+      .replace(/[^\s@]+@[^\s@]+/g, "[removed]")
       .split("\n")
       .map((line) =>
         line.replace(IDENTIFYING_LINE, (all, value: string) => all.slice(0, all.length - value.length) + "[removed]"),

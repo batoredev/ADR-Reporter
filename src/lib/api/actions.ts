@@ -44,6 +44,8 @@ export const actions = {
   startChat: (caseId: string) => post(`/cases/${id(caseId)}/chat/start`),
   chat: (caseId: string) => result(apiGet<ReportChatView>(`/cases/${id(caseId)}/chat`)),
   chatMessage: (caseId: string, input: unknown) => post<ReportChatView>(`/cases/${id(caseId)}/chat/messages`, input),
+  chatUndoPair: (caseId: string, input: { id: string; revision: number; lockVersion: number }) =>
+    post<ReportChatView>(`/cases/${id(caseId)}/chat/undo-pair`, input),
   chatSkipOptional: (caseId: string) => post<ReportChatView>(`/cases/${id(caseId)}/chat/skip-optional`),
   chatWriteDescription: (caseId: string) => post<ReportChatView>(`/cases/${id(caseId)}/chat/write-description`),
   chatDocumentBelongs: (caseId: string, documentId: string) =>
@@ -90,19 +92,27 @@ export const actions = {
     post<null>(`/cases/${id(caseId)}/ai-check/${id(checkId)}/keep`, { index, reason, decision }),
 
   claim: (caseId: string) => post(`/cases/${id(caseId)}/claim`),
+  followup: (caseId: string, versionNo: number, values: Values) =>
+    post(`/cases/${id(caseId)}/followup`, { ...values, versionNo }),
+  markNoticeRead: (caseId: string, noticeId: string) => post(`/cases/${id(caseId)}/notices/${id(noticeId)}/read`),
   resume: (caseId: string) => post(`/cases/${id(caseId)}/resume`),
   release: (caseId: string, values: Values) => post(`/cases/${id(caseId)}/release`, values),
   reassign: (caseId: string, values: Values) => post(`/cases/${id(caseId)}/reassign`, values),
+  evidenceCheck: (caseId: string, versionNo: number, fieldPath: string, documentId: string, checked: boolean) =>
+    post(`/cases/${id(caseId)}/evidence-check`, { versionNo, fieldPath, documentId, checked }),
   checklist: (
     caseId: string,
+    versionNo: number,
     input: { item: string; outcome: "VERIFIED" | "VERIFIED_WITH_EXCEPTION" | "CLEAR"; exceptionReason?: string },
-  ) => post(`/cases/${id(caseId)}/checklist`, input),
+  ) => post(`/cases/${id(caseId)}/checklist`, { ...input, versionNo }),
   comment: (caseId: string, input: { kind: "NOTE" | "ISSUE"; body: string; fieldPath?: string }) =>
     post(`/cases/${id(caseId)}/comments`, input),
   closeIssue: (caseId: string, commentId: string, values: Values) =>
     post(`/cases/${id(caseId)}/comments/${id(commentId)}/close`, values),
-  approve: (caseId: string) => post<{ versionNo: number }>(`/cases/${id(caseId)}/approve`),
-  returnCase: (caseId: string, values: Values) => post(`/cases/${id(caseId)}/return`, values),
+  approve: (caseId: string, versionNo: number) =>
+    post<{ versionNo: number }>(`/cases/${id(caseId)}/approve`, { versionNo }),
+  returnCase: (caseId: string, versionNo: number, values: Values) =>
+    post(`/cases/${id(caseId)}/return`, { ...values, versionNo }),
 
   acknowledgeEscalation: (escalationId: string) => post(`/escalations/${id(escalationId)}/acknowledge`),
   closeEscalation: (escalationId: string, values: Values) => post(`/escalations/${id(escalationId)}/close`, values),

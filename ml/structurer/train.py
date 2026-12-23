@@ -14,6 +14,7 @@ Local GPU only. The result is judged on the reporter's real photos with
 import argparse
 import json
 import math
+import os
 import random
 import time
 from pathlib import Path
@@ -167,12 +168,18 @@ def main():
     state_path = run / "checkpoint" / "state.json"
     done_updates = json.loads(state_path.read_text())["update"] if args.resume and state_path.exists() else 0
     train = load_rows(f"{args.data}/train.jsonl")
+    base_rows = len(train)
     real_path = Path(f"{args.real}/train.jsonl")
-    real = load_rows(real_path) if real_path.exists() else []
+    learning_enabled = os.environ.get("LEARN_FROM_REPORTS", "").strip().lower() == "on"
+    real = load_rows(real_path) if learning_enabled and real_path.exists() else []
     # Real reports teach what synthetic data cannot; the ones a reporter had to correct, most of all.
     for row in real:
         train += [row] * (args.real_weight * (2 if row.get("corrected") else 1))
-    print(f"Training on {len(train)} examples ({len(real)} from real reports)", flush=True)
+    # Describe the inputs to this invocation only. A resumed checkpoint can
+    # already contain weights from other data, and --data is user-selectable.
+    inputs = {"base_rows": base_rows, "report_rows_loaded": len(real),
+              "weighted_report_rows": len(train) - base_rows, "resumed_at_update": done_updates}
+    print(f"Training on {len(train)} examples", inputs, flush=True)
     model = load(base_dir)
     before = check(model, tokenizer, val, 20) if not done_updates else {"resumed_at_update": done_updates}
     print("Before training:", json.dumps(before), flush=True)
@@ -238,10 +245,10 @@ def main():
     if hard_path.exists():
         result["hard"] = check(merged, tokenizer, load_rows(hard_path), args.check)
     real_test = Path(f"{args.real}/test.jsonl")
-    if real_test.exists() and real_test.stat().st_size:
+    if learning_enabled and real_test.exists() and real_test.stat().st_size:
         result["real"] = check(merged, tokenizer, load_rows(real_test), 1000)
     result |= {"base": args.base, "four_bit": args.four_bit, "before": before, "train_examples": len(train), "epochs": args.epochs,
-               "seconds": round(time.time() - started), "data": "synthetic only; real photos are the test"}
+               "seconds": round(time.time() - started), "data": inputs}
     (run / "result.json").write_text(json.dumps(result, indent=2))
     print("After training:", json.dumps(result, indent=2), flush=True)
     print(f"Saved to {run}", flush=True)

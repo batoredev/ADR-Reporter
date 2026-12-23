@@ -83,5 +83,5 @@ export const DEMO_ACCOUNTS: DemoAccount[] = [
   },
 ];
 
-/** The login page lists demo accounts unless DEMO_MODE is explicitly "false". */
-export const isDemoMode = () => process.env.DEMO_MODE !== "false";
+/** Only a deliberately configured fictional environment may use demo identities. */
+export const isDemoMode = () => process.env.DEMO_MODE?.trim().toLowerCase() === "true";

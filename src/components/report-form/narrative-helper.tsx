@@ -6,6 +6,7 @@ import { AlertTriangle, Loader2, FilePenLine } from "lucide-react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { AiChain } from "@/components/ai/ai-source";
+import { NarrativeEvidence } from "@/components/ai/narrative-evidence";
 import { actions } from "@/lib/api/actions";
 import { toolError } from "@/lib/api/tool-error";
 import type { CaseFormValues } from "@/lib/domain/case-form";
@@ -47,6 +48,7 @@ export function NarrativeHelper({ caseId, ai }: { caseId: string; ai: AiStatus }
         setDraft(r.data.narrative);
         setText(r.data.narrative.narrative);
         setNotes(r.data.narrative.notes);
+        setUseReport(r.data.narrative.usedReport ?? Boolean(r.data.narrative.report));
         setOpen(true);
       }
     });
@@ -77,7 +79,7 @@ export function NarrativeHelper({ caseId, ai }: { caseId: string; ai: AiStatus }
   }
 
   async function use(mode: "replace" | "append") {
-    if (!draft || !verified || !serverChange) return;
+    if (!draft || !verified || !serverChange || changed) return;
     setBusy(true);
     setError(null);
     const r = await serverChange((lockVersion) =>
@@ -100,6 +102,7 @@ export function NarrativeHelper({ caseId, ai }: { caseId: string; ai: AiStatus }
     else setDraft(null);
   }
   const unsupported = draft ? unsupportedDetails(text, [draft.notes, draft.report]) : [];
+  const changed = draft && (notes.trim() !== draft.notes || useReport !== (draft.usedReport ?? Boolean(draft.report)));
 
   if (!open)
     return (
@@ -147,14 +150,22 @@ export function NarrativeHelper({ caseId, ai }: { caseId: string; ai: AiStatus }
         className={cn(inputClass, "h-auto py-1.5")}
         placeholder="e.g. started amox 500 TID 12 Oct for sinusitis; itchy rash both arms 14 Oct; stopped 15 Oct; cetirizine given; better by 17 Oct"
         value={notes}
-        onChange={(e) => setNotes(e.target.value)}
+        disabled={busy}
+        onChange={(e) => {
+          setNotes(e.target.value);
+          setVerified(false);
+        }}
       />
       <label className="flex items-center gap-1.5 text-sm">
         <input
           type="checkbox"
           className="size-4 accent-primary"
           checked={useReport}
-          onChange={(e) => setUseReport(e.target.checked)}
+          disabled={busy}
+          onChange={(e) => {
+            setUseReport(e.target.checked);
+            setVerified(false);
+          }}
         />
         Also use what is already entered in the report (dates, medicines, outcome)
       </label>
@@ -216,6 +227,8 @@ export function NarrativeHelper({ caseId, ai }: { caseId: string; ai: AiStatus }
             maxLength={4000}
             disabled={busy}
           />
+          <NarrativeEvidence text={text} notes={draft.notes} report={draft.report} />
+          {changed && <p role="alert">Your sources have changed. Draft again before using this description.</p>}
           {unsupported.length ? (
             <p className="flex gap-1.5 rounded-md border border-warning/30 bg-warning-soft px-2 py-1.5 text-[13px] text-warning">
               <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
@@ -243,7 +256,12 @@ export function NarrativeHelper({ caseId, ai }: { caseId: string; ai: AiStatus }
             <p className="text-xs text-muted-foreground">Left out: {draft.leftOut.join("; ")}</p>
           ) : null}
           <label className="flex items-start gap-2 text-sm">
-            <input type="checkbox" checked={verified} onChange={(e) => setVerified(e.target.checked)} disabled={busy} />
+            <input
+              type="checkbox"
+              checked={verified}
+              onChange={(e) => setVerified(e.target.checked)}
+              disabled={busy || Boolean(changed)}
+            />
             I checked the narrative, dates, doses and clinical statements against the source.
           </label>
           <div className="flex flex-wrap gap-2">

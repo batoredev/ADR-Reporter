@@ -48,6 +48,11 @@ Expiry Date: 02/2028
 Plot No. 12, Industrial Area, Baddi (HP) 173 205`;
 
 describe("learning from submitted reports", () => {
+  it("removes unlabelled emails and labelled alphanumeric record numbers from all learning fields", () => {
+    const note = "Contact clinic+qa@example.invalid\nMRN AB1234XY";
+    const result = deidentify(note, blank({ reactionDetails: note }));
+    expect(JSON.stringify(result)).not.toMatch(/clinic|example.invalid|AB1234XY/);
+  });
   it("keeps only a de-identified copy: initials for the name, no contact or record numbers", () => {
     const transcript =
       "Name: Ravi Menon   Age/Sex: 52 yrs/M\nAddress: 14 Lake Road, Kochi\nPh: 98470 12345\nIP No: 448812\nRavi Menon developed urticaria after Tab Cefixime 200mg";
@@ -98,7 +103,22 @@ describe("learning from submitted reports", () => {
     ]);
   });
 
-  it("treats the same value written two ways as no correction, and a removed reading as null", () => {
+  it.each([
+    ["125 mg/5 mL", "125 mg"],
+    ["125 mg / 5 mL", "125 mg"],
+    ["125 mg per 5 mL", "125 mg"],
+    ["10.5 mg", "5 mg"],
+    ["KZ4417A", "KZ4417"],
+    ["125 mg", "25 mg"],
+  ])("rejects a fragment of %s as independent evidence for %s", (source, final) => {
+    expect(writtenForm(source, "text", final)).toBeNull();
+    const result = correctReading(source, blank({ medicines: [medicine({ dose: source })] }), [
+      { path: ["medicines", 0, "dose"], kind: "text", change: "CHANGED", final },
+    ]);
+    expect(result.trainable).toBe(false);
+  });
+
+  it("keeps an unsupported composition expansion for review and clears a removed reading", () => {
     const reading = blank({ medicines: [medicine({ name: "Moxikind CV", dose: "1 tab" })] });
     const result = correctReading("Moxikind CV\n1 tab BD", reading, [
       {
@@ -109,7 +129,9 @@ describe("learning from submitted reports", () => {
       },
       { path: ["medicines", 0, "dose"], kind: "text", change: "CLEARED", final: null },
     ]);
+    expect(result.trainable).toBe(false);
     expect(result.corrections).toEqual([
+      expect.objectContaining({ path: "medicines.0.name", found: false }),
       { path: "medicines.0.dose", change: "CLEARED", from: "1 tab", to: null, found: true },
     ]);
     expect(result.target.medicines[0]).toMatchObject({ name: "Moxikind CV", dose: null });

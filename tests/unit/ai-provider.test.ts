@@ -32,9 +32,20 @@ afterEach(() => {
 });
 
 describe("AI routing and paid opt-in", () => {
-  it("defaults to Ollama then Gemini and excludes Claude even with an explicit key/order", () => {
+  it("requires an explicit provider before using cloud credentials or crossing providers", () => {
     const env = { OLLAMA_API_KEY: "test", GEMINI_API_KEY: "test", ANTHROPIC_API_KEY: "test" };
-    expect(configuredProviders(env).map((p) => p.name)).toEqual(["ollama", "gemini", "gemini"]);
+    expect(configuredProviders(env)).toEqual([]);
+    expect(configuredProviders({ ...env, AI_PROVIDER: "auto" })).toEqual([]);
+    expect(
+      configuredProviders({ ...env, AI_PROVIDER: "auto", OLLAMA_BASE_URL: "http://127.0.0.1:11434" }).map(
+        (p) => p.name,
+      ),
+    ).toEqual(["ollama"]);
+    expect(configuredProviders({ ...env, AI_PROVIDER: "ollama,gemini" }).map((p) => p.name)).toEqual([
+      "ollama",
+      "gemini",
+      "gemini",
+    ]);
     expect(configuredProviders({ ...env, AI_PROVIDER: "anthropic" })).toHaveLength(0);
     expect(aiStatus(env).paidEnabled).toBe(false);
   });

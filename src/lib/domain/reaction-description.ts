@@ -1,5 +1,4 @@
-// Item 7 (the description of the reaction) written from the finished form by fixed rules: every fact in it is a value
-// in the form, so it can never disagree with the rest of the report.
+// Item 7 is drafted by fixed rules. A reporter still needs to check the wording against the source.
 import type { CaseFormValues } from "./case-form";
 import { AGE_UNIT_LABELS, SERIOUSNESS_CRITERION_LABELS } from "./labels";
 import { onlyPatientWords } from "./clinical-text";
@@ -156,7 +155,8 @@ export function describeReaction(v: CaseFormValues, notes: string[] = [], undeci
     const extra = (words.toLowerCase().match(/[a-z]{4,}/g) ?? []).filter((w) => !said.includes(w) && !COMMON.has(w));
     if (extra.length >= 2 && !out.some((s) => s.includes(words))) out.push(`In the reporter's words: "${words}".`);
   }
-  return out.join(" ").slice(0, 4000);
+  // The caller checks the complete text before saving. Never silently drop the last statement.
+  return out.join(" ");
 }
 
 const COMMON = new Set(

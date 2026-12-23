@@ -4,6 +4,7 @@
 // (the versions installed here), which Supabase's Deno runtime loads itself.
 // The file can be deployed with the Supabase CLI or pasted into the dashboard editor.
 import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { build } from "esbuild";
 
 const OUT = "supabase/functions/api/index.ts";
@@ -13,6 +14,10 @@ const version = (name) => JSON.parse(readFileSync(`node_modules/${name}/package.
 const npmSpecifiers = {
   name: "npm-specifiers",
   setup(b) {
+    // Never include the Node process launcher in an Edge Function.
+    b.onResolve({ filter: /^@\/server\/pdf\/inspect-upload$/ }, () => ({
+      path: resolve("src/server/pdf/inspect-remote.ts"),
+    }));
     // "server-only" guards against importing server code into the browser bundle; it has no meaning here.
     b.onResolve({ filter: /^server-only$/ }, () => ({ path: "server-only", namespace: "stub" }));
     b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: "", loader: "js" }));

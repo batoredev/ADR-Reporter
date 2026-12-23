@@ -23,15 +23,31 @@ type Queue = Awaited<ReturnType<typeof getReviewQueue>> & { filter: QueueFilter 
 export function ReviewQueueView() {
   const user = useUser();
   const allowed = useRequireAccess(canReview);
-  const filterParam = useSearchParams().get("filter");
-  const state = useApi<Queue>(
-    allowed ? `/review${filterParam ? `?filter=${encodeURIComponent(filterParam)}` : ""}` : null,
-  );
+  const params = useSearchParams();
+  const q = params.get("q") ?? "";
+  const after = params.get("after");
+  const queueUrl = (filter: string, cursor?: string | null, term = q) => {
+    const search = new URLSearchParams();
+    if (filter && filter !== "pending") search.set("filter", filter);
+    if (term) search.set("q", term);
+    if (cursor) search.set("after", cursor);
+    return search.size ? "/review?" + search.toString() : "/review";
+  };
+  const state = useApi<Queue>(allowed ? queueUrl(params.get("filter") ?? "", after) : null);
   if (!allowed) return null;
+  if (after && state.error?.status === 409)
+    return (
+      <div role="alert" className="mx-auto max-w-xl space-y-3 py-10 text-center">
+        <p>{state.error.message}</p>
+        <Button asChild variant="outline">
+          <Link href={queueUrl(params.get("filter") ?? "")}>Return to the first page</Link>
+        </Button>
+      </div>
+    );
 
   return (
     <Loaded state={state}>
-      {({ filter, cases, counts }) => (
+      {({ filter, cases, counts, nextAfter }) => (
         <div className="mx-auto max-w-6xl space-y-5">
           <div>
             <h1 className="text-3xl font-semibold tracking-tight">Review queue</h1>
@@ -41,11 +57,32 @@ export function ReviewQueueView() {
             </p>
           </div>
 
+          <form role="search" action="/review" method="get" className="flex flex-wrap items-center gap-2">
+            <input type="hidden" name="filter" value={filter} />
+            <input
+              key={q}
+              name="q"
+              aria-label="Report ID"
+              placeholder="Report ID"
+              maxLength={64}
+              pattern="[A-Za-z0-9_\-]*"
+              defaultValue={q}
+              className="rounded-md border bg-background px-3 py-2"
+            />
+            <Button type="submit" variant="outline">
+              Search
+            </Button>
+            {q && (
+              <Link className="underline" href={queueUrl(filter, null, "")}>
+                Clear search
+              </Link>
+            )}
+          </form>
           <nav aria-label="Filter the queue" className="flex gap-1 overflow-x-auto border-b text-sm">
             {(Object.entries(QUEUE_FILTERS) as [QueueFilter, string][]).map(([key, label]) => (
               <Link
                 key={key}
-                href={key === "pending" ? "/review" : `/review?filter=${key}`}
+                href={queueUrl(key)}
                 aria-current={filter === key ? "page" : undefined}
                 className={cn(
                   "flex min-h-12 shrink-0 items-center gap-2 border-b-2 border-transparent px-4 py-3 font-medium",
@@ -107,6 +144,11 @@ export function ReviewQueueView() {
                       </TableCell>
                       <TableCell className="min-w-36 whitespace-normal">
                         <StatusBadge status={c.status} />
+                        {c.holdDue && (
+                          <span className="block text-xs font-medium text-warning">
+                            On hold · Due {formatDateTime(new Date(c.holdDue))}
+                          </span>
+                        )}
                         <span className="mt-0.5 block text-xs text-muted-foreground">
                           {c.assignee ? (c.assigneeId === user.id ? "You" : c.assignee.name) : "Not taken up"}
                         </span>
@@ -155,6 +197,23 @@ export function ReviewQueueView() {
               </TableBody>
             </Table>
           </div>
+          {(after || nextAfter) && (
+            <nav aria-label="Review queue pages" className="flex items-center justify-between gap-3">
+              {after && (
+                <Link className="underline" href={queueUrl(filter)}>
+                  First page
+                </Link>
+              )}
+              <span className="text-sm text-muted-foreground">
+                {cases.length} shown of {counts[filter]}
+              </span>
+              {nextAfter && (
+                <Button asChild variant="outline">
+                  <Link href={queueUrl(filter, nextAfter)}>Next page</Link>
+                </Button>
+              )}
+            </nav>
+          )}
         </div>
       )}
     </Loaded>

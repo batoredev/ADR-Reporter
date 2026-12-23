@@ -1,10 +1,13 @@
 import "server-only";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { PDFDocument, StandardFonts, degrees, rgb, type PDFFont } from "pdf-lib";
 import fieldMap from "../../../docs/reference/adrrf-v1.4-field-map.json";
 import type { CaseSnapshot } from "@/lib/domain/snapshot";
 import { formatForOfficialForm } from "@/lib/domain/partial-date";
+import { WorkflowError } from "@/server/workflow/errors";
+import { needsShaping, prepareIndic } from "./indic-text";
 
 // Fills the official PvPI Suspected ADR Reporting Form v1.4 (ADRRF_2.pdf) using
 // the verified field map. Rules (docs/ARCHITECTURE_PLAN.md, sections 2 and 9):
@@ -41,6 +44,8 @@ const PROTECTED = new Set<string>([
 // The blank official form. Node.js (tests, local API) reads it from docs/reference;
 // the Edge Function installs a loader that fetches it from the website.
 let template: Uint8Array | null = null;
+// This form and the protected-field map must be reviewed and updated together.
+const FORM_SHA256 = "40af4962d6dd65ce538ff4791805b0632085159623c5a4beeb755442f6c0ed0b";
 let loader: () => Promise<Uint8Array> = async () =>
   new Uint8Array(await readFile(path.join(process.cwd(), "docs/reference/ADRRF_2.pdf")));
 
@@ -50,8 +55,15 @@ export function setFormTemplateLoader(load: () => Promise<Uint8Array>) {
 }
 
 async function loadTemplate(): Promise<Uint8Array> {
-  template ??= await loader();
-  return template;
+  if (template) return template;
+  const bytes = new Uint8Array(await loader());
+  if (createHash("sha256").update(bytes).digest("hex") !== FORM_SHA256)
+    throw new WorkflowError(
+      "The reporting form does not match the reviewed template. Contact the administrator.",
+      "CONFLICT",
+    );
+  template = bytes;
+  return bytes;
 }
 
 const AGE_UNITS: Record<string, string> = { YEARS: "years", MONTHS: "months", WEEKS: "weeks", DAYS: "days" };
@@ -93,12 +105,21 @@ const RECHALLENGE_COLUMNS: Record<string, "yes" | "no" | "effectUnknown"> = {
 };
 const ROMAN = ["i", "ii", "iii", "iv"];
 
-/** Replaces characters the standard PDF font cannot print (WinAnsi), so generation never fails. */
+/** Preserve common clinical symbols using equivalent printable notation. */
 function printable(font: PDFFont, text: string, flag: { replaced: boolean }) {
-  const replacements: Record<string, string> = { "≤": "<=", "≥": ">=", "→": "->", "×": "x", "≈": "~", "\t": " " };
+  const replacements: Record<string, string> = {
+    "≤": "<=",
+    "≥": ">=",
+    "→": "->",
+    "×": "x",
+    "≈": "~",
+    "\t": " ",
+    μ: "µ",
+    "−": "-",
+  };
   let out = "";
-  for (const ch of text.replace(/\r/g, "")) {
-    if (ch === "\n") {
+  for (const ch of text.replace(/\r\n?/g, "\n")) {
+    if (ch === "\n" || needsShaping(ch)) {
       out += ch;
       continue;
     }
@@ -138,7 +159,15 @@ export async function generatePvpiPdf(s: CaseSnapshot, options: PdfOptions): Pro
         if (helv.widthOfTextAtSize(next, size) <= width) line = next;
         else {
           if (line) lines.push(line);
-          line = word;
+          line = "";
+          // Split even unbroken identifiers so no part falls outside a sheet.
+          for (const ch of word) {
+            if (line && helv.widthOfTextAtSize(line + ch, size) > width) {
+              lines.push(line);
+              line = "";
+            }
+            line += ch;
+          }
         }
       }
       lines.push(line);
@@ -160,9 +189,10 @@ export async function generatePvpiPdf(s: CaseSnapshot, options: PdfOptions): Pro
     const field = form.getTextField(name);
     const { width, height } = rectOf(name);
     let size = 8;
-    while (size > 5.5 && helv.widthOfTextAtSize(text, size) > width - 3) size -= 0.5;
+    const shaped = needsShaping(text);
+    while (!shaped && size > 5.5 && helv.widthOfTextAtSize(text, size) > width - 3) size -= 0.5;
     let shown = text;
-    if (helv.widthOfTextAtSize(text, size) > width - 3) {
+    if (shaped || helv.widthOfTextAtSize(text, size) > width - 3) {
       continuation.push({ label, text });
       size = 6;
       shown = helv.widthOfTextAtSize("See cont. sheet", size) <= width - 3 ? "See cont. sheet" : "See cont.";
@@ -185,6 +215,13 @@ export async function generatePvpiPdf(s: CaseSnapshot, options: PdfOptions): Pro
     const field = form.getTextField(name);
     const { width, height } = rectOf(name);
     field.enableMultiline();
+    if (needsShaping(text)) {
+      continuation.push({ label, text });
+      field.setFontSize(7);
+      field.setText("See continuation sheet");
+      filled[name] = "See continuation sheet";
+      return;
+    }
     const capacity = (size: number) => Math.max(1, Math.floor((height - 4) / (size * 1.17)));
     let size = 8;
     let lines = wrap(text, size, width - 6);
@@ -196,7 +233,7 @@ export async function generatePvpiPdf(s: CaseSnapshot, options: PdfOptions): Pro
     let shown = lines;
     if (lines.length > maxLines) {
       shown = [...lines.slice(0, maxLines - 1), "(continued on the continuation sheet)"];
-      continuation.push({ label, text: lines.slice(maxLines - 1).join(" ") });
+      continuation.push({ label, text });
     }
     field.setText(shown.join("\n"));
     field.setFontSize(size);
@@ -219,7 +256,7 @@ export async function generatePvpiPdf(s: CaseSnapshot, options: PdfOptions): Pro
   cell(
     F["patient.ageOrDateOfBirth"],
     s.patient.ageValue != null
-      ? `${s.patient.ageValue} ${AGE_UNITS[s.patient.ageUnit ?? "YEARS"]}`
+      ? `${s.patient.ageValue} ${s.patient.ageUnit ? AGE_UNITS[s.patient.ageUnit] : "(unit missing)"}`
       : date(s.patient.dateOfBirth, s.patient.dateOfBirthApprox),
     "2. Age or date of birth",
   );
@@ -247,13 +284,23 @@ export async function generatePvpiPdf(s: CaseSnapshot, options: PdfOptions): Pro
     s.reaction.terms ? `Reaction: ${s.reaction.terms}` : "",
     s.reaction.description ?? "",
     s.reaction.management ? `Management: ${s.reaction.management}` : "",
-    ...treated.map(
-      (p) =>
-        `Given for the reaction: ${[p.name, p.dose, p.route, p.frequency].filter(Boolean).join(", ")}` +
-        (p.startDate ? `, from ${date(p.startDate, p.startDateApprox)}` : "") +
-        (p.ongoing ? ", ongoing" : p.stopDate ? ` to ${date(p.stopDate, p.stopDateApprox)}` : "") +
-        ".",
-    ),
+    ...treated.map((p) => {
+      const unknown = new Set(p.unknownFields ?? []);
+      const value = (field: string, label: string, text: string | null) =>
+        text || (unknown.has(field) ? label + " unknown" : "");
+      const details = [
+        p.name,
+        value("dose", "dose", p.dose),
+        value("route", "route", p.route),
+        value("frequency", "frequency", p.frequency),
+        value("startDate", "start date", p.startDate && "from " + date(p.startDate, p.startDateApprox)),
+        p.ongoing
+          ? "ongoing"
+          : value("stopDate", "stop date", p.stopDate && "to " + date(p.stopDate, p.stopDateApprox)),
+        value("indication", "indication", p.indication && "indication: " + p.indication),
+      ];
+      return "Given for the reaction: " + details.filter(Boolean).join(", ") + ".";
+    }),
   ].filter(Boolean);
   box(F["reaction.descriptionAndManagement"], item7.join("\n"), "7. Event/reaction and management");
   box(
@@ -285,22 +332,45 @@ export async function generatePvpiPdf(s: CaseSnapshot, options: PdfOptions): Pro
   cell(F["seriousness.deathDate"], date(s.seriousness.deathDate, s.seriousness.deathDateApprox), "14. Date of death");
   if (s.outcome) tick(F[OUTCOMES[s.outcome]]);
 
+  function overflowMedicine(
+    m: CaseSnapshot["concomitantProducts"][number] | CaseSnapshot["suspectedMedicines"][number],
+  ) {
+    const unknown = new Set(m.unknownFields ?? []);
+    const detail = (field: string, label: string, value?: string | null) => {
+      const shown = orUnknown(value, unknown.has(field));
+      return shown ? `${label}: ${shown}` : "";
+    };
+    const enumLabel = (value?: string | null) => value?.replaceAll("_", " ").toLowerCase();
+    return clean(
+      [
+        m.name,
+        detail("dose", "Dose", m.dose),
+        detail("route", "Route", m.route),
+        detail("frequency", "Frequency", m.frequency),
+        detail("startDate", "Started", date(m.startDate, m.startDateApprox)),
+        detail("stopDate", "Stopped", m.ongoing ? "Ongoing" : date(m.stopDate, m.stopDateApprox)),
+        detail("indication", "Indication", m.indication),
+        ...("manufacturer" in m
+          ? [
+              detail("manufacturer", "Manufacturer", m.manufacturer),
+              detail("batchLot", "Batch/lot", m.batchLot),
+              detail("expiryDate", "Expiry", date(m.expiryDate, m.expiryDateApprox)),
+              detail("actionTaken", "Action taken", enumLabel(m.actionTaken)),
+              detail("rechallenge", "Reaction on reintroduction", enumLabel(m.rechallenge)),
+              detail("rechallengeDose", "Reintroduced dose", m.rechallengeDose),
+            ]
+          : []),
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    );
+  }
+
   // C. Suspected medicines (items 8-10)
   s.suspectedMedicines.forEach((m, i) => {
     const u = new Set(m.unknownFields ?? []);
-    const summary = () =>
-      [
-        m.name,
-        m.dose,
-        m.route,
-        m.frequency,
-        m.startDate && `from ${date(m.startDate, m.startDateApprox)}`,
-        m.indication && `for ${m.indication}`,
-      ]
-        .filter(Boolean)
-        .join(", ");
     if (i >= 4) {
-      continuation.push({ label: `8. Suspected medicine ${i + 1}`, text: summary() });
+      continuation.push({ label: `8. Suspected medicine ${i + 1}`, text: overflowMedicine(m) });
       return;
     }
     const row = fieldMap.suspectedMedicines.rows[i];
@@ -338,7 +408,7 @@ export async function generatePvpiPdf(s: CaseSnapshot, options: PdfOptions): Pro
       if (i >= 3) {
         continuation.push({
           label: `11. Concomitant product ${i + 1}`,
-          text: [p.name, p.dose, p.route, p.frequency, p.indication].filter(Boolean).join(", "),
+          text: overflowMedicine(p),
         });
         return;
       }
@@ -381,8 +451,9 @@ export async function generatePvpiPdf(s: CaseSnapshot, options: PdfOptions): Pro
     // Identifies the report on every sheet, as the form asks ("# Use separate page for more information").
     const ident = clean(
       [
-        s.patient.initials && `Patient initials: ${s.patient.initials}`,
-        s.reaction.terms && `Reaction: ${s.reaction.terms}`,
+        s.patient.initials &&
+          `Patient initials: ${needsShaping(s.patient.initials) ? "see item 1" : s.patient.initials}`,
+        s.reaction.terms && `Reaction: ${needsShaping(s.reaction.terms) ? "see item 7" : s.reaction.terms}`,
         s.reaction.startDate && `Onset: ${date(s.reaction.startDate, s.reaction.startDateApprox)}`,
         s.reporter.reportDate && `Date of report: ${date(s.reporter.reportDate)}`,
       ]
@@ -404,7 +475,9 @@ export async function generatePvpiPdf(s: CaseSnapshot, options: PdfOptions): Pro
         color: rgb(1, 1, 1),
       });
       y -= 24;
-      for (const line of wrap(ident, 8.5, 515)) {
+      // Preserve the full terms in item 7. Pasted line breaks in a repeated
+      // heading must never push the continuation text off the page.
+      for (const line of wrap(ident.replace(/\s+/g, " "), 8.5, 515)) {
         page.drawText(line, { x: 40, y, size: 8.5, font: helv });
         y -= 11;
       }
@@ -423,17 +496,29 @@ export async function generatePvpiPdf(s: CaseSnapshot, options: PdfOptions): Pro
       y -= 18;
     };
     heading();
+    const indic = continuation.some((e) => needsShaping(e.text)) ? await prepareIndic(pdf, helv, continuation) : null;
     for (const entry of continuation) {
-      const lines = wrap(entry.text, 9, 505);
-      if (y - 13 - lines.length * 12 < 60) {
+      const lines = indic?.prepared.get(entry) ?? wrap(entry.text, 9, 505);
+      if (y < 85) {
         page = pdf.addPage([595.2, 841.92]);
         heading();
       }
       page.drawText(entry.label, { x: 40, y, size: 9, font: bold });
       y -= 13;
       for (const line of lines) {
-        page.drawText(line, { x: 52, y, size: 9, font: helv });
-        y -= 12;
+        if (y < 60) {
+          page = pdf.addPage([595.2, 841.92]);
+          heading();
+          page.drawText(entry.label + " (continued)", { x: 40, y, size: 9, font: bold });
+          y -= 13;
+        }
+        if (typeof line === "string") {
+          page.drawText(line, { x: 52, y, size: 9, font: helv });
+          y -= 12;
+        } else {
+          indic!.draw(page, line, 52, y);
+          y -= 19;
+        }
       }
       y -= 7;
     }
@@ -451,6 +536,11 @@ export async function generatePvpiPdf(s: CaseSnapshot, options: PdfOptions): Pro
   const reference = clean(
     `Internal ref ${options.caseNumber} · ${options.versionLabel} · generated ${options.generatedOn} · ADR Reporter${options.fictional ? " (fictional prototype)" : ""}`,
   );
+  if (flag.replaced || needsShaping(reference)) {
+    throw new WorkflowError(
+      "This PDF cannot display some characters in the report. The original text is preserved. Contact the reporting team for a supported format before forwarding.",
+    );
+  }
   const marks = [
     ...(options.mode === "draft" ? ["DRAFT - NOT FOR SUBMISSION"] : []),
     ...(options.fictional ? ["FICTIONAL - DEMONSTRATION ONLY"] : []),

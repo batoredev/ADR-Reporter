@@ -14,6 +14,7 @@ import { processChatJob, uploadChatBatch } from "@/server/workflow/chat-document
 import { getReportChat, sendReportChatMessage } from "@/server/workflow/report-chat";
 import { approveCase, claimCase, recordChecklistItem } from "@/server/workflow/review";
 import { hasTestDb, userFor } from "./helpers";
+import { captureLearningExamples } from "@/server/workflow/learning";
 
 type User = Awaited<ReturnType<typeof userFor>>;
 const none = { value: null, sourceText: null, uncertain: false, approximate: false };
@@ -184,6 +185,7 @@ describe.skipIf(!hasTestDb)("learning from submitted reports", () => {
   });
 
   it("keeps each reading as the reporter corrected it, and makes it training data once a reviewer approves", async () => {
+    vi.stubEnv("LEARN_FROM_REPORTS", "on");
     const user = await userFor("pharmacist@demo.test");
     const { id } = await createDraft(user);
     await readPack(user, id);
@@ -207,14 +209,28 @@ describe.skipIf(!hasTestDb)("learning from submitted reports", () => {
       await recordChecklistItem(reviewer, id, { item, outcome: "VERIFIED" });
     await approveCase(reviewer, id);
     expect((await db.learningExample.findUniqueOrThrow({ where: { id: example.id } })).status).toBe("APPROVED");
+    const job = await db.documentExtractionJob.findFirstOrThrow({ where: { caseId: id } });
+    await db.documentExtractionJob.update({
+      where: { id: job.id },
+      data: { status: "FAILED", errorMessage: "Skipped by you." },
+    });
+    expect(await db.$transaction((tx) => captureLearningExamples(tx, id))).toBe(0);
+    expect((await db.learningExample.findUniqueOrThrow({ where: { id: example.id } })).status).toBe("EXCLUDED");
+    await db.documentExtractionJob.update({ where: { id: job.id }, data: { status: "SUCCEEDED", errorMessage: null } });
+    expect(await db.$transaction((tx) => captureLearningExamples(tx, id))).toBe(0);
+    expect((await db.learningExample.findUniqueOrThrow({ where: { id: example.id } })).status).toBe("EXCLUDED");
   }, 60_000);
 
-  it("keeps nothing when learning is switched off", async () => {
-    vi.stubEnv("LEARN_FROM_REPORTS", "off");
-    const user = await userFor("pharmacist@demo.test");
-    const { id } = await createDraft(user);
-    await readPack(user, id);
-    await correctAndSubmit(user, id);
-    expect(await db.learningExample.count({ where: { caseId: id } })).toBe(0);
-  }, 60_000);
+  it.each(["off", undefined, ""])(
+    "keeps nothing without explicit opt-in (%s)",
+    async (setting) => {
+      vi.stubEnv("LEARN_FROM_REPORTS", setting);
+      const user = await userFor("pharmacist@demo.test");
+      const { id } = await createDraft(user);
+      await readPack(user, id);
+      await correctAndSubmit(user, id);
+      expect(await db.learningExample.count({ where: { caseId: id } })).toBe(0);
+    },
+    60_000,
+  );
 });

@@ -1,21 +1,26 @@
 // Writes the reader's lessons from real reports into the training folder (gitignored), for ml/structurer/train.py.
 //   npm run ml:export-learning                       approved reports only (the default)
-//   npm run ml:export-learning -- --include-submitted also reports not yet reviewed
 //
-// Only de-identified examples are stored in the database (initials, no contact or record numbers), and only
-// those are exported. About one report in five goes to the real test set, never to training, by a stable hash
+// Treat these files as sensitive even after automatic redaction.
+// About one report in five goes to the real test set, never to training, by a stable hash
 // of the report, so the same report always stays on the same side.
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createPrismaClient } from "../src/server/db-client";
+import { PAGE_MESSAGES } from "../src/lib/domain/page-messages";
 
 async function main() {
-  const includeSubmitted = process.argv.includes("--include-submitted");
+  if (process.env.LEARN_FROM_REPORTS?.trim().toLowerCase() !== "on")
+    throw new Error("Learning export is disabled. Explicit institutional opt-in is required.");
+  if (process.argv.includes("--include-submitted")) throw new Error("Only approved examples may be exported.");
   const out = "ml/data/real";
   const db = createPrismaClient();
 
   const examples = await db.learningExample.findMany({
-    where: { status: includeSubmitted ? { in: ["APPROVED", "SUBMITTED"] } : "APPROVED" },
+    where: {
+      status: "APPROVED",
+      run: { document: { extractionJobs: { none: { status: "FAILED", errorMessage: PAGE_MESSAGES.SKIPPED } } } },
+    },
     select: { caseId: true, documentType: true, transcript: true, target: true, corrections: true, trainable: true },
     orderBy: { createdAt: "asc" },
   });

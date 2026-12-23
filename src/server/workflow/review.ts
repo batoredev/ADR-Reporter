@@ -2,6 +2,7 @@ import "server-only";
 import type { Prisma } from "@/generated/prisma/client";
 import { ChecklistItemKey, type CaseStatus } from "@/generated/prisma/enums";
 import { canReview } from "@/lib/domain/access";
+import { isDefinitelyBefore } from "@/lib/domain/partial-date";
 import { buildCaseSnapshot, caseSnapshotInclude } from "@/lib/domain/snapshot";
 import { isDemoMode } from "@/lib/demo";
 import { todayInAppZone } from "@/lib/format";
@@ -13,9 +14,17 @@ import { saveFile } from "@/server/storage";
 import { lockCase } from "./cases";
 import { WorkflowError } from "./errors";
 import { setLearningStatus } from "./learning";
+import { currentHold, notice, requireNoHold } from "./review-followup";
+import { PAGE_MESSAGES } from "@/lib/domain/page-messages";
 
 const json = (v: unknown) => v as Prisma.InputJsonValue;
 const CHECKLIST_KEYS = Object.values(ChecklistItemKey);
+
+// Compare under the row lock so a resubmission cannot race the decision.
+function assertReviewVersion(current: number, expected: number | undefined) {
+  if (expected !== undefined && expected !== current)
+    throw new WorkflowError("This report has changed. Reload and review the current version.", "CONFLICT");
+}
 
 /** Takes up an unassigned case. One atomic update, so concurrent clicks have exactly one winner. */
 export async function claimCase(user: CurrentUser, caseId: string) {
@@ -71,6 +80,7 @@ export async function releaseCase(user: CurrentUser, caseId: string, reason: str
   return db.$transaction(async (tx) => {
     const { c, access } = await lockCase(user, caseId, tx);
     if (!access.release) throw new WorkflowError("You cannot release this case.", "FORBIDDEN");
+    await requireNoHold(tx, c.id, c.currentVersion);
     await tx.adrCase.update({
       where: { id: c.id },
       data: {
@@ -108,6 +118,14 @@ export async function reassignCase(user: CurrentUser, caseId: string, toUserId: 
     if (!target) throw new WorkflowError("Choose a reviewer from your institution.");
     if (target.id === c.reporterId) throw new WorkflowError("A report cannot be assigned to the person who wrote it.");
     if (target.id === c.assigneeId) throw new WorkflowError(`${target.name} already holds this case.`);
+    const hold = await currentHold(tx, c.id, c.currentVersion);
+    if (hold?.requestedId === target.id)
+      throw new WorkflowError(
+        "The second reviewer must remain independent. Resolve the hold or choose someone else.",
+        "CONFLICT",
+      );
+    await notice(tx, user, c.id, target.id, "ASSIGNED");
+    await notice(tx, user, c.id, c.assigneeId, "REASSIGNED");
     const status: CaseStatus =
       c.status === "SUBMITTED" || (c.status === "RESUBMITTED" && !c.assigneeId) ? "UNDER_REVIEW" : c.status;
     await tx.adrCase.update({
@@ -137,10 +155,50 @@ export async function reassignCase(user: CurrentUser, caseId: string, toUserId: 
   });
 }
 
+/** A deliberate source comparison by an assigned reviewer, independent of the reporter's declaration. */
+export async function recordEvidenceCheck(
+  user: CurrentUser,
+  caseId: string,
+  versionNo: number,
+  fieldPath: string,
+  documentId: string,
+  checked: boolean,
+) {
+  if (!fieldPath || fieldPath.length > 300 || !documentId || typeof checked !== "boolean")
+    throw new WorkflowError("Choose a document field to check.");
+  return db.$transaction(async (tx) => {
+    const { c, access } = await lockCase(user, caseId, tx);
+    if (!access.decide || c.reporterId === user.id)
+      throw new WorkflowError("Only the assigned reviewer can check evidence.", "FORBIDDEN");
+    assertReviewVersion(c.currentVersion, versionNo);
+    const source = await tx.fieldProvenance.findFirst({
+      where: {
+        caseId,
+        fieldPath,
+        documentId,
+        document: { caseId, extractionJobs: { none: { status: "FAILED", errorMessage: PAGE_MESSAGES.SKIPPED } } },
+      },
+      select: { id: true, extractedItemId: true },
+    });
+    if (!source) throw new WorkflowError("The source has changed. Reload the report.", "CONFLICT");
+    await writeAudit(
+      {
+        institutionId: user.institutionId,
+        actorId: user.id,
+        caseId,
+        action: checked ? "EVIDENCE_CHECKED" : "EVIDENCE_CHECK_WITHDRAWN",
+        details: { versionNo, fieldPath, documentId, provenanceId: source.id, extractedItemId: source.extractedItemId },
+      },
+      tx,
+    );
+  });
+}
+
 export async function recordChecklistItem(
   user: CurrentUser,
   caseId: string,
   input: { item: string; outcome: "VERIFIED" | "VERIFIED_WITH_EXCEPTION" | "CLEAR"; exceptionReason?: string },
+  expectedVersion?: number,
 ) {
   if (!CHECKLIST_KEYS.includes(input.item as ChecklistItemKey)) throw new WorkflowError("Unknown checklist item.");
   const item = input.item as ChecklistItemKey;
@@ -150,6 +208,7 @@ export async function recordChecklistItem(
   return db.$transaction(async (tx) => {
     const { c, access } = await lockCase(user, caseId, tx);
     if (!access.decide) throw new WorkflowError("Only the assigned reviewer can complete the checklist.", "FORBIDDEN");
+    assertReviewVersion(c.currentVersion, expectedVersion);
     const key = { caseId_versionNo_item: { caseId: c.id, versionNo: c.currentVersion, item } };
     if (input.outcome === "CLEAR") {
       await tx.reviewChecklistItem.deleteMany({ where: { caseId: c.id, versionNo: c.currentVersion, item } });
@@ -198,6 +257,8 @@ export async function addComment(
           : "You cannot comment on this case.",
         "FORBIDDEN",
       );
+    if (user.id === c.reporterId) await notice(tx, user, c.id, c.assigneeId, "REPLY");
+    else await notice(tx, user, c.id, c.reporterId, "COMMENT");
     await tx.reviewComment.create({
       data: {
         caseId: c.id,
@@ -265,12 +326,14 @@ export async function approvalBlockers(
   return { missingChecklist: missing, openIssues };
 }
 
-export async function approveCase(user: CurrentUser, caseId: string) {
+export async function approveCase(user: CurrentUser, caseId: string, expectedVersion?: number) {
   return db.$transaction(
     async (tx) => {
       const { c, access } = await lockCase(user, caseId, tx);
       if (c.reporterId === user.id) throw new WorkflowError("You cannot approve a report you wrote.", "FORBIDDEN");
       if (!access.decide) throw new WorkflowError("Only the assigned reviewer can approve this case.", "FORBIDDEN");
+      assertReviewVersion(c.currentVersion, expectedVersion);
+      await requireNoHold(tx, c.id, c.currentVersion);
       const blockers = await approvalBlockers(c.id, c.currentVersion, tx);
       if (blockers.missingChecklist.length)
         throw new WorkflowError(`Complete the checklist first (${blockers.missingChecklist.length} item(s) left).`);
@@ -278,6 +341,23 @@ export async function approveCase(user: CurrentUser, caseId: string) {
         throw new WorkflowError(
           "Resolve each open issue, or acknowledge it as unavailable with a reason, before approving.",
         );
+
+      // A checked box cannot reconcile two incompatible clinical facts.
+      const death = c.seriousnessCriteria.includes("DEATH");
+      if (
+        (c.outcome === "FATAL" && !death) ||
+        (death && c.outcome && c.outcome !== "FATAL" && c.outcome !== "UNKNOWN") ||
+        (c.seriousAnswer === "NO" && c.seriousnessCriteria.length > 0) ||
+        (c.deathDate && !death)
+      ) {
+        throw new WorkflowError("Return this report to reconcile seriousness, death and outcome before approval.");
+      }
+      if (c.ageValue !== null && !c.ageUnit)
+        throw new WorkflowError("Return this report to confirm the age unit before approval.");
+      if (isDefinitelyBefore(c.reactionStartDate, c.dateOfBirth))
+        throw new WorkflowError("Return this report to correct the date of birth after reaction onset.");
+      if (isDefinitelyBefore(c.deathDate, c.reactionStartDate))
+        throw new WorkflowError("Return this report to check the date of death before reaction onset.");
 
       const reviewedVersion = c.currentVersion;
       const versionNo = reviewedVersion + 1;
@@ -332,18 +412,22 @@ export async function approveCase(user: CurrentUser, caseId: string) {
         },
         tx,
       );
+      await notice(tx, user, c.id, c.reporterId, "APPROVED");
       return { versionNo };
     },
     { timeout: 20_000 },
   );
 }
 
-export async function returnCase(user: CurrentUser, caseId: string, reason: string) {
+export async function returnCase(user: CurrentUser, caseId: string, reason: string, expectedVersion?: number) {
   const text = reason.trim();
   if (text.length < 5) throw new WorkflowError("Explain what the reporter needs to correct.");
   return db.$transaction(async (tx) => {
     const { c, access } = await lockCase(user, caseId, tx);
     if (!access.decide) throw new WorkflowError("Only the assigned reviewer can return this case.", "FORBIDDEN");
+    assertReviewVersion(c.currentVersion, expectedVersion);
+    await requireNoHold(tx, c.id, c.currentVersion);
+    await notice(tx, user, c.id, c.reporterId, "RETURNED");
     await tx.adrCase.update({ where: { id: c.id }, data: { status: "RETURNED", lockVersion: { increment: 1 } } });
     await tx.reviewDecision.create({
       data: {

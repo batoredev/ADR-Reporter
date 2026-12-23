@@ -15,6 +15,8 @@ import {
   type ChatState,
 } from "@/lib/domain/report-chat";
 import { db } from "@/server/db";
+import { writeAudit } from "@/server/audit";
+import { PAGE_MESSAGES } from "@/lib/domain/page-messages";
 
 export interface SummaryRow {
   path: string;
@@ -230,22 +232,67 @@ export async function buildReportSummary(
   };
 }
 
-/** On submission: everything filled automatically counts as confirmed by the submitting reporter. */
+/** Preserve the single declaration separately from any reviewer's check against a document. */
 export async function confirmAutoFilledDetails(tx: Prisma.TransactionClient, user: CurrentUser, caseId: string) {
   const chat = await tx.reportChat.findUnique({ where: { caseId } });
   const state = chatState(chat?.state);
   const used = Object.entries(state.decisions)
     .filter(([id, decision]) => decision === "USED" && !id.startsWith("message:"))
     .map(([id]) => id);
-  const now = new Date();
-  if (used.length)
-    await tx.extractedItem.updateMany({
-      where: { id: { in: used }, status: "PENDING" },
-      data: { status: "ACCEPTED", decidedById: user.id, decidedAt: now },
-    });
-  const provenance = await tx.fieldProvenance.updateMany({
+  const provisional = state.inferredSuspect ? state.entities[state.inferredSuspect]?.rowId : null;
+  const fields = await tx.fieldProvenance.findMany({
     where: { caseId, verifiedById: null },
-    data: { verifiedById: user.id, verifiedAt: now },
+    select: { id: true, fieldPath: true, extractedItemId: true },
   });
-  return { readings: used.length, fields: provenance.count };
+  const pending = fields.filter(
+    (f) =>
+      state.inferredSuspect &&
+      f.fieldPath.startsWith(provisional ? "suspectedMedicines." + provisional + "." : "suspectedMedicines."),
+  );
+  const heldIds = new Set(pending.map((f) => f.id));
+  const heldItems = new Set(pending.map((f) => f.extractedItemId));
+  const declared = fields.filter((f) => !heldIds.has(f.id)).map((f) => f.id);
+  const now = new Date();
+  const readings = used.length
+    ? await tx.extractedItem.updateMany({
+        where: {
+          id: { in: used.filter((id) => !heldItems.has(id)) },
+          status: "PENDING",
+          run: {
+            status: "SUCCEEDED",
+            document: { caseId, extractionJobs: { none: { status: "FAILED", errorMessage: PAGE_MESSAGES.SKIPPED } } },
+          },
+        },
+        data: { status: "ACCEPTED", decidedById: user.id, decidedAt: now },
+      })
+    : { count: 0 };
+  const provenance = declared.length
+    ? await tx.fieldProvenance.updateMany({
+        where: { caseId, id: { in: declared }, verifiedById: null },
+        data: { verifiedById: user.id, verifiedAt: now },
+      })
+    : { count: 0 };
+  if (fields.length || readings.count) {
+    const { currentVersion } = await tx.adrCase.findUniqueOrThrow({
+      where: { id: caseId },
+      select: { currentVersion: true },
+    });
+    await writeAudit(
+      {
+        institutionId: user.institutionId,
+        actorId: user.id,
+        caseId,
+        action: "REPORT_DECLARATION_RECORDED",
+        details: {
+          versionNo: currentVersion,
+          scope: "WHOLE_REPORT",
+          provenanceIds: declared,
+          provisionalIds: [...heldIds],
+          readings: readings.count,
+        },
+      },
+      tx,
+    );
+  }
+  return { readings: readings.count, fields: provenance.count };
 }

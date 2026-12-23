@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useState } from "react";
 import { WorkspaceTabs, WorkspaceTabPanel } from "@/components/ui/workspace-tabs";
 import { FileText, Inbox, Send } from "lucide-react";
 import { ActionDialog } from "@/components/actions/action-dialog";
@@ -52,7 +53,12 @@ function CaseLine({ c }: { c: WorkCase }) {
 export function SubmissionsView() {
   const user = useUser();
   const allowed = useRequireAccess(canViewSubmissions);
-  const state = useApi<SubmissionWork>(allowed ? "/submissions" : null);
+  const [history, setHistory] = useState<string[]>([]);
+  const [tab, setTab] = useState("awaiting");
+  const after = history.at(-1);
+  const state = useApi<SubmissionWork>(
+    allowed ? "/submissions" + (after ? "?after=" + encodeURIComponent(after) : "") : null,
+  );
   if (!allowed) return null;
   const coordinator = canCoordinate(user);
   const now = nowAsLocalInput();
@@ -106,7 +112,7 @@ export function SubmissionsView() {
 
   return (
     <Loaded state={state}>
-      {({ awaiting, submitted, acknowledged }) => (
+      {({ awaiting, submitted, acknowledged, nextAfter }) => (
         <div className="mx-auto max-w-5xl space-y-6">
           <div>
             <h1 className="text-3xl font-semibold tracking-tight">External submissions</h1>
@@ -119,10 +125,12 @@ export function SubmissionsView() {
 
           <WorkspaceTabs
             label="Work status"
+            value={tab}
+            onValueChange={setTab}
             tabs={[
               { value: "awaiting", label: `Ready to send (${awaiting.length})` },
               { value: "submitted", label: `Awaiting acknowledgement (${submitted.length})` },
-              { value: "acknowledged", label: `Acknowledged (${acknowledged.length})` },
+              { value: "acknowledged", label: "Acknowledged" },
             ]}
           >
             <WorkspaceTabPanel value="awaiting">
@@ -180,7 +188,7 @@ export function SubmissionsView() {
             <WorkspaceTabPanel value="acknowledged">
               <section aria-labelledby="acknowledged" className="space-y-2">
                 <h2 id="acknowledged" className="text-base font-semibold">
-                  Acknowledged ({acknowledged.length})
+                  Acknowledged · Page {history.length + 1}
                 </h2>
                 {acknowledged.length === 0 ? <p className="text-sm text-muted-foreground">None yet.</p> : null}
                 <ul className="space-y-2">
@@ -191,6 +199,26 @@ export function SubmissionsView() {
                     </li>
                   ))}
                 </ul>
+                <nav aria-label="Acknowledged reports" className="flex gap-4 text-sm text-primary">
+                  {after && (
+                    <button
+                      className="min-h-11 underline"
+                      type="button"
+                      onClick={() => setHistory(history.slice(0, -1))}
+                    >
+                      Newer reports
+                    </button>
+                  )}
+                  {nextAfter && (
+                    <button
+                      className="min-h-11 underline"
+                      type="button"
+                      onClick={() => setHistory([...history, nextAfter])}
+                    >
+                      Older reports
+                    </button>
+                  )}
+                </nav>
               </section>
             </WorkspaceTabPanel>
           </WorkspaceTabs>

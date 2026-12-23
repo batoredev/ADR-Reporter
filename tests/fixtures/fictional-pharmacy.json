@@ -1,0 +1,18 @@
+{
+  "version": "demo-1",
+  "source": "Fictional pharmacy for testing only",
+  "validThrough": "2099-12-31",
+  "products": [
+    {
+      "code": "DEMO-1",
+      "label": "Example XR",
+      "form": "suspension",
+      "manufacturer": "Example Labs",
+      "route": "oral",
+      "ingredients": [
+        ["Alpha", "125 mg/5 mL"],
+        ["Beta", "10 mcg/5 mL"]
+      ]
+    }
+  ]
+}

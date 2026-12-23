@@ -21,6 +21,7 @@ import { todayInAppZone } from "@/lib/format";
 import { writeAudit } from "@/server/audit";
 import type { CurrentUser } from "@/server/auth/current-user";
 import { db } from "@/server/db";
+import { readGroup } from "./database-reads";
 import { caseAccess } from "./access";
 import { WorkflowError } from "./errors";
 import { captureLearningExamples } from "./learning";
@@ -211,13 +212,14 @@ export async function documentsLeftOut(client: Tx, caseId: string) {
  * are brought up to date only when the chat fills the report, so initials typed in the form since then still count.
  */
 export async function documentsHeld(client: Tx, caseId: string) {
-  const [c, jobs, chat] = await Promise.all([
-    client.adrCase.findUniqueOrThrow({ where: { id: caseId }, select: { patientInitials: true } }),
-    client.documentExtractionJob.findMany({
-      where: { caseId, status: "SUCCEEDED", runId: { not: null } },
-      select: { documentId: true, runId: true },
-    }),
-    client.reportChat.findUnique({ where: { caseId }, select: { state: true } }),
+  const [c, jobs, chat] = await readGroup(client, [
+    () => client.adrCase.findUniqueOrThrow({ where: { id: caseId }, select: { patientInitials: true } }),
+    () =>
+      client.documentExtractionJob.findMany({
+        where: { caseId, status: "SUCCEEDED", runId: { not: null } },
+        select: { documentId: true, runId: true },
+      }),
+    () => client.reportChat.findUnique({ where: { caseId }, select: { state: true } }),
   ]);
   const state = chatState(chat?.state);
   const runs = await client.extractionRun.findMany({
@@ -256,14 +258,15 @@ export async function documentsHeld(client: Tx, caseId: string) {
  * details still taken from a photo that was left out.
  */
 export async function photosBlockingSubmit(client: Tx, caseId: string): Promise<Finding[]> {
-  const [jobs, held, leftOut] = await Promise.all([
-    client.documentExtractionJob.findMany({
-      where: { caseId },
-      orderBy: [{ createdAt: "asc" }, { pageNumber: "asc" }],
-      select: { documentId: true, status: true, document: { select: { originalName: true } } },
-    }),
-    documentsHeld(client, caseId),
-    documentsLeftOut(client, caseId),
+  const [jobs, held, leftOut] = await readGroup(client, [
+    () =>
+      client.documentExtractionJob.findMany({
+        where: { caseId },
+        orderBy: [{ createdAt: "asc" }, { pageNumber: "asc" }],
+        select: { documentId: true, status: true, document: { select: { originalName: true } } },
+      }),
+    () => documentsHeld(client, caseId),
+    () => documentsLeftOut(client, caseId),
   ]);
   const names = new Map(jobs.map((j) => [j.documentId, j.document.originalName]));
   const reading = new Set(

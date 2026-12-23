@@ -34,11 +34,13 @@ import { CaseSummary } from "@/components/case/case-summary";
 import { EscalateButton } from "@/components/case/escalate-button";
 import { Timeline } from "@/components/case/timeline";
 import { Checklist } from "@/components/review/checklist";
+import { CatalogueCheck } from "@/components/review/catalogue-check";
 import { CommentForm } from "@/components/review/comment-form";
 import { Button } from "@/components/ui/button";
 import { WorkspaceTabs, WorkspaceTabPanel } from "@/components/ui/workspace-tabs";
 import { ChecklistItemKey } from "@/generated/prisma/enums";
 import { canReview } from "@/lib/domain/access";
+import { openHold } from "@/lib/domain/review-hold";
 import { changedPaths, commentTargets } from "@/lib/domain/case-fields";
 import { ASSIGNMENT_ACTION_LABELS, CHECKLIST_LABELS } from "@/lib/domain/labels";
 import { formatDateTime } from "@/lib/format";
@@ -71,7 +73,9 @@ export function ReviewWorkspaceView() {
   const allowed = useRequireAccess(canReview);
   const id = useSearchParams().get("id") ?? "";
   const state = useApi<CaseDetails>(allowed && id ? `/cases/${encodeURIComponent(id)}` : null);
-  const reviewerList = useApi<Reviewer[]>(state.data?.access.reassign ? "/reviewers" : null);
+  const reviewerList = useApi<Reviewer[]>(
+    state.data?.access.reassign || state.data?.access.decide ? "/reviewers" : null,
+  );
   if (!allowed) return null;
   if (!id) return <PageError error={new ApiError("No report was chosen.", 404)} />;
   return (
@@ -119,11 +123,23 @@ function Workspace({
     };
   });
   const missingChecklist = checklistRows.filter((r) => !r.outcome);
-  const canApprove = access.decide && missingChecklist.length === 0 && openIssues.length === 0;
+  const hold = openHold(d.timeline, d.c.currentVersion);
+  const canApprove = access.decide && !hold && missingChecklist.length === 0 && openIssues.length === 0;
 
   const reviewers = allReviewers.filter((r) => r.id !== d.c.reporterId && r.id !== d.c.assigneeId);
   const lastReturn = d.decisions.filter((x) => x.decision === "RETURN").at(-1);
   const approvedVersion = d.versions.filter((v) => v.reason === "APPROVED").at(-1);
+  // The timeline is newest first. A withdrawal supersedes an earlier check.
+  const sourceChecks = new Map<string, string | null>();
+  const reviewedVersion = approvedVersion ? approvedVersion.versionNo - 1 : d.c.currentVersion;
+  for (const event of d.timeline) {
+    if (event.action !== "EVIDENCE_CHECKED" && event.action !== "EVIDENCE_CHECK_WITHDRAWN") continue;
+    const detail = event.details as { versionNo?: number; fieldPath?: string; documentId?: string } | null;
+    if (detail?.versionNo !== reviewedVersion || !detail.fieldPath || !detail.documentId) continue;
+    const key = detail.fieldPath + "/" + detail.documentId;
+    if (!sourceChecks.has(key))
+      sourceChecks.set(key, event.action === "EVIDENCE_CHECKED" ? (event.actorName ?? "Reviewer") : null);
+  }
   const isMine = d.c.assigneeId === userId;
 
   return (
@@ -156,7 +172,7 @@ function Workspace({
             {access.decide ? (
               <>
                 <ActionButton
-                  action={() => actions.approve(id)}
+                  action={() => actions.approve(id, d.c.currentVersion)}
                   disabled={!canApprove}
                   confirm="Approve this report? A final PDF is generated and the case version is frozen."
                 >
@@ -169,6 +185,7 @@ function Workspace({
                     </>
                   }
                   title="Return for correction"
+                  disabled={!!hold}
                   description="The report goes back to the reporter with your open issues. When they resubmit, it comes back to you."
                   fields={[
                     {
@@ -179,7 +196,7 @@ function Workspace({
                     },
                   ]}
                   submitLabel="Return to reporter"
-                  action={(values) => actions.returnCase(id, values)}
+                  action={(values) => actions.returnCase(id, d.c.currentVersion, values)}
                 />
               </>
             ) : null}
@@ -198,6 +215,7 @@ function Workspace({
                       }
                       triggerVariant="ghost"
                       title="Release to the pool"
+                      disabled={!!hold}
                       description="Any reviewer can then take the case up. Comments and checklist progress are kept."
                       fields={[{ name: "reason", label: "Reason", type: "textarea", optional: true }]}
                       submitLabel="Release"
@@ -273,10 +291,72 @@ function Workspace({
           final PDF is frozen.
         </Banner>
       ) : null}
+      {hold ? (
+        <section
+          aria-label="Review hold"
+          className="space-y-2 rounded-lg border border-warning/40 bg-warning-soft p-4 text-sm"
+        >
+          <h2 className="font-semibold">
+            On hold · {d.assignee?.name} · Due {formatDateTime(new Date(hold.due))}
+          </h2>
+          <p className="whitespace-pre-wrap break-words">{hold.reason}</p>
+          {hold.requestedName && <p>Second opinion requested from {hold.requestedName}</p>}
+          {hold.opinion && <p className="whitespace-pre-wrap break-words">Opinion · {hold.opinion}</p>}
+          {hold.requestedId === userId && !hold.opinion && !isMine && (
+            <ActionDialog
+              trigger="Give second opinion"
+              title="Give second opinion"
+              fields={[{ name: "reason", label: "Opinion for the assigned reviewer", type: "textarea" }]}
+              submitLabel="Record opinion"
+              action={(values) =>
+                actions.followup(id, d.c.currentVersion, { ...values, action: "OPINION", holdId: hold.id })
+              }
+            />
+          )}
+          {access.decide && (
+            <ActionDialog
+              trigger="Resolve hold"
+              title="Resolve review hold"
+              description={
+                hold.requestedId && !hold.opinion
+                  ? "The second opinion is outstanding. Explain why it is no longer needed."
+                  : "Record how the question was resolved."
+              }
+              fields={[{ name: "reason", label: "Resolution", type: "textarea" }]}
+              submitLabel="Resolve hold"
+              action={(values) =>
+                actions.followup(id, d.c.currentVersion, { ...values, action: "CLOSE", holdId: hold.id })
+              }
+            />
+          )}
+        </section>
+      ) : (
+        access.decide && (
+          <ActionDialog
+            trigger="Hold or request second opinion"
+            title="Put review on hold"
+            description="The assigned reviewer remains responsible. Approval, return and release pause until the hold is resolved. Urgent escalation remains available."
+            fields={[
+              { name: "reason", label: "Reason and next action", type: "textarea" },
+              { name: "due", label: "Follow up by (IST)", type: "datetime-local" },
+              {
+                name: "requestedId",
+                label: "Second opinion from",
+                type: "select",
+                optional: true,
+                options: reviewers.map((r) => ({ value: r.id, label: r.name })),
+              },
+            ]}
+            submitLabel="Place hold"
+            action={(values) => actions.followup(id, d.c.currentVersion, { ...values, action: "HOLD" })}
+          />
+        )
+      )}
       {access.decide && !canApprove ? (
         <div className="rounded-lg border px-4 py-3 text-sm">
           <p className="font-medium">Before you can approve</p>
           <ul className="mt-1 list-disc space-y-0.5 pl-5 text-muted-foreground">
+            {hold && <li>Resolve the review hold.</li>}
             {missingChecklist.length ? (
               <li>Complete the checklist: {missingChecklist.map((r) => r.title).join(", ")}.</li>
             ) : null}
@@ -311,11 +391,34 @@ function Workspace({
                 ? ` · ${changed.size} field${changed.size === 1 ? "" : "s"} changed since v${d.versions.at(-2)?.versionNo}`
                 : ""}
               {Object.keys(d.provenance).length
-                ? " · purple marks values read from an uploaded document and verified"
+                ? " · purple marks values from uploaded documents. Check them against the originals."
                 : ""}
             </p>
             <AiReviewSummary events={d.timeline} />
-            <CaseSummary snapshot={snapshot} changed={changed} provenance={d.provenance} issueCounts={issueCounts} />
+            <CatalogueCheck key={id + "/" + d.c.currentVersion} snapshot={snapshot} />
+            <CaseSummary
+              snapshot={snapshot}
+              changed={changed}
+              provenance={d.provenance}
+              issueCounts={issueCounts}
+              reviewSource={(path, source) => {
+                const checker = sourceChecks.get(path + "/" + source.documentId);
+                return (
+                  <span className="flex flex-wrap items-center gap-2 text-xs">
+                    {checker ? <span>Source checked by {checker}</span> : <span>Source check pending</span>}
+                    {access.decide && (
+                      <ActionButton
+                        variant="outline"
+                        size="sm"
+                        action={() => actions.evidenceCheck(id, d.c.currentVersion, path, source.documentId, !checker)}
+                      >
+                        {checker ? "Withdraw check" : "I checked the source"}
+                      </ActionButton>
+                    )}
+                  </span>
+                );
+              }}
+            />
           </div>
           <aside className="space-y-4">
             <Panel title="Source documents" icon={<Paperclip className="size-4" aria-hidden />}>
@@ -327,7 +430,12 @@ function Workspace({
         </WorkspaceTabPanel>
         <WorkspaceTabPanel value="checklist">
           <Panel title="Verification checklist" icon={<ListChecks className="size-4" aria-hidden />}>
-            <Checklist rows={checklistRows} editable={access.decide} action={(input) => actions.checklist(id, input)} />
+            <Checklist
+              key={d.c.currentVersion}
+              rows={checklistRows}
+              editable={access.decide}
+              action={(input) => actions.checklist(id, d.c.currentVersion, input)}
+            />
           </Panel>
         </WorkspaceTabPanel>
         <WorkspaceTabPanel value="comments">

@@ -31,6 +31,7 @@ import { guidedFollowups, saveGuidedStep } from "@/server/workflow/guided";
 import {
   getReportChat,
   sendReportChatMessage,
+  undoMedicinePair,
   skipOptionalQuestions,
   confirmDocumentBelongs,
   skipChatDocument,
@@ -48,6 +49,7 @@ import {
   startReportChatDocuments,
 } from "@/server/workflow/chat-documents";
 import { getReviewQueue, parseQueueFilter } from "@/server/workflow/queue";
+import { markNoticeRead, reviewFollowup, unreadNotices } from "@/server/workflow/review-followup";
 import {
   addComment,
   approveCase,
@@ -55,6 +57,7 @@ import {
   closeIssue,
   reassignCase,
   recordChecklistItem,
+  recordEvidenceCheck,
   releaseCase,
   resumeReview,
   returnCase,
@@ -64,6 +67,13 @@ import { listSubmissionWork, recordAcknowledgement, recordSubmission } from "@/s
 import { caseDocument, casePdf } from "./files";
 import { readJson, text, type Route } from "./http";
 import { demoAccounts, editView, myReports, openDrafts, profile, submitView } from "./views";
+
+function reviewVersion(body: Record<string, unknown>) {
+  const value = body.versionNo;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > 2147483647)
+    throw new WorkflowError("Reload the report to confirm which version you are reviewing.", "CONFLICT");
+  return value;
+}
 
 const submissionInput = (body: Record<string, unknown>) => ({
   method: text(body, "method"),
@@ -174,6 +184,12 @@ export const routes: Route[] = [
     path: "/cases/:id/chat/messages",
     auth: true,
     handler: async ({ user, params, request }) => sendReportChatMessage(user, params.id, await readJson(request)),
+  },
+  {
+    method: "POST",
+    path: "/cases/:id/chat/undo-pair",
+    auth: true,
+    handler: async ({ user, params, request }) => undoMedicinePair(user, params.id, await readJson(request)),
   },
   {
     method: "POST",
@@ -342,12 +358,19 @@ export const routes: Route[] = [
     auth: true,
     handler: async ({ user, params, request }) => {
       const body = await readJson(request);
+      if (
+        (body.mode !== "append" && body.mode !== "replace") ||
+        typeof body.lockVersion !== "number" ||
+        !Number.isSafeInteger(body.lockVersion) ||
+        body.lockVersion < 0
+      )
+        throw new WorkflowError("Choose an action and reload the report before saving.");
       return recordNarrativeUse(user, params.id, {
         draftId: params.draftId,
         text: text(body, "text"),
-        mode: body.mode === "append" ? "append" : "replace",
+        mode: body.mode,
         verified: body.verified === true,
-        lockVersion: Number(body.lockVersion),
+        lockVersion: body.lockVersion,
       });
     },
   },
@@ -379,7 +402,29 @@ export const routes: Route[] = [
     auth: true,
     handler: async ({ user, query }) => {
       const filter = parseQueueFilter(query.get("filter"));
-      return { filter, ...(await getReviewQueue(user, filter)) };
+      return { filter, ...(await getReviewQueue(user, filter, { after: query.get("after"), q: query.get("q") })) };
+    },
+  },
+  { method: "GET", path: "/notices", auth: true, handler: ({ user }) => unreadNotices(user) },
+  {
+    method: "POST",
+    path: "/cases/:id/notices/:noticeId/read",
+    auth: true,
+    handler: ({ user, params }) => markNoticeRead(user, params.id, params.noticeId),
+  },
+  {
+    method: "POST",
+    path: "/cases/:id/followup",
+    auth: true,
+    handler: async ({ user, params, request }) => {
+      const body = await readJson(request);
+      return reviewFollowup(user, params.id, reviewVersion(body), {
+        action: text(body, "action"),
+        reason: text(body, "reason"),
+        holdId: text(body, "holdId"),
+        due: text(body, "due"),
+        requestedId: text(body, "requestedId"),
+      });
     },
   },
   {
@@ -415,6 +460,23 @@ export const routes: Route[] = [
   },
   {
     method: "POST",
+    path: "/cases/:id/evidence-check",
+    auth: true,
+    handler: async ({ user, params, request }) => {
+      const body = await readJson(request);
+      if (typeof body.checked !== "boolean") throw new WorkflowError("Choose a source check outcome.");
+      return recordEvidenceCheck(
+        user,
+        params.id,
+        reviewVersion(body),
+        text(body, "fieldPath"),
+        text(body, "documentId"),
+        body.checked,
+      );
+    },
+  },
+  {
+    method: "POST",
     path: "/cases/:id/checklist",
     auth: true,
     handler: async ({ user, params, request }) => {
@@ -422,11 +484,16 @@ export const routes: Route[] = [
       const outcome = text(body, "outcome");
       if (outcome !== "VERIFIED" && outcome !== "VERIFIED_WITH_EXCEPTION" && outcome !== "CLEAR")
         throw new WorkflowError("Choose an outcome.");
-      return recordChecklistItem(user, params.id, {
-        item: text(body, "item"),
-        outcome,
-        exceptionReason: text(body, "exceptionReason"),
-      });
+      return recordChecklistItem(
+        user,
+        params.id,
+        {
+          item: text(body, "item"),
+          outcome,
+          exceptionReason: text(body, "exceptionReason"),
+        },
+        reviewVersion(body),
+      );
     },
   },
   {
@@ -456,13 +523,16 @@ export const routes: Route[] = [
     method: "POST",
     path: "/cases/:id/approve",
     auth: true,
-    handler: ({ user, params }) => approveCase(user, params.id),
+    handler: async ({ user, params, request }) => approveCase(user, params.id, reviewVersion(await readJson(request))),
   },
   {
     method: "POST",
     path: "/cases/:id/return",
     auth: true,
-    handler: async ({ user, params, request }) => returnCase(user, params.id, text(await readJson(request), "reason")),
+    handler: async ({ user, params, request }) => {
+      const body = await readJson(request);
+      return returnCase(user, params.id, text(body, "reason"), reviewVersion(body));
+    },
   },
 
   // Urgent escalations
@@ -489,7 +559,12 @@ export const routes: Route[] = [
   },
 
   // External submissions
-  { method: "GET", path: "/submissions", auth: true, handler: ({ user }) => listSubmissionWork(user) },
+  {
+    method: "GET",
+    path: "/submissions",
+    auth: true,
+    handler: ({ user, query }) => listSubmissionWork(user, query.get("after")),
+  },
   {
     method: "POST",
     path: "/cases/:id/submissions",

@@ -59,7 +59,8 @@ curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $TOKEN" https
 In Supabase (Edge Functions, Secrets), or `.env` for a local run:
 
 ```
-AI_PROVIDER=auto
+AI_PROVIDER=ollama
+LEARN_FROM_REPORTS=off
 OLLAMA_BASE_URL=https://models.your-domain.org
 OLLAMA_API_KEY=<the MODEL_SERVER_TOKEN>
 OLLAMA_MODEL=qwen3-vl:2b-instruct

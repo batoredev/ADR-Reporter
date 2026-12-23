@@ -1,5 +1,6 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
+import { describeReport } from "./ai-assist";
 import { z } from "zod";
 import type { Prisma } from "@/generated/prisma/client";
 import type { HistoryFlag } from "@/generated/prisma/enums";
@@ -144,6 +145,7 @@ import {
   type MedicineRole,
 } from "@/lib/domain/report-chat";
 import { db } from "@/server/db";
+import { readGroup } from "./database-reads";
 import { PAGE_MESSAGES } from "@/lib/domain/page-messages";
 import type { CurrentUser } from "@/server/auth/current-user";
 import { generateWithFallback } from "@/server/ai/provider";
@@ -205,21 +207,24 @@ async function loadChatContext(user: CurrentUser, caseId: string, client: Client
   if (!access.edit)
     throw new WorkflowError("This report can no longer be edited. Open its report page to review it.", "FORBIDDEN");
   const chat = await client.reportChat.upsert({ where: { caseId }, create: { caseId }, update: {} });
-  const [messages, jobs, reporter] = await Promise.all([
-    client.reportChatMessage.findMany({
-      where: { chatId: chat.id },
-      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-      take: 600,
-    }),
-    client.documentExtractionJob.findMany({
-      where: { caseId },
-      orderBy: [{ createdAt: "asc" }, { pageNumber: "asc" }],
-      include: { document: { select: { id: true, originalName: true, mimeType: true, pageCount: true } } },
-    }),
-    client.user.findUniqueOrThrow({
-      where: { id: c.reporterId },
-      select: { name: true, email: true, phone: true, occupation: true },
-    }),
+  const [messages, jobs, reporter] = await readGroup(client, [
+    () =>
+      client.reportChatMessage.findMany({
+        where: { chatId: chat.id },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        take: 600,
+      }),
+    () =>
+      client.documentExtractionJob.findMany({
+        where: { caseId },
+        orderBy: [{ createdAt: "asc" }, { pageNumber: "asc" }],
+        include: { document: { select: { id: true, originalName: true, mimeType: true, pageCount: true } } },
+      }),
+    () =>
+      client.user.findUniqueOrThrow({
+        where: { id: c.reporterId },
+        select: { name: true, email: true, phone: true, occupation: true },
+      }),
   ]);
   const runIds = jobs.flatMap((j) => (j.status === "SUCCEEDED" && j.runId ? [j.runId] : []));
   const runs = await client.extractionRun.findMany({
@@ -266,8 +271,17 @@ async function loadChatContext(user: CurrentUser, caseId: string, client: Client
     while (joined.has(key)) key = joined.get(key)!;
     return key;
   };
+  const separate = Object.entries(state.pairs)
+    .filter(([, p]) => p.answer === "DIFFERENT")
+    .map(([key]) => key.split("|"));
+  const mustStayApart = (a: string, b: string) =>
+    separate.some(
+      ([x, y]) => x && y && ((joinedKey(x) === a && joinedKey(y) === b) || (joinedKey(x) === b && joinedKey(y) === a)),
+    );
   const join = (from: string, to: string) => {
-    if (joinedKey(from) !== joinedKey(to)) joined.set(joinedKey(from), joinedKey(to));
+    const a = joinedKey(from),
+      b = joinedKey(to);
+    if (a !== b && !mustStayApart(a, b)) joined.set(a, b);
   };
   const writtenKey = (name: string) => {
     const key = entityKey("medicine", name);
@@ -278,7 +292,7 @@ async function loadChatContext(user: CurrentUser, caseId: string, client: Client
   const keyOf = (name: string) => {
     const key = joinedKey(writtenKey(name));
     if (known.some((k) => k.key === key)) return key;
-    const typo = known.find((k) => compareMedicines(k.name, name) === "TYPO");
+    const typo = known.find((k) => !mustStayApart(joinedKey(k.key), key) && compareMedicines(k.name, name) === "TYPO");
     return typo ? joinedKey(typo.key) : key;
   };
   const resolveMedicine = (name: string) => {
@@ -765,6 +779,141 @@ async function loadChatContext(user: CurrentUser, caseId: string, client: Client
   };
 }
 type ChatContext = Awaited<ReturnType<typeof loadChatContext>>;
+
+// One undo slot, private to the server. chatState deliberately discards this
+// transient property on the next chat edit. Never accept saved rows from a client.
+const medicineSources = (caseId: string) => ({
+  caseId,
+  OR: [{ fieldPath: { startsWith: "suspectedMedicines." } }, { fieldPath: { startsWith: "concomitantProducts." } }],
+});
+type PairUndo = {
+  id: string;
+  pair: string;
+  version: number;
+  revision: number;
+  pages: string;
+  before: ChatState;
+  suspected: ChatContext["c"]["suspectedMedicines"];
+  other: ChatContext["c"]["concomitantProducts"];
+  sources: Prisma.FieldProvenanceGetPayload<object>[];
+};
+const pageSnapshot = (jobs: ChatContext["jobs"]) =>
+  JSON.stringify(jobs.map((j) => [j.id, j.status, j.runId]).sort(([a], [b]) => String(a).localeCompare(String(b))));
+function availableUndo(data: ChatContext) {
+  const saved = (data.chat.state as unknown as { undoPair?: PairUndo } | null)?.undoPair;
+  if (
+    !saved ||
+    saved.version !== data.c.lockVersion ||
+    saved.revision !== data.chat.revision ||
+    saved.pages !== pageSnapshot(data.jobs) ||
+    data.state.pairs[saved.pair]?.answer !== "SAME"
+  )
+    return null;
+  return saved;
+}
+
+export async function undoMedicinePair(user: CurrentUser, caseId: string, input: unknown) {
+  const body = z.object({ id: idSchema, revision: z.number().int(), lockVersion: z.number().int() }).safeParse(input);
+  if (!body.success) throw new WorkflowError("Choose the last medicine decision.");
+  await db.$transaction(async (tx) => {
+    const { c, access } = await lockCase(user, caseId, tx);
+    if (!access.edit) throw new WorkflowError("This report can no longer be edited.", "FORBIDDEN");
+    const data = await loadChatContext(user, caseId, tx);
+    const saved = availableUndo(data);
+    if (
+      !saved ||
+      saved.id !== body.data.id ||
+      saved.version !== body.data.lockVersion ||
+      saved.revision !== body.data.revision ||
+      data.chat.leaseToken ||
+      data.jobs.some((j) => ["WAITING_PAGES", "RUNNING", "QUEUED"].includes(j.status))
+    )
+      throw new WorkflowError("The report changed. Check the medicines in the form before continuing.", "CONFLICT");
+    const state = chatState(saved.before);
+    const pair = state.pairs[saved.pair];
+    if (!pair || pair.answer || [...saved.suspected, ...saved.other, ...saved.sources].some((r) => r.caseId !== caseId))
+      throw new WorkflowError("This medicine decision is no longer available.", "CONFLICT");
+    pair.answer = "DIFFERENT";
+    // Preserve a generated description's ownership across its automatic refresh.
+    // Refresh again below with the restored medicines and original reporter prefix.
+    const note = data.state.notes.find((n) => n.key === "reactionDescription");
+    if (note && ownDescription(data)) setNote(state, note);
+    const keys = saved.pair.split("|");
+    if (
+      (state.inferredSuspect && keys.includes(state.inferredSuspect)) ||
+      (!saved.suspected.length && keys.every((k) => !state.roles[k] && !state.entities[k]))
+    ) {
+      const inferred = state.inferredSuspect;
+      if (inferred) {
+        state.notes = state.notes.filter((n) => n.key !== "placed:" + inferred);
+        delete state.inferredSuspect;
+        if (!state.undecided.includes(inferred)) state.undecided.push(inferred);
+      }
+      // Restore unplaced readings as separate, unresolved suspects. The reporter
+      // still chooses the role. Never infer a cause from the split.
+      for (const key of keys)
+        if (!state.roles[key]) {
+          state.roles[key] = "SUSPECTED";
+          if (!state.undecided.includes(key)) state.undecided.push(key);
+        }
+    }
+    // Compare scalar columns, independent of the key ordering in Postgres JSON.
+    // Unchanged rows, including any third medicine, keep their IDs and source records.
+    function delta<T extends { id: string }>(present: T[], prior: T[]) {
+      const unchanged = new Set(
+        present
+          .filter((row) => {
+            const old = prior.find((r) => r.id === row.id);
+            return (
+              old &&
+              Object.keys(row).every((k) => JSON.stringify(row[k as keyof T]) === JSON.stringify(old[k as keyof T]))
+            );
+          })
+          .map((r) => r.id),
+      );
+      return {
+        remove: present.filter((r) => !unchanged.has(r.id)).map((r) => r.id),
+        restore: prior.filter((r) => !unchanged.has(r.id)),
+      };
+    }
+    const suspected = delta(c.suspectedMedicines, saved.suspected);
+    const other = delta(c.concomitantProducts, saved.other);
+    const sources = delta(await tx.fieldProvenance.findMany({ where: medicineSources(caseId) }), saved.sources);
+    if (suspected.remove.length)
+      await tx.suspectedMedicine.deleteMany({ where: { caseId, id: { in: suspected.remove } } });
+    if (other.remove.length) await tx.concomitantProduct.deleteMany({ where: { caseId, id: { in: other.remove } } });
+    if (suspected.restore.length) await tx.suspectedMedicine.createMany({ data: suspected.restore });
+    if (other.restore.length) await tx.concomitantProduct.createMany({ data: other.restore });
+    if (sources.remove.length) await tx.fieldProvenance.deleteMany({ where: { caseId, id: { in: sources.remove } } });
+    if (sources.restore.length) await tx.fieldProvenance.createMany({ data: sources.restore });
+    await tx.adrCase.update({ where: { id: caseId }, data: { lockVersion: { increment: 1 } } });
+    await tx.reportChat.update({
+      where: { id: data.chat.id },
+      data: { state: json(state), revision: { increment: 1 } },
+    });
+    await applyFacts(user, caseId, tx, await loadChatContext(user, caseId, tx));
+    await tx.reportChatMessage.create({
+      data: {
+        chatId: data.chat.id,
+        role: "SYSTEM",
+        content: `Kept "${pair.a}" and "${pair.b}" separate. Check both entries and their roles before submitting.`,
+      },
+    });
+    await writeAudit(
+      {
+        institutionId: user.institutionId,
+        actorId: user.id,
+        caseId,
+        action: "MEDICINE_PAIR_UNDONE",
+        details: { decisionId: saved.id, sourceVersion: c.lockVersion },
+      },
+      tx,
+    );
+  });
+  const after = await loadChatContext(user, caseId);
+  await refreshDescription(user, caseId, after).catch(() => undefined);
+  return getReportChat(user, caseId);
+}
 
 export interface AutoFillChange {
   label: string;
@@ -1887,6 +2036,34 @@ export async function getReportChat(user: CurrentUser, caseId: string) {
   const processing = jobs.some((j) => ["WAITING_PAGES", "QUEUED", "RUNNING"].includes(j.status));
   const summary = await buildReportSummary(caseId, values, state);
   const question = currentQuestion(data);
+  const undo = availableUndo(data);
+  const pairDetails =
+    question?.kind === "pair"
+      ? question.entityKey.split("|").map((key, index) => {
+          const row = [...values.suspectedMedicines, ...values.concomitantProducts].find(
+            (r) => r.id && r.id === state.entities[key]?.rowId,
+          );
+          const pair = state.pairs[question.entityKey];
+          const readings = data.facts
+            .filter(
+              (f) =>
+                f.entityKey === key && ["name", "dose", "batchLot", "manufacturer", "expiryDate"].includes(f.field),
+            )
+            .map((f) => (f.field === "name" ? f.value : fieldLabel(f) + " " + f.value));
+          const packs = data.seen
+            .filter((r) => r.key === key)
+            .flatMap((r) => [
+              r.name,
+              r.composition,
+              r.batch && "Lot " + r.batch,
+              r.expiry && "Expiry " + r.expiry,
+              r.manufacturer,
+            ]);
+          return [
+            ...new Set([index === 0 ? pair.a : pair.b, row?.name, row?.dose, ...readings, ...packs].filter(Boolean)),
+          ].join(" · ");
+        })
+      : null;
   const documents = [
     ...new Map(
       jobs.map((j) => [
@@ -1909,6 +2086,8 @@ export async function getReportChat(user: CurrentUser, caseId: string) {
     revision: chat.revision,
     values,
     summary,
+    pairDetails,
+    undoPair: undo && !processing ? { id: undo.id, a: state.pairs[undo.pair].a, b: state.pairs[undo.pair].b } : null,
     documents,
     processing,
     question,
@@ -2307,11 +2486,31 @@ export async function sendReportChatMessage(user: CurrentUser, caseId: string, i
   if (prior?.status === "COMPLETE") return getReportChat(user, caseId);
   const token = randomUUID();
   const message = await db.$transaction(async (tx) => {
-    const { access } = await lockCase(user, caseId, tx);
+    const { c, access } = await lockCase(user, caseId, tx);
     if (!access.edit) throw new WorkflowError("This report can no longer be edited.", "FORBIDDEN");
     const chat = await tx.reportChat.findUniqueOrThrow({ where: { id: data.chat.id } });
     if (chat.leaseUntil && chat.leaseUntil > new Date())
       throw new WorkflowError("A message is still being processed. Wait a moment and refresh.", "CONFLICT");
+    // An older tab may still show a pair after an upload started elsewhere.
+    // Reject the stale question before opening a lease or recording a failed answer.
+    if (body.questionKey?.endsWith(".pair")) {
+      const key = body.questionKey.slice(0, -5);
+      const pair = chatState(chat.state).pairs[key];
+      if (
+        !pair ||
+        pair.answer ||
+        chat.revision !== body.revision ||
+        c.lockVersion !== body.lockVersion ||
+        (await tx.documentExtractionJob.findFirst({
+          where: { caseId, status: { in: ["WAITING_PAGES", "QUEUED", "RUNNING"] } },
+          select: { id: true },
+        }))
+      )
+        throw new WorkflowError(
+          "The evidence changed or is still being read. Check both medicines after the pages finish.",
+          "CONFLICT",
+        );
+    }
     if (data.messages.filter((m) => m.role === "USER").length >= 100 && !prior)
       throw new WorkflowError("This conversation is full. Continue in the form; all your saved details are there.");
     await tx.reportChat.update({
@@ -2792,6 +2991,7 @@ export async function sendReportChatMessage(user: CurrentUser, caseId: string, i
   }
 
   let autoDeferred = false;
+  let pairFill: AutoFillResult | undefined;
   const noted: { name: string; role: MedicineRole }[] = [];
   try {
     await db.$transaction(async (tx) => {
@@ -2802,6 +3002,38 @@ export async function sendReportChatMessage(user: CurrentUser, caseId: string, i
       const state = chatState(chat.state);
       const values = toFormValues(c);
       const before = JSON.stringify(values);
+      let undo: PairUndo | undefined;
+      if (paired && question) {
+        const choice = state.pairs[question.entityKey];
+        if (
+          !choice ||
+          choice.answer ||
+          c.lockVersion !== body.lockVersion ||
+          chat.revision !== body.revision ||
+          data.chat.revision !== body.revision ||
+          data.c.lockVersion !== body.lockVersion
+        )
+          throw new WorkflowError("The medicine entries changed. Refresh and check both medicines again.", "CONFLICT");
+        if (paired === "SAME") {
+          const current = await loadChatContext(user, caseId, tx);
+          if (
+            pageSnapshot(current.jobs) !== pageSnapshot(data.jobs) ||
+            current.jobs.some((j) => ["WAITING_PAGES", "QUEUED", "RUNNING"].includes(j.status))
+          )
+            throw new WorkflowError("Wait for all pages to finish before joining these medicines.", "CONFLICT");
+          undo = {
+            id: body.requestId,
+            pair: question.entityKey,
+            version: c.lockVersion,
+            revision: chat.revision,
+            pages: pageSnapshot(current.jobs),
+            before: chatState(chat.state),
+            suspected: c.suspectedMedicines,
+            other: c.concomitantProducts,
+            sources: await tx.fieldProvenance.findMany({ where: medicineSources(caseId) }),
+          };
+        }
+      }
       const setRole = (key: string, name: string, next: MedicineRole) => {
         const before = state.roles[key];
         // The reporter's own word replaces a suspect taken only because it was the only medicine.
@@ -2934,6 +3166,35 @@ export async function sendReportChatMessage(user: CurrentUser, caseId: string, i
         },
         tx,
       );
+      if (undo) {
+        // Commit the answer, its effects and the rollback data together.
+        pairFill = await applyFacts(user, caseId, tx, await loadChatContext(user, caseId, tx));
+        const result = await tx.reportChat.findUniqueOrThrow({
+          where: { id: chat.id },
+          select: { state: true, revision: true, adrCase: { select: { lockVersion: true } } },
+        });
+        undo.version = result.adrCase.lockVersion;
+        undo.revision = result.revision;
+        await tx.reportChat.update({
+          where: { id: chat.id },
+          data: { state: json({ ...chatState(result.state), undoPair: undo }) },
+        });
+        await writeAudit(
+          {
+            institutionId: user.institutionId,
+            actorId: user.id,
+            caseId,
+            action: "MEDICINE_PAIR_CONFIRMED",
+            details: {
+              decisionId: undo.id,
+              messageId: message.id,
+              version: undo.version,
+              rowIds: undo.pair.split("|").map((k) => undo!.before.entities[k]?.rowId ?? null),
+            },
+          },
+          tx,
+        );
+      }
     });
   } catch (error) {
     await db.reportChatMessage.updateMany({ where: { id: message.id, status: "PENDING" }, data: { status: "FAILED" } });
@@ -2946,7 +3207,7 @@ export async function sendReportChatMessage(user: CurrentUser, caseId: string, i
 
   let fill = emptyFill();
   try {
-    fill = await autoApply(user, caseId);
+    fill = pairFill ?? (await autoApply(user, caseId));
   } catch (error) {
     failure = toolError(error instanceof Error ? error.message : "Your answer was saved but could not be added yet.");
   }
@@ -3106,26 +3367,85 @@ export async function skipChatDocument(user: CurrentUser, caseId: string, docume
 }
 
 /** The reporter's messages about the reaction itself, for anything they say that the form has no field for. */
-const reactionNotes = (data: ChatContext) =>
-  data.messages
-    .filter(
-      (m) =>
-        m.role === "USER" &&
-        m.status === "COMPLETE" &&
-        !isUnknownAnswer(m.content) &&
-        ["", "patient", "reaction", "reactionTerms"].includes(questionField(m.metadata)),
-    )
-    .map((m) => m.content);
+const reactionMessages = (data: ChatContext) =>
+  data.messages.filter(
+    (m) =>
+      m.role === "USER" &&
+      m.status === "COMPLETE" &&
+      !isUnknownAnswer(m.content) &&
+      ["", "patient", "reaction", "reactionTerms"].includes(questionField(m.metadata)),
+  );
 /** Item 7 as the app wrote it, not changed by anyone since. */
 const ownDescription = (data: ChatContext) => {
   const written = data.state.notes.find((n) => n.key === "reactionDescription")?.value;
   return Boolean(written && written === data.values.reactionDescription.trim());
 };
 
-async function saveDescription(user: CurrentUser, caseId: string, written: string, reason: "written" | "updated") {
+async function saveDescription(user: CurrentUser, caseId: string, reason: "written" | "updated") {
   await db.$transaction(async (tx) => {
     const { c, access } = await lockCase(user, caseId, tx);
     if (!access.edit) throw new WorkflowError("This report can no longer be edited.", "FORBIDDEN");
+    // A new answer, page or manual edit may have won the lock since the initial screen read.
+    const data = await loadChatContext(user, caseId, tx);
+    const owned = ownDescription(data);
+    if (reason === "updated" && !owned) return;
+    const messages = reactionMessages(data);
+    const text = describeReaction(
+      data.values,
+      messages.map((m) => m.content),
+      data.state.undecided.length > 1,
+    );
+    if (!text) {
+      if (reason === "updated") return;
+      throw new WorkflowError("Add the reaction first, then the description can be written.");
+    }
+    const existing = data.values.reactionDescription.trim();
+    // Background refresh is best effort. Surface a skipped update in chat once per
+    // description so a page retry cannot flood the conversation or overwrite manual text.
+    let descriptionId = "legacy";
+    async function warn(message: string) {
+      const key = { chatId: data.chat.id, requestId: "description-warning:" + descriptionId, role: "SYSTEM" };
+      await tx.reportChatMessage.upsert({
+        where: { chatId_requestId_role: key },
+        create: { ...key, content: message },
+        update: {},
+      });
+    }
+    // An explicit append does not make the reporter's introduction replaceable.
+    let prefix = existing;
+    if (owned) {
+      const last = await tx.auditLog.findFirst({
+        where: { caseId, action: "DESCRIPTION_WRITTEN" },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        select: { id: true, details: true },
+      });
+      descriptionId = last?.id ?? "legacy";
+      const audit = last?.details as { text?: string; prefixLength?: number; previous?: string } | null;
+      if (audit?.text !== existing) {
+        const warning =
+          "The app could not verify the earlier description. Item 7 was left unchanged. Review it in the form and add any missing details.";
+        if (reason === "updated") return warn(warning);
+        throw new WorkflowError(warning, "CONFLICT");
+      }
+      const earlier = audit.previous?.trim() ?? "";
+      prefix =
+        audit.prefixLength !== undefined
+          ? existing.slice(0, audit.prefixLength)
+          : earlier && existing.startsWith(earlier + "\n\n")
+            ? earlier
+            : "";
+    }
+    const written = prefix ? prefix + "\n\n" + text : text;
+    if (existing === written) return;
+    if (written.length > 4000) {
+      if (reason === "updated")
+        return warn(
+          "Item 7 was left unchanged because the updated description exceeds 4000 characters. Review the new details and edit the description in the form.",
+        );
+      throw new WorkflowError(
+        "The combined description exceeds 4000 characters. Shorten it first. Nothing was changed.",
+      );
+    }
     await tx.adrCase.update({
       where: { id: caseId },
       data: { reactionDescription: written, lockVersion: { increment: 1 } },
@@ -3137,26 +3457,55 @@ async function saveDescription(user: CurrentUser, caseId: string, written: strin
         actorId: user.id,
         caseId,
         action: "DESCRIPTION_WRITTEN",
-        details: { reason, previous: c.reactionDescription, text: written, lockVersion: c.lockVersion + 1 },
+        details: {
+          reason,
+          previous: c.reactionDescription,
+          text: written,
+          prefixLength: prefix.length,
+          lockVersion: c.lockVersion + 1,
+          report: describeReport({ ...data.values, reactionDescription: "" }),
+          inputMessageIds: messages.map((m) => m.id),
+          sourceVersion: c.lockVersion,
+        },
       },
       tx,
     );
-  });
-  await updateState(user, caseId, (state) =>
-    setNote(state, {
+    setNote(data.state, {
       key: "reactionDescription",
       kind: "INFERRED",
       label: CASE_FIELDS.reactionDescription,
       value: written,
       message: "Written by the app from the report details and your answers. Check that it reads correctly.",
-    }),
-  );
+    });
+    const undo = availableUndo(data);
+    const state = undo
+      ? { ...data.state, undoPair: { ...undo, version: c.lockVersion + 1, revision: data.chat.revision + 1 } }
+      : data.state;
+    await tx.reportChat.update({
+      where: { id: data.chat.id },
+      data: { state: json(state), revision: { increment: 1 } },
+    });
+    if (reason === "written")
+      await tx.reportChatMessage.create({
+        data: {
+          chatId: data.chat.id,
+          role: "SYSTEM",
+          content: `Description of the reaction (item 7) drafted from the case details: "${text.slice(0, 600)}${text.length > 600 ? "…" : ""}" It can be edited in the form.`,
+        },
+      });
+  });
 }
 
 /** Keeps the app's own description in step with the form when a later photo or answer changes a detail. */
 async function refreshDescription(user: CurrentUser, caseId: string, data: ChatContext) {
-  const text = describeReaction(data.values, reactionNotes(data), data.state.undecided.length > 1);
-  if (text && text !== data.values.reactionDescription.trim()) await saveDescription(user, caseId, text, "updated");
+  if (!ownDescription(data)) return;
+  const text = describeReaction(
+    data.values,
+    reactionMessages(data).map((m) => m.content),
+    data.state.undecided.length > 1,
+  );
+  if (!text || text === data.values.reactionDescription.trim()) return;
+  await saveDescription(user, caseId, "updated");
 }
 
 /**
@@ -3164,22 +3513,7 @@ async function refreshDescription(user: CurrentUser, caseId: string, data: ChatC
  * report. It goes straight into the report and is covered by the confirmation before submitting.
  */
 export async function writeDescription(user: CurrentUser, caseId: string) {
-  const data = await loadChatContext(user, caseId);
-  const text = describeReaction(data.values, reactionNotes(data), data.state.undecided.length > 1);
-  if (!text) throw new WorkflowError("Add the reaction first, then the description can be written.");
-  const existing = data.values.reactionDescription.trim();
-  const written = (existing && !ownDescription(data) ? `${existing}\n\n${text}` : text).trim();
-  if (written.length > 4000)
-    throw new WorkflowError("The combined description exceeds 4000 characters. Shorten it first; nothing was changed.");
-  await saveDescription(user, caseId, written, "written");
-  const chat = await db.reportChat.findUniqueOrThrow({ where: { caseId } });
-  await db.reportChatMessage.create({
-    data: {
-      chatId: chat.id,
-      role: "SYSTEM",
-      content: `Description of the reaction (item 7) drafted from the case details: "${text.slice(0, 600)}${text.length > 600 ? "…" : ""}" It can be edited in the form.`,
-    },
-  });
+  await saveDescription(user, caseId, "written");
   return getReportChat(user, caseId);
 }
 

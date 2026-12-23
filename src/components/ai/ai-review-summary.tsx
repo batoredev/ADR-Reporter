@@ -1,4 +1,5 @@
 import { aiHistory } from "@/lib/domain/ai-history";
+import { NarrativeEvidence } from "./narrative-evidence";
 
 /** Saved reporter decisions are also visible to reviewers. */
 export function AiReviewSummary({
@@ -8,11 +9,25 @@ export function AiReviewSummary({
 }) {
   const { check } = aiHistory(events);
   const narrative = [...events]
-    .filter((e) => e.action === "AI_NARRATIVE_USED")
+    .filter((e) => e.action === "AI_NARRATIVE_USED" || e.action === "DESCRIPTION_WRITTEN")
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())[0];
   if (!check && !narrative) return null;
   const used = narrative?.details as
-    { provider?: string; model?: string; edited?: boolean; original?: string; finalText?: string } | undefined;
+    | {
+        draftId?: string;
+        edited?: boolean;
+        original?: string;
+        finalText?: string;
+        text?: string;
+        report?: string;
+        previous?: string;
+      }
+    | undefined;
+  const fromChat = narrative?.action === "DESCRIPTION_WRITTEN";
+  const source = events.find((event) => event.action === "AI_NARRATIVE_DRAFTED" && event.id === used?.draftId)
+    ?.details as { notes?: string; report?: string } | undefined;
+  const report = fromChat ? used?.report : source?.report;
+  const notes = fromChat ? "" : source?.notes;
   const unresolved =
     check?.findings.filter((_, i) => !check.decisions[i] || check.decisions[i].decision === "UNSURE").length ?? 0;
   return (
@@ -21,22 +36,38 @@ export function AiReviewSummary({
       {used ? (
         <details className="text-sm">
           <summary>
-            Suggested description used
+            {fromChat ? "Description drafted from the report" : "Suggested description used"}
             {used.edited ? ", edited by the reporter" : ""}
           </summary>
           <p className="mt-2 text-xs text-muted-foreground">
-            Verified and saved by the reporter. Later manual changes may differ from this record.
+            {fromChat
+              ? "Generated from report fields and answers. Check any quoted answers with the reporter."
+              : "The reporter confirmed a source check."}{" "}
+            Later manual changes may differ from this record.
           </p>
           <div className="grid gap-3 pt-2 sm:grid-cols-2">
             <div>
-              <h3 className="font-medium">Original suggestion</h3>
-              <p className="whitespace-pre-wrap">{used.original}</p>
+              <h3 className="font-medium">{fromChat ? "Previous description" : "Original suggestion"}</h3>
+              <p className="whitespace-pre-wrap">{fromChat ? used.previous || "Empty" : used.original}</p>
             </div>
             <div>
               <h3 className="font-medium">Saved text</h3>
-              <p className="whitespace-pre-wrap">{used.finalText}</p>
+              <p className="whitespace-pre-wrap">{used.finalText ?? used.text}</p>
             </div>
           </div>
+          {report || notes ? (
+            <>
+              <NarrativeEvidence text={used.text ?? used.finalText ?? ""} notes={notes ?? ""} report={report ?? ""} />
+              <details className="mt-2">
+                <summary>Source at the time of drafting</summary>
+                <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+                  {[notes, report].filter(Boolean).join("\n\n")}
+                </p>
+              </details>
+            </>
+          ) : (
+            <p>The original source is unavailable. Check the report and documents.</p>
+          )}
         </details>
       ) : null}
       {check ? (

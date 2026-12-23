@@ -1,6 +1,8 @@
 import "server-only";
 import { z } from "zod";
 import { chatState } from "@/lib/domain/report-chat";
+import { PAGE_MESSAGES } from "@/lib/domain/page-messages";
+import { narrativeEvidence } from "@/lib/domain/narrative-evidence";
 import { aiHistory, type FindingDecision, type SavedNarrative, type SavedCheck } from "@/lib/domain/ai-history";
 import type { Prisma } from "@/generated/prisma/client";
 import { CONSISTENCY_INSTRUCTIONS, consistencySchema } from "@/lib/domain/ai-checks";
@@ -104,10 +106,13 @@ export function describeReport(v: CaseFormValues): string {
 /** What earlier extractions read from this case's documents, for the consistency check. */
 async function documentFacts(caseId: string): Promise<string> {
   const runs = await db.extractionRun.findMany({
-    where: { status: "SUCCEEDED", document: { caseId } },
+    where: {
+      status: "SUCCEEDED",
+      document: { caseId, extractionJobs: { none: { status: "FAILED", errorMessage: PAGE_MESSAGES.SKIPPED } } },
+    },
     orderBy: { startedAt: "desc" },
     take: 200,
-    include: { document: { select: { id: true, originalName: true } }, items: true },
+    include: { document: { select: { id: true } }, items: true },
   });
   const chat = await db.reportChat.findUnique({ where: { caseId }, select: { state: true } });
   const skipped = new Set(
@@ -134,7 +139,7 @@ async function documentFacts(caseId: string): Promise<string> {
       );
     if (facts.length)
       blocks.push(
-        `Document ${run.document.id} (${run.document.originalName})${run.sourcePage ? `, page ${run.sourcePage}` : ""}, extraction ${run.id}:\n${facts.join("\n")}`,
+        `Document ${run.document.id}${run.sourcePage ? `, page ${run.sourcePage}` : ""}, extraction ${run.id}:\n${facts.join("\n")}`,
       );
   }
   const all = blocks.join("\n\n");
@@ -221,6 +226,7 @@ export async function draftNarrative(
     draftId: audit.id,
     notes,
     report,
+    usedReport: input.useReport,
     lockVersion: c.lockVersion,
     narrative,
     needsChecking,
@@ -255,13 +261,15 @@ export async function recordNarrativeUse(
       where: { id: input.draftId, caseId: c.id, action: "AI_NARRATIVE_DRAFTED", actorId: user.id },
     });
     if (!draft) throw new WorkflowError("This draft was not found.", "NOT_FOUND");
-    const decisions = await tx.auditLog.findMany({
-      where: { caseId, action: { in: ["AI_NARRATIVE_USED", "AI_NARRATIVE_DISCARDED"] } },
-    });
-    if (decisions.some((d) => (d.details as { draftId?: string })?.draftId === input.draftId))
-      throw new WorkflowError("This narrative was already used or discarded.", "CONFLICT");
+    await assertOpenNarrative(tx, caseId, input.draftId);
     const original = draft.details as unknown as SavedNarrative;
+    if ((original.usedReport ?? Boolean(original.report)) && original.report !== describeReport(toFormValues(c)))
+      throw new WorkflowError(
+        "Report details changed after drafting. Draft again using the current report.",
+        "CONFLICT",
+      );
     const text = input.text.trim();
+    const evidence = narrativeEvidence(text, original.notes ?? "", original.report ?? "");
     const next = input.mode === "append" && c.reactionDescription ? `${c.reactionDescription}\n\n${text}` : text;
     if (next.length > 4000)
       throw new WorkflowError("The combined narrative exceeds 4000 characters. Shorten it first; nothing was changed.");
@@ -287,6 +295,12 @@ export async function recordNarrativeUse(
           finalText: next,
           mode: input.mode,
           verified: true,
+          comparisonLimited: evidence.limited,
+          comparisons: evidence.comparisons.map(({ source, repeated, flags }) => ({
+            source: source ?? null,
+            repeated,
+            flags,
+          })),
           lockVersion: c.lockVersion + 1,
           unsupported: unsupportedDetails(text, [original.notes ?? "", original.report ?? ""]),
         },
@@ -383,20 +397,40 @@ export async function getAiHistory(user: CurrentUser, caseId: string) {
   return aiHistory(guided ? [...events, guided] : events);
 }
 
+async function assertOpenNarrative(tx: Prisma.TransactionClient, caseId: string, draftId: string) {
+  const decision = await tx.auditLog.findFirst({
+    where: {
+      caseId,
+      action: { in: ["AI_NARRATIVE_USED", "AI_NARRATIVE_DISCARDED"] },
+      details: { path: ["draftId"], equals: draftId },
+    },
+    select: { id: true },
+  });
+  if (decision) throw new WorkflowError("This narrative was already used or discarded.", "CONFLICT");
+}
+
 export async function discardNarrative(user: CurrentUser, caseId: string, draftId: string) {
-  await editableCase(user, caseId);
-  const draft = await db.auditLog.findFirst({
-    where: { id: draftId, caseId, actorId: user.id, action: "AI_NARRATIVE_DRAFTED" },
+  return db.$transaction(async (tx) => {
+    const { access } = await lockCase(user, caseId, tx);
+    if (!access.edit) throw new WorkflowError("This report can no longer be edited.", "FORBIDDEN");
+    const draft = await tx.auditLog.findFirst({
+      where: { id: draftId, caseId, actorId: user.id, action: "AI_NARRATIVE_DRAFTED" },
+      select: { id: true },
+    });
+    if (!draft) throw new WorkflowError("This draft was not found.", "NOT_FOUND");
+    await assertOpenNarrative(tx, caseId, draftId);
+    await writeAudit(
+      {
+        institutionId: user.institutionId,
+        actorId: user.id,
+        caseId,
+        action: "AI_NARRATIVE_DISCARDED",
+        details: { draftId },
+      },
+      tx,
+    );
+    return null;
   });
-  if (!draft) throw new WorkflowError("This draft was not found.", "NOT_FOUND");
-  await writeAudit({
-    institutionId: user.institutionId,
-    actorId: user.id,
-    caseId,
-    action: "AI_NARRATIVE_DISCARDED",
-    details: { draftId },
-  });
-  return null;
 }
 
 export async function keepFinding(

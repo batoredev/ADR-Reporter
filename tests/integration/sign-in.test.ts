@@ -75,10 +75,16 @@ describe.skipIf(!hasTestDb)("wrong passwords", () => {
   });
 
   it("do not matter for demo accounts once demo mode is off: their password is public", async () => {
+    vi.stubEnv("DEMO_MODE", "true");
     const login = await freshServer();
     const demo = { email: "pharmacist@demo.test", password: DEMO_PASSWORD };
-    expect(await outcome(login(demo, address()))).toBe("signed in");
+    const { token } = await login(demo, address());
+    const { userForToken } = await import("@/server/auth/current-user");
+    expect(await userForToken(token)).toBeTruthy();
+    vi.stubEnv("DEMO_MODE", undefined);
+    expect(await userForToken(token)).toBeNull();
     vi.stubEnv("DEMO_MODE", "false");
+    expect(await userForToken(token)).toBeNull();
     expect(await outcome(login(demo, address()))).toBe(WRONG);
     expect(await outcome(login({ email, password: DEMO_PASSWORD }, address()))).toBe("signed in");
   });

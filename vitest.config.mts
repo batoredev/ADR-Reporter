@@ -14,9 +14,10 @@ export default defineConfig(({ mode }) => {
     test: {
       include: ["tests/unit/**/*.test.ts", "tests/integration/**/*.test.ts"],
       environment: "node",
-      // Integration tests read the seeded test database, never the development one.
+      // The isolated test database is seeded with demo accounts. Background jobs recheck
+      // whether those accounts are enabled, independently of the login endpoint.
       env: env.TEST_DATABASE_URL
-        ? { DATABASE_URL: env.TEST_DATABASE_URL, TEST_DATABASE_URL: env.TEST_DATABASE_URL }
+        ? { DATABASE_URL: env.TEST_DATABASE_URL, TEST_DATABASE_URL: env.TEST_DATABASE_URL, DEMO_MODE: "true" }
         : {},
     },
   };

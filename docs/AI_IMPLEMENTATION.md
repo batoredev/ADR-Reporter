@@ -48,14 +48,16 @@ Copy `.env.example` to `.env` for local development and configure your database.
 in Supabase Edge Functions → Secrets:
 
 ```dotenv
-AI_PROVIDER=auto
+AI_PROVIDER=none
+LEARN_FROM_REPORTS=off
 OLLAMA_API_KEY=
 OLLAMA_MODEL=gemma4:31b
 GEMINI_API_KEY=
 GEMINI_MODEL=gemini-3.8-flash,gemini-3.5-flash-lite
 ```
 
-At least one provider key is required for live AI. Configure Gemini to support PDF extraction: Ollama accepts images
+An unset provider disables AI. Select each approved provider explicitly. The legacy `auto` setting only uses
+a configured Ollama URL. A comma list enables fallback across providers. Ollama accepts images
 in this application. A custom `OLLAMA_BASE_URL` can point at a reachable local Ollama server instead of Cloud. An Edge
 Function cannot reach a server on your PC through `localhost`.
 
@@ -193,7 +195,16 @@ reactions and wording never trained on): field accuracy 99.6%.
 
 `npm run ai:evaluate-pack-names` reads 50 phone photos of real medicine boxes (Kaggle "Mobile Captured
 Pharmaceutical Medication Packages" by aryashah2k, CC BY-SA 4.0; never used for training) and checks the brand
-(`samples/pack-names-benchmark.json`). A different name that is not flagged counts as wrong shown as certain.
+(`samples/pack-names-benchmark.json`). Use `npm run ai:evaluate-pack-names -- --set=unseen` for the other 25 boxes.
+The current scorer reports exact name and composition together for photos with printed ingredients. It requires
+one medicine, one associated composition and the full set of ingredient and amount pairs. It ignores case and
+spacing between numbers and units, accepts common microgram symbols and allows complete pairs to change order.
+It preserves the printed numerator and denominator. For example, 125 mg/5 mL and 250 mg/10 mL are different
+transcriptions. Extra text, alternate wording and ambiguous readings need review against the source photo.
+These checks measure transcription agreement. They do not verify a product or authorise merging report entries.
+
+The historical model comparisons below used the earlier scoring rules. Re-evaluate from the original photographs
+before comparing a new model. Older saved answers lack the full set of medicine and composition readings.
 
 `adr-structurer:v3` was trained like v2 but on 6,000 examples, with 70% of packs drawn from 158,000 real Indian
 products (Kaggle "Indian Pharmaceutical Products", MIT licence; `ml/structurer/catalogue.py`), about 4 h 27 min.
@@ -458,14 +469,15 @@ confirm.
 
 ### Learning from submitted reports
 
-Every submitted report teaches the local two-step reader. When the reader reads a photo it keeps a de-identified
-copy: the patient's name as initials, and addresses, phone, Aadhaar and record numbers removed. The raw transcript is
-never stored. On submission `captureLearningExamples` (`src/server/workflow/learning.ts`) compares each reading with
+Learning is disabled unless `LEARN_FROM_REPORTS=on` is explicitly set. Redaction is best effort and the output
+can still identify individuals. Treat transcripts, readings and corrections as sensitive. On submission
+`captureLearningExamples` (`src/server/workflow/learning.ts`) compares each eligible reading with
 what the reporter finally confirmed and saves one `LearningExample` per document:
 
 - a reading the reporter used and then changed or removed becomes a correction;
 - a medicine's name, batch, manufacturer, dose, route or frequency the reader missed is filled in only when the
-  confirmed value is written in that document's own text, so the reader is never taught something it cannot see;
+  confirmed value is written in that document's own text. A partial batch number or a dose cut off before its
+  denominator is insufficient. Verify the match belongs to the right medicine before using the example.
 - a correction the transcript does not contain (the photo was misread) marks the example not trainable for the
   structuring step; it is exported separately for checking.
 
@@ -473,7 +485,8 @@ A reviewer's approval marks the report's examples `APPROVED`, and returning the 
 `npm run ml:export-learning` writes approved examples to `ml/data/real/` (gitignored). About one report in five goes
 to a real test set, chosen by a stable hash. `ml/structurer/train.py` mixes the rest into training: each real example
 counts three times, and one the reporter corrected counts six times. The real test set is then scored on its own.
-`LEARN_FROM_REPORTS=off` turns this off. Before turning it on for real patients, confirm that the institution's
+Export and Python training require the opt-in in their own process environment. Disabling collection does not
+erase historical examples or exports. Before turning it on for real patients, confirm that the institution's
 consent and data-protection terms cover using de-identified report data to improve the tool.
 
 ### Report assistant readings of real photos

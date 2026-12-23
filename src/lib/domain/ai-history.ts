@@ -7,6 +7,7 @@ export interface SavedNarrative {
   narrative: string;
   notes: string;
   report: string;
+  usedReport?: boolean;
   needsChecking: string[];
   leftOut: string[];
   unsupported: string[];

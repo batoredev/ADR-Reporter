@@ -90,8 +90,37 @@ test("a report goes from AI-assisted entry through review, approval and external
     await reviewer.goto("/review");
     await reviewer.getByRole("row").filter({ hasText: caseNumber }).getByRole("button", { name: "Take up" }).click();
     await reviewer.waitForURL(`**/review/case?id=${caseId}`);
+    await reviewer.getByRole("button", { name: "Hold or request second opinion" }).click();
+    await reviewer.getByLabel("Reason and next action").fill("Confirm source with the reviewer");
+    await reviewer.getByLabel("Follow up by (IST)").fill("2098-06-02T17:30");
+    await reviewer.getByRole("button", { name: "Place hold" }).click();
+    await expect(reviewer.getByRole("region", { name: "Review hold" })).toBeVisible();
+    await reviewer.reload();
+    await reviewer.getByRole("button", { name: "Resolve hold" }).click();
+    await reviewer.getByLabel("Resolution", { exact: true }).fill("Source is available for review");
+    await reviewer.getByRole("dialog").getByRole("button", { name: "Resolve hold" }).click();
+    await expect(reviewer.getByRole("button", { name: "Hold or request second opinion" })).toBeVisible();
     // Values read from the prescription show their source.
     await expect(reviewer.getByText(/From fictional-prescription-clean\.png/).first()).toBeVisible();
+    const evidence = reviewer
+      .locator("[data-path]")
+      .filter({ hasText: "From fictional-prescription-clean.png" })
+      .first();
+    await evidence.getByRole("button", { name: "I checked the source" }).click();
+    await expect(evidence.getByText(/Source checked by/)).toBeVisible();
+    await reviewer.reload();
+    await evidence.getByRole("button", { name: "Withdraw check" }).click();
+    await expect(evidence.getByText("Source check pending")).toBeVisible();
+    if (process.env.TEST_FICTIONAL_CATALOGUE === "true") {
+      await reviewer.getByText("Compare with the pharmacy catalogue").click();
+      const picker = reviewer.getByLabel("Pharmacy catalogue", { exact: true });
+      await picker.setInputFiles("tests/fixtures/fictional-pharmacy.json");
+      await expect(reviewer.getByText(/Fictional pharmacy for testing only/)).toBeVisible();
+      await expect(reviewer.getByText("No exact catalogue label").first()).toBeVisible();
+      await picker.setInputFiles({ name: "changed.json", mimeType: "application/json", buffer: Buffer.from("{}") });
+      await expect(reviewer.getByText(/Cannot use this file/)).toBeVisible();
+      await expect(reviewer.getByText(/Fictional pharmacy for testing only/)).toHaveCount(0);
+    }
 
     await reviewer.getByRole("tab", { name: /^Comments and issues/ }).click();
     const field = reviewer.locator("#comment-field");

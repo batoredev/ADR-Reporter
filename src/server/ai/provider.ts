@@ -12,7 +12,6 @@ export { AiError, type AiProvider, type AiTask, type DocumentMimeType } from "./
 export const DEFAULT_GEMINI_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite"];
 export const DEFAULT_OLLAMA_MODEL = "gemma4:31b";
 export const DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-5";
-const DEFAULT_ORDER = ["ollama", "gemini", "anthropic"];
 
 export interface AiStatus {
   available: boolean;
@@ -38,7 +37,7 @@ const list = (value: string | undefined) =>
  * Edge Function secrets in Supabase):
  *
  *   AI_PROVIDER       none | fixture | a comma list such as "gemini,ollama,anthropic"
- *                     (default: ollama, gemini, then anthropic if ALLOW_PAID_AI)
+ *                     (default: disabled, auto only uses an explicitly configured Ollama endpoint)
  *   GEMINI_API_KEY    enables Gemini; GEMINI_MODEL is a comma list tried in turn
  *   OLLAMA_API_KEY    enables Ollama Cloud; OLLAMA_BASE_URL points at another Ollama server instead;
  *                     OLLAMA_NUM_CTX optionally sets the context window (for a local model on a small GPU);
@@ -49,9 +48,9 @@ const list = (value: string | undefined) =>
  */
 export function configuredProviders(env: Env = process.env): AiProvider[] {
   const setting = (env.AI_PROVIDER ?? "").trim().toLowerCase();
-  if (setting === "none") return [];
+  if (!setting || setting === "none") return [];
   if (setting === "fixture") return [createFixtureProvider()];
-  const order = setting && setting !== "auto" ? list(setting) : DEFAULT_ORDER;
+  const order = setting === "auto" ? (env.OLLAMA_BASE_URL?.trim() ? ["ollama"] : []) : list(setting);
   const providers: AiProvider[] = [];
   for (const name of [...new Set(order)]) {
     if (name === "gemini") {
@@ -76,7 +75,7 @@ export function configuredProviders(env: Env = process.env): AiProvider[] {
                 visionModel: model,
                 textModel,
                 numCtx,
-                keepForLearning: env.LEARN_FROM_REPORTS?.trim().toLowerCase() !== "off",
+                keepForLearning: env.LEARN_FROM_REPORTS?.trim().toLowerCase() === "on",
                 doubleRead: env.OLLAMA_DOUBLE_READ?.trim().toLowerCase() !== "off",
                 agreementLow: env.OLLAMA_AGREEMENT_LOW?.trim() ? Number(env.OLLAMA_AGREEMENT_LOW) : undefined,
                 readingPixels:
@@ -116,7 +115,7 @@ export function aiStatus(env: Env = process.env): AiStatus {
     chain,
     paidEnabled: ALLOW_PAID_AI,
     reason:
-      setting === "none"
+      !setting || setting === "none"
         ? "AI is switched off (AI_PROVIDER=none)."
         : "No enabled AI service is configured. Ask the administrator to connect Ollama or Gemini.",
   };

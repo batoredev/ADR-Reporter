@@ -222,6 +222,16 @@ function ChatSession({ id }: { id: string }) {
   }
   async function send(content: string, retry?: { requestId: string; questionKey: string | null }) {
     if (!data || !content.trim()) return;
+    if (
+      data.pairDetails &&
+      /^(?:same(?: medicine)?|yes|y|one|they are(?: the)? same)[.!]*$/i.test(content.trim()) &&
+      !window.confirm(
+        "Confirm these refer to the same medicine and pack. Keep different strengths, compositions or lots separate.\n\n" +
+          data.pairDetails.join("\n\n") +
+          "\n\nJoin these two entries?",
+      )
+    )
+      return;
     const attempt = retry
       ? { ...retry, content }
       : messageAttempt.current?.content === content
@@ -505,6 +515,31 @@ function ChatSession({ id }: { id: string }) {
               ))}
             </div>
             <div className="space-y-4 border-t p-5">
+              {data.undoPair && (
+                <div className="space-y-2 rounded-md border p-3 text-sm">
+                  <p className="break-words">
+                    You marked “{data.undoPair.a}” and “{data.undoPair.b}” as one medicine. You can undo this before
+                    your next change.
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={disabled}
+                    onClick={() =>
+                      void act("undo-pair", () =>
+                        actions.chatUndoPair(id, {
+                          id: data.undoPair!.id,
+                          revision: data.revision,
+                          lockVersion: data.lockVersion,
+                        }),
+                      )
+                    }
+                  >
+                    Undo medicine merge
+                  </Button>
+                </div>
+              )}
               {data.processing && !data.question ? (
                 <p className="text-sm text-muted-foreground">
                   Missing details are requested once the documents have been read. Case details can be entered
@@ -521,6 +556,19 @@ function ChatSession({ id }: { id: string }) {
                     {data.question.text}
                     {data.question.required ? <span className="sr-only"> (required)</span> : null}
                   </h3>
+                  {data.pairDetails && (
+                    <div className="space-y-1 text-sm">
+                      {data.pairDetails.map((text, i) => (
+                        <p key={i} className="break-words">
+                          {i + 1}. {text}
+                        </p>
+                      ))}
+                      <p>
+                        Keep different strengths, ingredients, doses or batches separate. Check both originals before
+                        joining.
+                      </p>
+                    </div>
+                  )}
                   {data.question.options ? (
                     <div className="flex flex-wrap gap-2">
                       {/* "Not known", below, says the same as "Unknown". */}

@@ -10,6 +10,9 @@ import { db } from "@/server/db";
 import { readStoredFile } from "@/server/storage";
 import { createDraft, escalateCase, saveDraft, submitCase } from "@/server/workflow/cases";
 import { WorkflowError } from "@/server/workflow/errors";
+import { getReviewQueue, parseQueueFilter } from "@/server/workflow/queue";
+import { casePdf } from "@/server/api/files";
+import { routes } from "@/server/api/routes";
 import {
   acknowledgeEscalation,
   closeEscalation,
@@ -78,6 +81,140 @@ const hoursAgo = (h: number) => nowAsLocalInput(new Date(Date.now() - h * 3600_0
 describe.skipIf(!hasTestDb)("review workflow (test database)", () => {
   afterAll(() => db.$disconnect());
 
+  it("paginates tied timestamps and missing timestamps across more than 200 cases", async () => {
+    const { hod, pharmacist } = await users();
+    const prefix = "QA-" + crypto.randomUUID();
+    const data = Array.from({ length: 206 }, (_, i) => ({
+      id: crypto.randomUUID(),
+      caseNumber: prefix + "-" + i,
+      reporterId: pharmacist.id,
+      institutionId: pharmacist.institutionId,
+      isPotentiallySerious: i % 2 === 0,
+      lastSubmittedAt: i % 3 === 0 ? null : new Date("2026-01-01"),
+      status: "RETURNED" as const,
+    }));
+    await db.adrCase.createMany({ data });
+    try {
+      const seen: string[] = [];
+      let after: string | null = null;
+      for (let i = 0; i < 6; i++) {
+        const page = await getReviewQueue(hod, "returned", { after, q: prefix });
+        expect(page.counts.returned).toBe(206);
+        seen.push(...page.cases.map((c) => c.id));
+        after = page.nextAfter;
+        if (!after) break;
+      }
+      expect(after).toBeNull();
+      expect(seen).toHaveLength(206);
+      expect(new Set(seen)).toEqual(new Set(data.map((c) => c.id)));
+      expect(new Set(seen.slice(0, 103))).toEqual(new Set(data.filter((c) => c.isPotentiallySerious).map((c) => c.id)));
+      const first = await getReviewQueue(hod, "returned", { q: prefix });
+      await db.adrCase.update({
+        where: { id: first.cases.at(-1)!.id },
+        data: { currentVersion: { increment: 1 }, lastSubmittedAt: new Date("2026-10-01") },
+      });
+      await expect(getReviewQueue(hod, "returned", { after: first.nextAfter, q: prefix })).rejects.toMatchObject({
+        code: "CONFLICT",
+      });
+      await expect(getReviewQueue(hod, "returned", { after: "bad.cursor" })).rejects.toThrow("Invalid queue");
+      expect(parseQueueFilter("constructor")).toBe("pending");
+    } finally {
+      await db.adrCase.deleteMany({ where: { id: { in: data.map((c) => c.id) }, caseNumber: { startsWith: prefix } } });
+    }
+  }, 30000);
+
+  it("refuses invalid PDF version identifiers before the database query", async () => {
+    const { pharmacist } = await users();
+    for (const version of ["2147483648", "9".repeat(120), "2e3", "-1", "1.5"])
+      await expect(casePdf(pharmacist, "invalid-test-case", version)).rejects.toThrow("Version not found");
+  });
+
+  it("requires a positive integer version on every review decision API call", async () => {
+    const user = await userFor("hod@demo.test");
+    for (const action of ["approve", "return", "checklist"]) {
+      const route = routes.find((r) => r.path === `/cases/:id/${action}`)!;
+      for (const versionNo of [undefined, null, 0, -1, "1", 1.2, 2147483648, true, {}, []]) {
+        const request = new Request("http://localhost/", {
+          method: "POST",
+          body: JSON.stringify({ versionNo, reason: "Please correct", outcome: "VERIFIED", item: "PATIENT_DATA" }),
+        });
+        await expect(
+          route.handler({ user, request, params: { id: "missing" }, query: new URLSearchParams(), token: "" }),
+        ).rejects.toMatchObject({ code: "CONFLICT" });
+      }
+    }
+  });
+
+  it("allows only one approval under concurrent requests and records each successful PDF access", async () => {
+    const { pharmacist, hod } = await users();
+    const id = await submittedCase(pharmacist);
+    await claimCase(hod, id);
+    await verifyChecklist(hod, id);
+    const attempts = await Promise.allSettled(Array.from({ length: 8 }, () => approveCase(hod, id, 1)));
+    expect(attempts.filter((a) => a.status === "fulfilled")).toHaveLength(1);
+    expect(await db.caseVersion.count({ where: { caseId: id, reason: "APPROVED" } })).toBe(1);
+    const version = await db.caseVersion.findFirstOrThrow({ where: { caseId: id, reason: "APPROVED" } });
+    const response = await casePdf(hod, id, String(version.versionNo));
+    expect(
+      createHash("sha256")
+        .update(new Uint8Array(await response.arrayBuffer()))
+        .digest("hex"),
+    ).toBe(version.pdfSha256);
+    const access = await db.auditLog.findMany({ where: { caseId: id, action: "PDF_ACCESSED" } });
+    expect(access).toHaveLength(1);
+    expect(access[0]).toMatchObject({
+      actorId: hod.id,
+      details: { versionNo: version.versionNo, sha256: version.pdfSha256 },
+    });
+  }, 30000);
+
+  it.each([
+    ["contradictory fatal outcome", form({ outcome: "FATAL", seriousAnswer: "NO" }), /reconcile seriousness/],
+    ["birth after onset", form({ dateOfBirth: date("2026-11-01") }), /date of birth/],
+    ["unprintable text", form({ additionalInformation: "未対応" }), /cannot display/],
+  ] as const)("keeps a report under review after a failed approval for %s", async (_, values, reason) => {
+    const u = await users();
+    const id = await submittedCase(u.pharmacist, values);
+    await claimCase(u.hod, id);
+    await verifyChecklist(u.hod, id);
+    await expect(approveCase(u.hod, id)).rejects.toThrow(reason);
+    expect(await statusOf(id)).toMatchObject({ status: "UNDER_REVIEW", currentVersion: 1 });
+    expect(await db.caseVersion.count({ where: { caseId: id, reason: "APPROVED" } })).toBe(0);
+  });
+
+  it("keeps the approved Kannada continuation and its original digest after a later download", async () => {
+    const { pharmacist, hod } = await users();
+    const text = "ಕನ್ನಡ ಪರೀಕ್ಷೆ 125 mg/5 mL";
+    const mixed = await submittedCase(pharmacist, form({ additionalInformation: text }));
+    await claimCase(hod, mixed);
+    await verifyChecklist(hod, mixed);
+    await approveCase(hod, mixed, 1);
+    const approved = await db.caseVersion.findFirstOrThrow({ where: { caseId: mixed, reason: "APPROVED" } });
+    const get = async () => new Uint8Array(await (await casePdf(hod, mixed, String(approved.versionNo))).arrayBuffer());
+    const bytes = await get();
+    const first = createHash("sha256").update(bytes).digest("hex");
+    expect(first).toBe(approved.pdfSha256);
+    expect(
+      createHash("sha256")
+        .update(await get())
+        .digest("hex"),
+    ).toBe(first);
+    const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    const task = getDocument({ data: bytes, useSystemFonts: true, verbosity: 0 });
+    try {
+      const pdf = await task.promise;
+      const { items } = await (await pdf.getPage(3)).getTextContent({ disableNormalization: true });
+      expect(
+        items
+          .flatMap((i) => ("str" in i ? [i.str] : []))
+          .join("")
+          .replace(/\s/g, ""),
+      ).toContain(text.replace(/\s/g, ""));
+    } finally {
+      await task.destroy();
+    }
+  }, 30000);
+
   it("gives a case to exactly one of two reviewers who take it up at the same moment", async () => {
     const u = await users();
     const id = await submittedCase(u.pharmacist);
@@ -135,6 +272,10 @@ describe.skipIf(!hasTestDb)("review workflow (test database)", () => {
 
     await resumeReview(u.hod, id);
     // The corrected version is verified afresh.
+    await expect(
+      recordChecklistItem(u.hod, id, { item: "PATIENT_DATA", outcome: "VERIFIED" }, 1),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(returnCase(u.hod, id, "Reason from an old tab", 1)).rejects.toMatchObject({ code: "CONFLICT" });
     expect(await approvalBlockers(id, 2)).toEqual({ missingChecklist: Object.values(ChecklistItemKey), openIssues: 1 });
     const issue = await db.reviewComment.findFirstOrThrow({ where: { caseId: id, kind: "ISSUE" } });
     await expect(closeIssue(u.hod, id, issue.id, { status: "ACKNOWLEDGED_UNAVAILABLE", note: "" })).rejects.toThrow(
@@ -142,7 +283,8 @@ describe.skipIf(!hasTestDb)("review workflow (test database)", () => {
     );
     await closeIssue(u.hod, id, issue.id, { status: "RESOLVED", note: "Batch number now provided." });
     await verifyChecklist(u.hod, id);
-    expect(await approveCase(u.hod, id)).toEqual({ versionNo: 3 });
+    await expect(approveCase(u.hod, id, 1)).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(await approveCase(u.hod, id, 2)).toEqual({ versionNo: 3 });
 
     const final = await db.caseVersion.findUniqueOrThrow({ where: { caseId_versionNo: { caseId: id, versionNo: 3 } } });
     expect(final.reason).toBe("APPROVED");

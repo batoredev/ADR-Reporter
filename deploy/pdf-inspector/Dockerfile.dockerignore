@@ -1,0 +1,5 @@
+**
+!package.json
+!package-lock.json
+!scripts/pdf-inspector.ts
+!src/server/pdf/**

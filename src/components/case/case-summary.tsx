@@ -26,6 +26,7 @@ export interface ProvenanceView {
 }
 
 interface CaseSummaryProps {
+  reviewSource?: (path: string, source: ProvenanceView) => ReactNode;
   snapshot: CaseSnapshot;
   /** Field paths changed since the previous version (highlighted). */
   changed?: Set<string>;
@@ -50,12 +51,12 @@ function dateValue(v: string | null | undefined, approx: boolean | null | undefi
 }
 
 function Row({
-  ctx: { changed, provenance, issueCounts },
+  ctx: { changed, provenance, issueCounts, reviewSource },
   label,
   path,
   children,
 }: {
-  ctx: Pick<CaseSummaryProps, "changed" | "provenance" | "issueCounts">;
+  ctx: Pick<CaseSummaryProps, "changed" | "provenance" | "issueCounts" | "reviewSource">;
   label: string;
   path: string;
   children: ReactNode;
@@ -87,10 +88,15 @@ function Row({
             >
               <FileText className="size-3" aria-hidden />
               From {source.documentName}
-              {source.verifiedBy ? ` · verified by ${source.verifiedBy}` : ""}
-              {source.uncertainReading ? " · unclear reading checked by reporter" : ""}
+              {source.verifiedBy ? ` · ${reviewSource ? "confirmed by" : "verified by"} ${source.verifiedBy}` : ""}
+              {source.uncertainReading
+                ? reviewSource
+                  ? " · unclear reading"
+                  : " · unclear reading checked by reporter"
+                : ""}
             </FileLink>
           ) : null}
+          {source && reviewSource ? reviewSource(path, source) : null}
           {issues ? (
             <span className="text-xs font-medium text-warning">
               {issues} open issue{issues === 1 ? "" : "s"}
@@ -102,9 +108,9 @@ function Row({
   );
 }
 
-export function CaseSummary({ snapshot: s, changed, provenance, issueCounts }: CaseSummaryProps) {
+export function CaseSummary({ snapshot: s, changed, provenance, issueCounts, reviewSource }: CaseSummaryProps) {
   const u = new Set(s.unknownFields ?? []);
-  const ctx = { changed, provenance, issueCounts };
+  const ctx = { changed, provenance, issueCounts, reviewSource };
 
   const age = s.patient.ageValue
     ? `${s.patient.ageValue} ${s.patient.ageUnit ? AGE_UNIT_LABELS[s.patient.ageUnit] : ""}`

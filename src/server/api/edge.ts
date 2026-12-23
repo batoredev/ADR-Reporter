@@ -1,5 +1,6 @@
 // Entry point of the Supabase Edge Function bundle (scripts/build-api.mjs).
 import { setFormTemplateLoader } from "@/server/pdf/pvpi-form";
+import { setIndicFontLoader } from "@/server/pdf/indic-text";
 import { handleApiRequest } from "./handler";
 
 declare const Deno: {
@@ -13,8 +14,15 @@ const FORM_TEMPLATE_URL =
   Deno.env.get("FORM_TEMPLATE_URL") ?? "https://adr-reporter.pages.dev/forms/pvpi-adrrf-v1.4.pdf";
 
 setFormTemplateLoader(async () => {
-  const response = await fetch(FORM_TEMPLATE_URL);
-  if (!response.ok) throw new Error(`The PvPI form template could not be loaded from ${FORM_TEMPLATE_URL}`);
+  const response = await fetch(FORM_TEMPLATE_URL, { signal: AbortSignal.timeout(10000) });
+  if (!response.ok) throw new Error("The PvPI form template could not be loaded.");
+  return new Uint8Array(await response.arrayBuffer());
+});
+
+setIndicFontLoader(async (name) => {
+  const url = new URL("/indic/" + name + ".ttf", FORM_TEMPLATE_URL);
+  const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(10000) });
+  if (!response.ok) throw new Error("Cannot load the reporting font.");
   return new Uint8Array(await response.arrayBuffer());
 });
 

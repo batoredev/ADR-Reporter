@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { ReviewNotices } from "@/components/review/notices";
 import { useSearchParams } from "next/navigation";
 import { ClipboardCheck, FilePlus2, Files, Search, Siren } from "lucide-react";
 import { SeriousBadge, StatusBadge } from "@/components/case-badges";
@@ -103,6 +104,7 @@ export function DashboardView() {
             </Alert>
           ) : null}
 
+          <ReviewNotices />
           <section aria-label="Case counts" className="grid gap-4 sm:grid-cols-3">
             {metrics.drafts !== null ? (
               <Metric label="Drafts" value={metrics.drafts} />

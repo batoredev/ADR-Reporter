@@ -13,6 +13,9 @@ AI-assisted adverse drug reaction (ADR) reporting and institutional verification
 - Current AI architecture and execution status: [`docs/AI_IMPLEMENTATION.md`](docs/AI_IMPLEMENTATION.md)
 - Original plan: [`docs/ARCHITECTURE_PLAN.md`](docs/ARCHITECTURE_PLAN.md)
 - Official form and its verified field map: [`docs/reference/`](docs/reference/)
+- [Pharmacy catalogue comparison](docs/PHARMACY_CATALOGUE.md) is an optional reviewer check. It requires a pharmacy-approved export and its file digest at build time.
+
+Release the website and API together. The review checklist, return and approval requests now carry the submitted report version. Refresh open tabs after an update. Keep demo logins, external AI and learning disabled on institutional systems until separately authorized.
 
 ## Build status
 
@@ -38,21 +41,28 @@ AI-assisted adverse drug reaction (ADR) reporting and institutional verification
    The **Report assistant** accepts a batch of photos and PDFs, keeps page-by-page reading progress and presents
    source-linked details for confirmation. It asks for the remaining applicable details and saves into the same form.
 3. **Urgent escalation.** A potentially serious report can be escalated at any time, even as an incomplete draft. The
-   designated urgent contacts are alerted without waiting for review. They acknowledge it, record any urgent
-   notification made outside the app, and close it.
+   designated urgent contacts see open escalations in the app. They acknowledge them, record urgent contacts
+   made outside the app and close them. Follow the institution's direct contact and backup procedure. The app
+   cannot confirm that an off-duty or offline recipient has seen an alert.
 4. **Institutional review.** Submitted reports enter a shared queue, potentially serious ones first. A reviewer takes
    one up; two reviewers can never hold the same case. The reviewer works through a six-item checklist and raises issues
    on specific fields. An item can be marked as verified with an exception when information is genuinely unavailable.
    The reviewer then approves, or returns the report to the reporter. A returned report comes back to the same reviewer
    with the changed fields highlighted. Cases can be released to the pool or reassigned.
+   The assigned reviewer can place a hold with a reason and deadline and request an independent second opinion.
+   A hold follows the case through reassignment and pauses approval, return and release. The owner records a
+   reason to resolve it, including why any outstanding opinion is no longer needed. Urgent escalation stays available.
+   Reporters and reviewers have an in-app inbox on the dashboard. Messages stay unread until marked read.
 5. **Official PDF.** Approval fills the official PvPI form v1.4 and stores that PDF once, with a fingerprint (SHA-256
    hash). AMC/NCC-only identifiers, causality, receiving personnel and signatures are always left blank. Anything that
-   does not fit goes on a continuation sheet. Earlier versions can be previewed as drafts.
+   does not fit goes on a continuation sheet. Kannada, Devanagari, Tamil, Telugu and Malayalam entries use
+   [shaped text on continuation sheets](docs/PDF_LANGUAGES.md). Earlier versions can be previewed as drafts.
 6. **External submission tracking.** The app never sends reports itself. Coordinators record how and when the
    approved PDF was sent to the AMC or NCC, and any acknowledgement. Reviewers can see this list but cannot record on
    it.
 
-Every action is written to an append-only audit log, shown as each case's timeline.
+The case timeline shows permitted entries from the append-only audit log. Private reviewer discussions and
+inbox receipts are restricted. The Acknowledged tab provides access to older records in groups of 30.
 
 ## Run it on your computer
 
@@ -93,13 +103,14 @@ Open <http://localhost:3000>.
 Set these **backend-only** values in `.env` for the local API, or Supabase Edge Function secrets for deployment:
 
 ```dotenv
-AI_PROVIDER=auto
-OLLAMA_API_KEY=your_ollama_key
-GEMINI_API_KEY=your_gemini_key
+AI_PROVIDER=none
+LEARN_FROM_REPORTS=off
 ```
 
-The default order is **Ollama Cloud → Gemini → Claude (only if enabled)**. Missing keys are skipped. The free-provider
-models are configurable with `OLLAMA_MODEL` and `GEMINI_MODEL`; see `.env.example` for defaults.
+AI defaults to off. For an approved Ollama server set `AI_PROVIDER=ollama` and `OLLAMA_BASE_URL`.
+An explicit `ollama` setting with a key and no server URL selects Ollama Cloud. The legacy `auto`
+setting uses only a configured Ollama URL. A list such as `ollama,gemini` permits forwarding the same
+request to another provider on failure. Only list approved endpoints.
 
 Paid Claude is disabled by this code statement in [`src/server/ai/config.ts`](src/server/ai/config.ts):
 
@@ -211,16 +222,18 @@ only setting in the repository is the public API address in `.env.production`.
 
 ### 1. Supabase
 
+Hosted PDF uploads require the [private PDF inspection service](deploy/pdf-inspector/README.md) and the backend secrets `PDF_INSPECTOR_URL` and `PDF_INSPECTOR_TOKEN`. Until the service passes its staging checks, use the manual form or JPG and PNG uploads. The local Node API starts its own parser for each file.
+
 1. **Database:** run the SQL files in `supabase/migrations/` in the SQL Editor, in order, 001 to 008 (see
    [`supabase/README.md`](supabase/README.md)). A project that already has 001–006 needs only 007 (report assistant
-   tables) and 008 (its background worker). The last statement of 008 shows a worker secret for step 4.
+   tables), 008 (its background worker) and 009 (restricted learning schema). Save the worker secret
+   returned by 008 for step 4. Rebuild the Edge bundle with `npm run build:api` from the reviewed source.
 2. **Edge Function:** go to **Edge Functions → Deploy a new function → Via Editor**. Name it `api`, replace the
    editor's code with the whole of `supabase/functions/api/index.ts`, and deploy.
 3. **Turn off JWT verification** for `api`, in the function's settings. The app signs users in with its own tokens.
 4. **Secrets** under **Edge Functions → Secrets**:
    - `CHAT_WORKER_SECRET` = the value shown by `008_chat_worker_schedule.sql`, for background reading of uploads;
-   - `AI_PROVIDER` = `auto`, `OLLAMA_API_KEY` and/or `GEMINI_API_KEY`, for live AI (`GEMINI_API_KEY` is needed to
-     read PDF files; Ollama reads photos only);
+   - Start with `AI_PROVIDER=none` and `LEARN_FROM_REPORTS=off`. Configure only approved services.
    - `ANTHROPIC_API_KEY` only if you explicitly enable the paid code switch and redeploy;
    - `DEMO_MODE` = `false`, to hide the demo accounts;
    - `FORM_TEMPLATE_URL`, if the website is not at `https://adr-reporter.pages.dev`.

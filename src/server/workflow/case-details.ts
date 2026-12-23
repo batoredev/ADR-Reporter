@@ -1,4 +1,5 @@
 import "server-only";
+import { canReview } from "@/lib/domain/access";
 import { buildCaseSnapshot, type CaseSnapshot } from "@/lib/domain/snapshot";
 import type { CurrentUser } from "@/server/auth/current-user";
 import { db } from "@/server/db";
@@ -87,7 +88,18 @@ export async function getCaseDetails(user: CurrentUser, caseId: string) {
       },
     }),
     db.auditLog.findMany({
-      where: { caseId },
+      where: {
+        caseId,
+        action: {
+          notIn: [
+            "REVIEW_NOTICE",
+            "REVIEW_NOTICE_READ",
+            ...(canReview(user) && user.id !== c.reporterId
+              ? []
+              : ["REVIEW_HELD", "REVIEW_HOLD_CLOSED", "SECOND_OPINION_RECORDED"]),
+          ],
+        },
+      },
       orderBy: { createdAt: "desc" },
       include: { actor: { select: { name: true } } },
     }),

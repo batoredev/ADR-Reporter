@@ -32,6 +32,17 @@ test("guided answers, narrative and check decisions survive reload and mode chan
     .getByLabel("Suggested description")
     .fill("A rash appeared on 14 October 2026 and improved on 17 October 2026.");
   await page.getByLabel("I checked the narrative, dates, doses and clinical statements against the source.").check();
+  await page.getByText("Compare statements and source lines", { exact: true }).click();
+  await expect(page.getByText("Check each statement against the source")).toBeVisible();
+  const source = page.getByLabel("Rough notes");
+  const savedNotes = await source.inputValue();
+  await source.fill("No rash reported.");
+  await expect(page.getByRole("button", { name: "Put into item 7" })).toBeDisabled();
+  await source.fill(savedNotes);
+  await expect(
+    page.getByLabel("I checked the narrative, dates, doses and clinical statements against the source."),
+  ).not.toBeChecked();
+  await page.getByLabel("I checked the narrative, dates, doses and clinical statements against the source.").check();
   await page.getByRole("button", { name: "Put into item 7" }).click();
   await expect(page.getByLabel("7. Describe the reaction")).toHaveValue(/A rash appeared/);
 

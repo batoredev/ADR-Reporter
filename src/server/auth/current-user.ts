@@ -1,5 +1,6 @@
 import "server-only";
 import type { AccessSubject } from "@/lib/domain/access";
+import { DEMO_ACCOUNTS, isDemoMode } from "@/lib/demo";
 import { db } from "@/server/db";
 import { sessionUserId } from "./session";
 
@@ -38,6 +39,7 @@ export async function activeUserById(userId: string): Promise<CurrentUser | null
     },
   });
   if (!user || !user.isActive) return null;
+  if (!isDemoMode() && DEMO_ACCOUNTS.some((account) => account.email === user.email.toLowerCase())) return null;
   return {
     id: user.id,
     name: user.name,
