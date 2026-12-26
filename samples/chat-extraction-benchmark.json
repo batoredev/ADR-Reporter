@@ -152,6 +152,433 @@
           }
         }
       ]
+    },
+    {
+      "id": "adharsh-augmentin-rx",
+      "file": "Augmentin Prescription.png",
+      "checks": {
+        "documentType": "PRESCRIPTION",
+        "patient.initials.value": "M.",
+        "patient.age.value": "30",
+        "patient.gender.value": "MALE",
+        "documentDate.value": "2026-12-23",
+        "reaction.terms.value": null,
+        "medications.length": 3
+      },
+      "medicines": [
+        {
+          "name": "augmentin",
+          "patterns": {
+            "frequency.value": "^tid$",
+            "duration.value": "5\\s*days?"
+          }
+        },
+        {
+          "name": "dolo",
+          "patterns": {
+            "frequency.value": "^sos$"
+          }
+        },
+        {
+          "name": "pan\\s*40",
+          "patterns": {
+            "frequency.value": "^od$",
+            "duration.value": "5\\s*days?"
+          }
+        }
+      ]
+    },
+    {
+      "id": "adharsh-moxikind-back",
+      "file": "WhatsApp Image 2026-11-17 at 15.45.01.jpeg",
+      "checks": {
+        "documentType": "MEDICINE_PACK",
+        "patient.initials.value": null,
+        "medications.length": 1
+      },
+      "medicines": [
+        {
+          "name": "^$|amoxy?cillin|moxikind",
+          "checks": {
+            "batchLot.value": "A7AEZ002",
+            "expiryDate.value": "2027-10"
+          },
+          "patterns": {
+            "manufacturer.value": "^copmed pharmaceuticals pvt\\.? ltd\\.?$",
+            "extra:composition": "amoxy?cillin.*clavul"
+          }
+        }
+      ]
+    },
+    {
+      "id": "adharsh-emtonin-rx",
+      "file": "EmTonin 6.png",
+      "checks": {
+        "documentType": "PRESCRIPTION",
+        "patient.initials.value": "K.",
+        "patient.age.value": "25",
+        "patient.gender.value": "MALE",
+        "documentDate.value": "2026-12-23",
+        "reaction.terms.value": null,
+        "medications.length": 6
+      },
+      "medicines": [
+        {
+          "name": "em-?\\s*tonin",
+          "patterns": {
+            "frequency.value": "^hs$",
+            "duration.value": "14\\s*days?"
+          }
+        },
+        {
+          "name": "nexito",
+          "patterns": {
+            "frequency.value": "^od$"
+          }
+        },
+        {
+          "name": "pan\\s*40",
+          "patterns": {
+            "frequency.value": "^od$"
+          }
+        },
+        {
+          "name": "shelcal",
+          "patterns": {
+            "frequency.value": "^od$"
+          }
+        },
+        {
+          "name": "dolo",
+          "patterns": {
+            "frequency.value": "^sos$"
+          }
+        },
+        {
+          "name": "neurobion",
+          "patterns": {
+            "frequency.value": "^od$"
+          }
+        }
+      ]
+    },
+    {
+      "id": "adharsh-emtonin-batch-side",
+      "file": "WhatsApp Image 2026-11-17 at 15.48.46 (1).jpeg",
+      "checks": {
+        "documentType": "MEDICINE_PACK",
+        "patient.initials.value": null,
+        "medications.length": 1
+      },
+      "medicines": [
+        {
+          "name": "^$|em-?\\s*tonin|melatonin",
+          "checks": {
+            "batchLot.value": "VID-00264",
+            "expiryDate.value": "2028-04"
+          },
+          "patterns": {
+            "manufacturer.value": "vidisa formulations"
+          }
+        }
+      ]
+    },
+    {
+      "id": "adharsh-enpen-rx",
+      "file": "EnPen.png",
+      "checks": {
+        "documentType": "PRESCRIPTION",
+        "patient.initials.value": "N.A.",
+        "patient.age.value": "50",
+        "patient.gender.value": "MALE",
+        "documentDate.value": "2026-12-23",
+        "reaction.terms.value": null,
+        "medications.length": 6
+      },
+      "medicines": [
+        {
+          "name": "enpen\\s*dsr",
+          "patterns": {
+            "frequency.value": "^od$"
+          }
+        },
+        {
+          "name": "glycomet",
+          "patterns": {
+            "frequency.value": "^bd$"
+          }
+        },
+        {
+          "name": "telma",
+          "patterns": {
+            "frequency.value": "^od$"
+          }
+        },
+        {
+          "name": "atorva",
+          "patterns": {
+            "frequency.value": "^od$"
+          }
+        },
+        {
+          "name": "shelcal",
+          "patterns": {
+            "frequency.value": "^od$"
+          }
+        },
+        {
+          "name": "dolo",
+          "patterns": {
+            "frequency.value": "^sos$"
+          }
+        }
+      ]
+    },
+    {
+      "id": "adharsh-enpen-batch-side",
+      "file": "WhatsApp Image 2026-11-17 at 15.44.20 (1).jpeg",
+      "checks": {
+        "documentType": "MEDICINE_PACK",
+        "patient.initials.value": null,
+        "medications.length": 1
+      },
+      "medicines": [
+        {
+          "name": "^$|enpen|pantoprazole",
+          "checks": {
+            "batchLot.value": "OPC260376",
+            "expiryDate.value": "2028-08"
+          }
+        }
+      ]
+    },
+    {
+      "id": "adharsh-gabantin-rx",
+      "file": "Manipal Hospital Prescription Letterhead.png",
+      "checks": {
+        "documentType": "PRESCRIPTION",
+        "patient.initials.value": "S.P.",
+        "patient.age.value": "70",
+        "patient.gender.value": "MALE",
+        "documentDate.value": "2026-11-21",
+        "reaction.terms.value": null,
+        "medications.length": 3
+      },
+      "medicines": [
+        {
+          "name": "gaban?tin.*300",
+          "patterns": {
+            "frequency.value": "^tid$",
+            "dose.value": "^1"
+          }
+        },
+        {
+          "name": "metformin.*500",
+          "patterns": {
+            "frequency.value": "^bd$"
+          }
+        },
+        {
+          "name": "telmisartan.*40",
+          "patterns": {
+            "frequency.value": "^od$"
+          }
+        }
+      ]
+    },
+    {
+      "id": "adharsh-gabantin-batch-side",
+      "file": "WhatsApp Image 2026-11-17 at 15.50.55.jpeg",
+      "checks": {
+        "documentType": "MEDICINE_PACK",
+        "patient.initials.value": null,
+        "medications.length": 1
+      },
+      "medicines": [
+        {
+          "name": "^$|gabantin|gabapentin",
+          "checks": {
+            "batchLot.value": "GKH1585A",
+            "expiryDate.value": "2028-02"
+          }
+        }
+      ]
+    },
+    {
+      "id": "adharsh-karosat-rx",
+      "file": "Karosat.png",
+      "checks": {
+        "documentType": "PRESCRIPTION",
+        "patient.initials.value": "K.",
+        "patient.age.value": "25",
+        "patient.gender.value": "MALE",
+        "documentDate.value": "2026-12-23",
+        "reaction.terms.value": null,
+        "medications.length": 6
+      },
+      "medicines": [
+        {
+          "name": "karosat",
+          "patterns": {
+            "frequency.value": "^tid$",
+            "duration.value": "7\\s*days?"
+          }
+        },
+        {
+          "name": "augmentin",
+          "patterns": {
+            "frequency.value": "^bd$"
+          }
+        },
+        {
+          "name": "pan\\s*40",
+          "patterns": {
+            "frequency.value": "^od$"
+          }
+        },
+        {
+          "name": "dolo",
+          "patterns": {
+            "frequency.value": "^sos$"
+          }
+        },
+        {
+          "name": "zyrtec",
+          "patterns": {
+            "frequency.value": "^hs$"
+          }
+        },
+        {
+          "name": "limcee",
+          "patterns": {
+            "frequency.value": "^od$"
+          }
+        }
+      ]
+    },
+    {
+      "id": "adharsh-karosat-batch-side",
+      "file": "WhatsApp Image 2026-11-17 at 15.49.57.jpeg",
+      "checks": {
+        "documentType": "MEDICINE_PACK",
+        "patient.initials.value": null,
+        "medications.length": 1
+      },
+      "medicines": [
+        {
+          "name": "^$|karosat|clindamycin",
+          "checks": {
+            "batchLot.value": "26070722",
+            "expiryDate.value": "2028-06"
+          }
+        }
+      ]
+    },
+    {
+      "id": "adharsh-metformin-rx",
+      "file": "Prescription.jpeg",
+      "checks": {
+        "documentType": "PRESCRIPTION",
+        "patient.initials.value": "R.M.",
+        "patient.age.value": "62",
+        "patient.gender.value": "FEMALE",
+        "documentDate.value": "2026-11-18",
+        "reaction.terms.value": null,
+        "medications.length": 3
+      },
+      "medicines": [
+        {
+          "name": "atorvastatin.*20",
+          "patterns": {
+            "frequency.value": "^od$"
+          }
+        },
+        {
+          "name": "metformin.*500",
+          "patterns": {
+            "frequency.value": "^bd$"
+          }
+        },
+        {
+          "name": "amlodipine.*5",
+          "patterns": {
+            "frequency.value": "^od$"
+          }
+        }
+      ]
+    },
+    {
+      "id": "adharsh-glycomet-batch-side",
+      "file": "WhatsApp Image 2026-12-23 at 10.06.54.jpeg",
+      "checks": {
+        "documentType": "MEDICINE_PACK",
+        "patient.initials.value": null,
+        "medications.length": 1
+      },
+      "medicines": [
+        {
+          "name": "^$|glycomet|metformin",
+          "checks": {
+            "batchLot.value": "60003101",
+            "expiryDate.value": "2029-07"
+          }
+        }
+      ]
+    },
+    {
+      "id": "adharsh-veniz-rx",
+      "file": "Veniz XR Prescription.png",
+      "checks": {
+        "documentType": "PRESCRIPTION",
+        "patient.initials.value": "N.A.",
+        "patient.age.value": "50",
+        "patient.gender.value": "MALE",
+        "documentDate.value": "2026-12-23",
+        "reaction.terms.value": null,
+        "medications.length": 3
+      },
+      "medicines": [
+        {
+          "name": "veniz\\s*xr.*75",
+          "patterns": {
+            "frequency.value": "^1-0-0$",
+            "duration.value": "30\\s*days?"
+          }
+        },
+        {
+          "name": "pan\\s*40",
+          "patterns": {
+            "frequency.value": "^1-0-0$"
+          }
+        },
+        {
+          "name": "shelcal",
+          "patterns": {
+            "frequency.value": "^0-1-1$"
+          }
+        }
+      ]
+    },
+    {
+      "id": "adharsh-veniz-back",
+      "file": "WhatsApp Image 2026-11-17 at 15.46.21.jpeg",
+      "checks": {
+        "documentType": "MEDICINE_PACK",
+        "patient.initials.value": null,
+        "medications.length": 1
+      },
+      "medicines": [
+        {
+          "name": "veniz\\s*xr.*150|venlafaxine",
+          "checks": {
+            "batchLot.value": "GTH2496A",
+            "expiryDate.value": "2029-05"
+          },
+          "patterns": {
+            "extra:composition": "venlafaxine.*150"
+          }
+        }
+      ]
     }
   ]
 }
