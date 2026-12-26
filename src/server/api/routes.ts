@@ -1,4 +1,5 @@
 import "server-only";
+import { readerReadiness } from "@/server/ai/readiness";
 import { canReview } from "@/lib/domain/access";
 import { login, logout } from "@/server/auth/login";
 import { getDashboard, parseDashboardFilters } from "@/server/dashboard";
@@ -65,7 +66,7 @@ import {
 } from "@/server/workflow/review";
 import { listSubmissionWork, recordAcknowledgement, recordSubmission } from "@/server/workflow/submissions";
 import { caseDocument, casePdf } from "./files";
-import { readJson, text, type Route } from "./http";
+import { json, readJson, text, type Route } from "./http";
 import { demoAccounts, editView, myReports, openDrafts, profile, submitView } from "./views";
 
 function reviewVersion(body: Record<string, unknown>) {
@@ -90,6 +91,16 @@ const clientAddress = (request: Request) =>
 /** Every endpoint of the API. Access rules live in the services each one calls. */
 export const routes: Route[] = [
   { method: "GET", path: "/health", auth: false, handler: async () => ({ ok: true, features: { reportChat: true } }) },
+  // For an uptime monitor and the cutover checks: 503 unless the self-hosted reading server answers (see readiness.ts).
+  {
+    method: "GET",
+    path: "/health/reader",
+    auth: false,
+    handler: async () => {
+      const state = await readerReadiness();
+      return json(state, state.ok ? 200 : 503);
+    },
+  },
   { method: "GET", path: "/auth/demo", auth: false, handler: async () => demoAccounts() },
   {
     method: "POST",

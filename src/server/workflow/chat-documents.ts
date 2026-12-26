@@ -350,6 +350,20 @@ function readsAtOnce() {
   const set = Math.floor(Number(process.env.AI_READS_AT_ONCE));
   return set > 0 ? set : process.env.OLLAMA_TEXT_MODEL?.trim() ? 1 : Infinity;
 }
+/**
+ * Pages read at the same time across every server (AI_READS_ACROSS_SERVERS, 1 to 6). The hosted API runs as many
+ * short-lived copies (browser tabs and the scheduled worker), and each copy only counts its own readings, so a single
+ * graphics card behind them is protected here, in the database. Default: 2 for the app's own reader
+ * (OLLAMA_TEXT_MODEL), no limit otherwise.
+ */
+export function readsAcrossServers(env: Record<string, string | undefined> = process.env) {
+  const set = Math.floor(Number(env.AI_READS_ACROSS_SERVERS));
+  if (set > 0) return Math.min(set, 6);
+  return env.OLLAMA_TEXT_MODEL?.trim() ? 2 : 0;
+}
+/** Any fixed number: one lock for every server that claims a page, held only while it claims. */
+const CLAIM_LOCK = 724_018_331;
+
 /** How long a request waits for its turn; after that the browser asks again. */
 const TURN_WAIT_MS = 20_000;
 const waiting: (() => void)[] = [];
@@ -384,7 +398,7 @@ export async function processChatJob(caseId?: string, user?: CurrentUser) {
     const { access } = await loadCase(user, caseId);
     if (!access.edit) throw new WorkflowError("This report can no longer be edited.", "FORBIDDEN");
   }
-  if (!(await takeTurn())) return { processed: false };
+  if (!(await takeTurn())) return { processed: false, capped: true };
   try {
     return await readNextPage(caseId);
   } finally {
@@ -404,7 +418,7 @@ const LATE_READING = "Read again after this reading ran out of time. Not used.";
 async function readNextPage(caseId?: string) {
   const token = randomUUID();
   const now = new Date();
-  const { job, givenUp } = await db.$transaction(async (tx) => {
+  const { job, givenUp, capped } = await db.$transaction(async (tx) => {
     // A page whose reader stopped during its last try has to end; otherwise it would stay RUNNING for ever.
     const givenUp = await tx.documentExtractionJob.updateManyAndReturn({
       where: {
@@ -429,6 +443,15 @@ async function readNextPage(caseId?: string) {
       select: { id: true },
     });
     if (notFilled.length) console.error("A read page could not be put into the report", notFilled);
+    const cap = readsAcrossServers();
+    if (cap) {
+      // Counted under one lock, so two servers cannot both see a free slot. A page whose claim ran out does not count:
+      // its server stopped, and the page is free to be claimed again.
+      await tx.$queryRaw`SELECT 1 FROM (SELECT pg_advisory_xact_lock(${CLAIM_LOCK}::bigint)) AS locked`;
+      const [{ running }] = await tx.$queryRaw<{ running: number }[]>`SELECT count(*)::int AS running
+        FROM "DocumentExtractionJob" WHERE status='RUNNING' AND "leaseUntil">=${now}`;
+      if (running >= cap) return { job: null, givenUp, capped: true };
+    }
     const rows = await tx.$queryRaw<
       { id: string; status: string }[]
     >`SELECT j.id, j.status FROM "DocumentExtractionJob" j JOIN "AdrCase" c ON c.id=j."caseId"
@@ -448,10 +471,10 @@ async function readNextPage(caseId?: string) {
           include: { document: { select: { mimeType: true, originalName: true, pageCount: true } } },
         })
       : null;
-    return { job, givenUp };
+    return { job, givenUp, capped: false };
   });
   for (const page of givenUp) await tellUnreadPages(page);
-  if (!job) return { processed: false };
+  if (!job) return capped ? { processed: false, capped: true } : { processed: false };
 
   const finish = (data: Prisma.DocumentExtractionJobUpdateManyMutationInput) =>
     db.documentExtractionJob.updateMany({

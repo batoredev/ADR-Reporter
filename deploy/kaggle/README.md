@@ -1,0 +1,66 @@
+# ADR Reporter photo reader on Kaggle (for the Jan 5 showing)
+
+The Kaggle version of `deploy/model-server`: Ollama (photo reader, trained structurer, chat model), the pack helper and
+the access-key gateway, reached through a fixed Cloudflare Tunnel address. Fictional data only.
+Not yet run on Kaggle: the first run is the test.
+
+## Once: Cloudflare (Srinivaas)
+
+1. Zero Trust > Networks > Tunnels > Create a tunnel (cloudflared), name it `adr-reader`. Copy its token.
+2. Public hostname: a subdomain such as `models.<your domain>` -> service `http://localhost:8080`.
+3. Make sure no bot challenge or WAF rule blocks server-to-server requests to that hostname (the Edge Function is not
+   a browser).
+
+## Once: Kaggle (Srinivaas)
+
+1. Verify your phone in Kaggle settings (GPU and internet need it).
+2. New PRIVATE dataset, for example `adr-reader-models`, holding:
+   `adr-structurer-v2-q8_0.gguf`, `Modelfile` (from ml/runs/structurer/20261127-001542),
+   `detector/model.pt`, `detector/result.json` (tested run 20261128-195650), and this folder's
+   `adr_kaggle_reader.py` and `Caddyfile.kaggle`. Never make it public.
+3. New PRIVATE notebook: Accelerator GPU T4 x2, Internet on, add the dataset, and under Add-ons > Secrets add
+   `CF_TUNNEL_TOKEN` and `MODEL_SERVER_TOKEN` (make it with `openssl rand -hex 32`).
+4. One cell: `!python /kaggle/input/adr-reader-models/adr_kaggle_reader.py`
+
+## Each showing
+
+Save Version > Save & Run All at least 45 minutes before. The log ends with READY and lists the models. It stays up
+for 11.5 hours (ADR_KEEP_HOURS) and restarts any part that stops.
+
+## Supabase secrets (once; the address never changes)
+
+```
+AI_PROVIDER=ollama
+LEARN_FROM_REPORTS=off
+OLLAMA_BASE_URL=https://models.<your domain>
+OLLAMA_API_KEY=<MODEL_SERVER_TOKEN>
+OLLAMA_MODEL=qwen3-vl:2b-instruct        # or qwen3-vl:8b-instruct if it times under the limit
+OLLAMA_TEXT_MODEL=adr-structurer:v2
+OLLAMA_CHAT_MODEL=qwen3:4b
+OLLAMA_NUM_CTX=8192
+OLLAMA_TIMEOUT_MS=130000
+PACK_DETECTOR_URL=https://models.<your domain>/detector
+AI_READS_ACROSS_SERVERS=2               # pages read at once across every copy of the API
+```
+
+## Checks from outside
+
+```
+curl -s -H "Authorization: Bearer $TOKEN" https://models.<domain>/api/tags          # lists the models
+curl -s -H "Authorization: Bearer $TOKEN" https://models.<domain>/detector/health   # {"ok": true, ...}
+curl -s -o /dev/null -w '%{http_code}\n' https://models.<domain>/api/tags            # 401
+```
+
+Then from the app's side: `GET <API URL>/health/reader` answers 200 with `reader: ok` and `helper: ok`, and 503
+otherwise (`unreachable`, `unauthorised`, `model-missing`, `down`, or `off` when no reader is configured). Point a
+free uptime monitor at it during the demo days.
+
+## Laptop stand-in
+
+If Kaggle refuses a GPU, run Ollama, the helper, Caddy with this Caddyfile and
+`cloudflared tunnel run --token <same token>` on the laptop: the same address then reaches the laptop.
+Stop the Kaggle run first so only one side serves the tunnel.
+
+## Not covered yet
+
+PDF checker (hosted PDF uploads stay refused without it); timing of the 8B reader against the 140 s limit.

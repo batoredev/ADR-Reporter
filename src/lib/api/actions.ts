@@ -59,7 +59,7 @@ export const actions = {
   /** This browser could not turn the PDF into pictures. Its waiting pages are given up, so the questions go on. */
   chatPdfNotPrepared: (caseId: string, documentId: string) =>
     post<{ pages: number }>(`/cases/${id(caseId)}/chat/documents/${id(documentId)}/not-prepared`),
-  chatProcess: (caseId: string) => post<{ processed: boolean }>(`/cases/${id(caseId)}/chat/process`),
+  chatProcess: (caseId: string) => post<{ processed: boolean; capped?: boolean }>(`/cases/${id(caseId)}/chat/process`),
   chatRetryJob: (caseId: string, jobId: string) => post(`/cases/${id(caseId)}/chat/jobs/${id(jobId)}/retry`),
 
   uploadDocument: (caseId: string, form: FormData) =>
