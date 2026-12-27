@@ -12,7 +12,8 @@ Everything happens in the Supabase dashboard; GitHub is only used to copy files.
 2. **Background worker.** Do the same with `supabase/migrations/008_chat_worker_schedule.sql`. It enables `pg_cron`
    and `pg_net`, creates a random worker secret inside Supabase Vault and schedules the reading queue once a minute.
    The result shows one value, `chat_worker_secret`. The file itself contains no secret, so it is public; the value it
-   shows is private.
+   shows is private. Then run `supabase/migrations/009_learning_examples.sql` the same way. It adds one empty table,
+   which the app uses only when `LEARN_FROM_REPORTS` is `on`.
 3. **Secrets.** In **Edge Functions → Secrets**, add `CHAT_WORKER_SECRET` with the value from step 2. To read PDF
    files, also add `GEMINI_API_KEY` (Ollama reads photos only). Keep `OLLAMA_API_KEY` as it is.
 4. **API.** Open **Edge Functions → api → Code**, replace everything with `supabase/functions/api/index.ts` (copy raw

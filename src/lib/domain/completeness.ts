@@ -108,8 +108,10 @@ export function assessCompleteness(
     });
   if (v.seriousnessCriteria.includes("DEATH") && blank(v.deathDate.value))
     gaps.push({ path: "deathDate", message: "Date of death" });
-  if (v.seriousnessCriteria.includes("DEATH") && v.outcome && v.outcome !== "FATAL" && v.outcome !== "UNKNOWN")
+  if (v.seriousnessCriteria.includes("DEATH") && v.outcome && v.outcome !== "FATAL")
     warnings.push({ path: "outcome", message: "The 'Death' criterion is ticked but the outcome is not fatal." });
+  else if (!blank(v.deathDate.value) && v.outcome && v.outcome !== "FATAL")
+    warnings.push({ path: "outcome", message: "There is a date of death but the outcome is not fatal." });
   if (v.seriousAnswer === "YES" && v.seriousnessCriteria.length === 0)
     warnings.push({ path: "seriousnessCriteria", message: "Seriousness is 'Yes': tick the criteria that apply." });
   if (isDefinitelyBefore(v.deathDate.value, start))

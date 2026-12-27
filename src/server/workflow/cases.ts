@@ -1,4 +1,5 @@
 import "server-only";
+import { z } from "zod";
 import type { Prisma } from "@/generated/prisma/client";
 import {
   caseFieldsFromForm,
@@ -9,11 +10,12 @@ import {
   toFormValues,
   type CaseFormValues,
 } from "@/lib/domain/case-form";
-import { changedPaths } from "@/lib/domain/case-fields";
+import { changedPaths, fieldLabel } from "@/lib/domain/case-fields";
 import { assessCompleteness, type Finding } from "@/lib/domain/completeness";
+import { claimsAbout, openContradictions, type Contradiction } from "@/lib/domain/contradictions";
 import { PAGE_MESSAGES } from "@/lib/domain/page-messages";
 import { patientInitialsMatch } from "@/lib/domain/extraction-quality";
-import { chatState } from "@/lib/domain/report-chat";
+import { chatState, FILL_TRIES } from "@/lib/domain/report-chat";
 import { canReport } from "@/lib/domain/access";
 import { formatCaseNumber } from "@/lib/domain/labels";
 import { buildCaseSnapshot, caseSnapshotInclude } from "@/lib/domain/snapshot";
@@ -70,9 +72,19 @@ export async function lockCase(user: CurrentUser, caseId: string, tx: Tx) {
   return loadCase(user, caseId, tx);
 }
 
-export async function createDraft(user: CurrentUser): Promise<{ id: string }> {
+/** `requestId` is the report's own identifier: a start that is sent again, because its reply was lost, opens that report. */
+export async function createDraft(user: CurrentUser, requestId?: string): Promise<{ id: string }> {
   if (!canReport(user)) throw new WorkflowError("Only reporters can create reports.", "FORBIDDEN");
+  if (requestId !== undefined && !z.uuid().safeParse(requestId).success)
+    throw new WorkflowError("Start the report again.");
   return db.$transaction(async (tx) => {
+    if (requestId) {
+      // Two tries at the same moment: the second one waits here, then finds the report of the first.
+      await tx.$queryRaw`SELECT id FROM "Institution" WHERE id = ${user.institutionId} FOR UPDATE`;
+      const started = await tx.adrCase.findUnique({ where: { id: requestId }, select: { id: true, reporterId: true } });
+      if (started?.reporterId === user.id) return { id: started.id };
+      if (started) throw new WorkflowError("Start the report again.", "CONFLICT");
+    }
     const inst = await tx.institution.update({
       where: { id: user.institutionId },
       data: { nextCaseNumber: { increment: 1 } },
@@ -80,6 +92,7 @@ export async function createDraft(user: CurrentUser): Promise<{ id: string }> {
     });
     const created = await tx.adrCase.create({
       data: {
+        ...(requestId ? { id: requestId } : {}),
         institutionId: user.institutionId,
         caseNumber: formatCaseNumber(inst.nextCaseNumber - 1),
         reporterId: user.id,
@@ -143,11 +156,39 @@ export interface SaveResult {
   rowIds: { suspected: string[]; concomitant: string[]; investigations: string[] };
 }
 
+/** The form keeps one `id` for its tries until a save is confirmed, and counts them. */
+const saveTrySchema = z.object({ id: z.uuid(), attempt: z.number().int().min(1).max(1_000_000) });
+
+/**
+ * The report's latest change is an earlier try of this same save: it was done, but its reply never reached the form.
+ * What the form holds now goes on top of it. An earlier try that arrives after a later one does not count.
+ */
+async function savedByEarlierTry(
+  tx: Tx,
+  user: CurrentUser,
+  c: { id: string; lockVersion: number },
+  current: z.infer<typeof saveTrySchema>,
+) {
+  const last = await tx.auditLog.findFirst({
+    where: {
+      caseId: c.id,
+      actorId: user.id,
+      action: "CASE_EDITED",
+      details: { path: ["save", "id"], equals: current.id },
+    },
+    orderBy: { createdAt: "desc" },
+    select: { details: true },
+  });
+  const save = (last?.details as { save?: { attempt?: number; lockVersion?: number } } | null)?.save;
+  return save?.lockVersion === c.lockVersion && Number(save.attempt) < current.attempt;
+}
+
 export async function saveDraft(
   user: CurrentUser,
   caseId: string,
   lockVersion: number,
   input: unknown,
+  saveTry?: unknown,
 ): Promise<SaveResult> {
   const parsed = caseFormSchema.safeParse(input);
   if (!parsed.success) {
@@ -155,38 +196,96 @@ export async function saveDraft(
     throw new WorkflowError(`Please check "${first.path.join(".")}": ${first.message}`);
   }
   const values = parsed.data;
+  const save = saveTrySchema.safeParse(saveTry).data;
   return db.$transaction(async (tx) => {
     const { c, access } = await lockCase(user, caseId, tx);
     if (!access.edit) throw new WorkflowError("This report can no longer be edited.", "CONFLICT");
-    if (c.lockVersion !== lockVersion)
+    if (c.lockVersion !== lockVersion && !(save && (await savedByEarlierTry(tx, user, c, save))))
       throw new WorkflowError(
         "This report was changed in another window. Reload the page to continue with the latest version.",
         "CONFLICT",
       );
     const before = buildCaseSnapshot(c);
+    const fields = caseFieldsFromForm(values);
+    // A paper that speaks of a death or a serious reaction counts until the reporter has settled it.
+    const isPotentiallySerious = fields.isPotentiallySerious || (await caseContradictions(tx, c.id, values)).length > 0;
     const updated = await tx.adrCase.update({
       where: { id: c.id },
-      data: { ...caseFieldsFromForm(values), lockVersion: { increment: 1 } },
+      data: { ...fields, isPotentiallySerious, lockVersion: { increment: 1 } },
       select: { lockVersion: true, updatedAt: true },
     });
     const rowIds = await syncRows(tx, c.id, values);
     const after = await tx.adrCase.findUniqueOrThrow({ where: { id: c.id }, include: caseSnapshotInclude });
     const changed = [...changedPaths(before, buildCaseSnapshot(after))];
     // Values that came from a document stop counting as extracted once the reporter changes them.
-    if (changed.length) {
-      await tx.fieldProvenance.deleteMany({ where: { caseId: c.id, fieldPath: { in: changed } } });
+    if (changed.length) await tx.fieldProvenance.deleteMany({ where: { caseId: c.id, fieldPath: { in: changed } } });
+    if (changed.length || save)
       await writeAudit(
         {
           institutionId: user.institutionId,
           actorId: user.id,
           caseId: c.id,
           action: "CASE_EDITED",
-          details: { changed },
+          details: { changed, ...(save ? { save: { ...save, lockVersion: updated.lockVersion } } : {}) },
         },
         tx,
       );
-    }
     return { lockVersion: updated.lockVersion, savedAt: updated.updatedAt.toISOString(), rowIds };
+  });
+}
+
+/**
+ * What does not fit together about seriousness and death, in the report itself or between it and its documents, and is
+ * not settled yet. Such a report is sent in without delay, with a warning, but not approved.
+ */
+export async function caseContradictions(client: Tx, caseId: string, values: CaseFormValues) {
+  const chat = await client.reportChat.findUnique({ where: { caseId }, select: { state: true } });
+  return openContradictions(values, chat && chatState(chat.state));
+}
+
+const mayStayUnknown = (m: Contradiction) => m.from === "document" && m.topic !== "died";
+
+/**
+ * What still stops approval, each with the way out. Whether the patient died is settled by the reporter's answer alone:
+ * the approved form prints nothing of what a document says, so a reviewer's reason for not knowing never approves it.
+ * The report stays under review until then, and can be escalated. When nobody can find out whether the reaction was
+ * serious, the reviewer may acknowledge an issue on that field as unavailable, with a reason: the paper's statement then
+ * stays unconfirmed, on record. That counts for the version it was given for, and never for two answers in the report
+ * itself: those can always be corrected.
+ */
+export async function contradictionsBeforeApproval(
+  client: Tx,
+  c: { id: string; lastSubmittedAt: Date | null },
+  values: CaseFormValues,
+): Promise<string[]> {
+  const chat = await client.reportChat.findUnique({ where: { caseId: c.id }, select: { state: true } });
+  const state = chat && chatState(chat.state);
+  let open = openContradictions(values, state);
+  if (state && open.length) {
+    const issues = await client.reviewComment.findMany({
+      where: {
+        caseId: c.id,
+        kind: "ISSUE",
+        issueStatus: "ACKNOWLEDGED_UNAVAILABLE",
+        ...(c.lastSubmittedAt ? { resolvedAt: { gt: c.lastSubmittedAt } } : {}),
+      },
+      select: { fieldPath: true },
+    });
+    const acknowledged = new Set(issues.map((issue) => issue.fieldPath));
+    for (;;) {
+      const known = open.find((m) => mayStayUnknown(m) && acknowledged.delete(m.path));
+      if (!known) break;
+      const claims = claimsAbout(known.topic, state.claims ?? []).map((claim) => claim.id);
+      state.settledClaims = [...(state.settledClaims ?? []), ...claims];
+      open = openContradictions(values, state);
+    }
+  }
+  return open.map((m) => {
+    if (m.from === "report") return `${m.message} Return the report to have it corrected.`;
+    const settle = `${m.message} Return the report, so that the reporter can say which is right.`;
+    return mayStayUnknown(m)
+      ? `${settle} If nobody can find out, raise an issue on “${fieldLabel(m.path)}” and close it as “Information genuinely unavailable”, with the reason.`
+      : `${settle} It cannot be approved before that.`;
   });
 }
 
@@ -254,24 +353,29 @@ export async function documentsHeld(client: Tx, caseId: string) {
 
 /**
  * What the report cannot be submitted with: a photo still being read (its details would be missing), one showing
- * another patient's initials that the reporter has neither confirmed nor left out (two patients would be mixed), and
- * details still taken from a photo that was left out.
+ * another patient's initials that the reporter has neither confirmed nor left out (two patients would be mixed),
+ * details still taken from a photo that was left out, and an answer or a photo that is saved but not in the report yet.
  */
 export async function photosBlockingSubmit(client: Tx, caseId: string): Promise<Finding[]> {
-  const [jobs, held, leftOut] = await readGroup(client, [
+  const [jobs, held, leftOut, chat] = await readGroup(client, [
     () =>
       client.documentExtractionJob.findMany({
         where: { caseId },
         orderBy: [{ createdAt: "asc" }, { pageNumber: "asc" }],
-        select: { documentId: true, status: true, document: { select: { originalName: true } } },
+        select: { documentId: true, status: true, leaseToken: true, document: { select: { originalName: true } } },
       }),
     () => documentsHeld(client, caseId),
     () => documentsLeftOut(client, caseId),
+    () => client.reportChat.findUnique({ where: { caseId }, select: { state: true } }),
   ]);
   const names = new Map(jobs.map((j) => [j.documentId, j.document.originalName]));
   const reading = new Set(
     jobs.filter((j) => ["WAITING_PAGES", "QUEUED", "RUNNING"].includes(j.status)).map((j) => j.documentId),
   );
+  // A read page keeps its claim until the report is filled from it.
+  const notFilled = new Set(jobs.filter((j) => j.status === "SUCCEEDED" && j.leaseToken).map((j) => j.documentId));
+  // After several failed tries the report can be submitted: what may be missing is then named for the reporter to check.
+  const { unfilled } = chatState(chat?.state);
   const taken = leftOut.size
     ? await client.fieldProvenance.groupBy({
         by: ["documentId"],
@@ -284,6 +388,20 @@ export async function photosBlockingSubmit(client: Tx, caseId: string): Promise<
       path: "documents",
       message: `${names.get(id)} is still being read. Wait for it, or skip it in the Files tab of the chat`,
     })),
+    ...[...notFilled]
+      .filter((id) => !reading.has(id))
+      .map((id) => ({
+        path: "documents",
+        message: `The details of ${names.get(id)} are not in the report yet. Open the chat and wait a moment`,
+      })),
+    ...(unfilled !== undefined && unfilled < FILL_TRIES
+      ? [
+          {
+            path: "chat",
+            message: "Your last answer in the chat is not in the report yet. Open the chat, so that it is added",
+          },
+        ]
+      : []),
     ...[...held]
       .filter((id) => !reading.has(id))
       .map((id) => ({
@@ -305,16 +423,32 @@ export async function submitCase(
   if (!input.declaration) throw new WorkflowError("Please confirm the declaration before submitting.");
   return db.$transaction(async (tx) => {
     const { c, access } = await lockCase(user, caseId, tx);
-    if (!access.edit) throw new WorkflowError("This report cannot be submitted in its current state.", "CONFLICT");
+    if (!access.edit) {
+      // Sent again because the reply was lost: this person submitted this very version from the same page.
+      const sent = await tx.auditLog.findFirst({
+        where: { caseId, actorId: user.id, action: { in: ["CASE_SUBMITTED", "CASE_RESUBMITTED"] } },
+        orderBy: { createdAt: "desc" },
+        select: { details: true },
+      });
+      const done = sent?.details as { versionNo?: number; lockVersion?: number } | null | undefined;
+      if (done?.versionNo && done.lockVersion === input.lockVersion)
+        return { versionNo: done.versionNo, caseNumber: c.caseNumber };
+      throw new WorkflowError("This report cannot be submitted in its current state.", "CONFLICT");
+    }
     if (c.lockVersion !== input.lockVersion)
       throw new WorkflowError("This report changed after you opened this page. Reload and check it again.", "CONFLICT");
     const profile = await tx.user.findUniqueOrThrow({ where: { id: user.id } });
-    const check = assessCompleteness(toFormValues(c), profile);
+    const values = toFormValues(c);
+    const check = assessCompleteness(values, profile);
     if (!check.ready)
       throw new WorkflowError(`Mandatory information is missing: ${check.missing.map((m) => m.message).join("; ")}.`);
     const photos = await photosBlockingSubmit(tx, c.id);
     if (photos.length)
       throw new WorkflowError(`Before submitting: ${photos.map((m) => m.message).join("; ")}.`, "CONFLICT");
+
+    const open = await caseContradictions(tx, c.id, values);
+    // The report's own contradictions are among the warnings already.
+    const inDocuments = open.filter((m) => m.from === "document");
 
     const resubmission = c.status === "RETURNED";
     const versionNo = c.currentVersion + 1;
@@ -323,6 +457,7 @@ export async function submitCase(
       where: { id: c.id },
       data: {
         status: resubmission ? "RESUBMITTED" : "SUBMITTED",
+        ...(open.length ? { isPotentiallySerious: true } : {}),
         firstSubmittedAt: c.firstSubmittedAt ?? now,
         lastSubmittedAt: now,
         currentVersion: versionNo,
@@ -365,8 +500,9 @@ export async function submitCase(
         action: resubmission ? "CASE_RESUBMITTED" : "CASE_SUBMITTED",
         details: {
           versionNo,
+          lockVersion: input.lockVersion,
           declaration: true,
-          warnings: check.warnings.map((w) => w.message),
+          warnings: [...check.warnings, ...inDocuments].map((w) => w.message),
           autoFilledConfirmed: confirmed,
           learningExamples: learned,
         },
@@ -384,7 +520,14 @@ export async function escalateCase(user: CurrentUser, caseId: string, note: stri
     const { c, access } = await lockCase(user, caseId, tx);
     if (!c.isPotentiallySerious)
       throw new WorkflowError("Only potentially serious reports can be escalated. Tick a seriousness criterion first.");
-    if (!access.escalate) throw new WorkflowError("This report already has an open escalation or cannot be escalated.");
+    if (!access.escalate) {
+      const raised = await tx.urgentEscalation.findFirst({
+        where: { caseId: c.id, closedAt: null, raisedById: user.id, note: text.slice(0, 2000) },
+        select: { id: true },
+      });
+      if (raised) return raised; // sent again because the reply was lost
+      throw new WorkflowError("This report already has an open escalation or cannot be escalated.");
+    }
     const escalation = await tx.urgentEscalation.create({
       data: { caseId: c.id, raisedById: user.id, note: text.slice(0, 2000), snapshot: json(buildCaseSnapshot(c)) },
       select: { id: true },

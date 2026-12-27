@@ -1,5 +1,7 @@
 import "server-only";
 import { z } from "zod";
+import { WHOLE_AMOUNT } from "@/lib/domain/amounts";
+import { lineFor } from "@/lib/domain/evidence";
 import { DOCUMENT_TYPES } from "@/lib/domain/extraction";
 import { BRAND_NAMES, GENERIC_NAMES } from "@/lib/domain/drug-names";
 import { medicineKey } from "@/lib/domain/medicines";
@@ -562,8 +564,10 @@ const KEPT_NAME = new WeakSet<object>();
 const FREQUENCY_WORDS =
   /(?<![\w-])(?:[obt]\.?\s?d\.?(?:\s?s\.?)?|[btq]\.?\s?i\.?\s?d\.?|q\.?d\.?s\.?|h\.?\s?s\.?|sos|prn|stat|q\s?\d{1,2}\s?h|(?:once|twice|thrice|(?:two|three|four|[234])\s+times)\s+(?:a\s+day|daily|per\s+day|a\s+week|weekly)|every\s+\d{1,2}\s+hours?|at\s+(?:bedtime|night)|(?:[0-4]|½|1\/2)(?:\s?[-+]\s?(?:[0-4]|½|1\/2)){2,3})(?![\w-])/gi;
 /** How much at a time. A strength ("500 mg") is part of the medicine's name, not a dose. */
-const DOSE_WORDS =
-  /(?<![\w./-])(?:\d{1,3}(?:\.\d{1,2})?|½|1\/2|one|two|half)\s?(?:ml|tabs?|tablets?|caps?|capsules?|drops?|puffs?|sprays?|units?|amps?|ampoules?|tsp|teaspoons?|sachets?)\b/gi;
+const DOSE_WORDS = new RegExp(
+  `${WHOLE_AMOUNT}\\s?(?:ml|tabs?|tablets?|caps?|capsules?|drops?|puffs?|sprays?|units?|amps?|ampoules?|tsp|teaspoons?|sachets?)\\b`,
+  "gi",
+);
 /** "10 tablets" and "100 ml" are how much to buy, not how much to take. */
 function isOneDose(value: string): boolean {
   const amount = parseFloat(value);
@@ -933,12 +937,13 @@ const norm = (s: string) =>
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, " ")
     .trim();
-/** The transcript line a value was read from, or null when no line supports it. */
-export function sourceLine(lines: string[], value: string | null | undefined): string | null {
+/** The transcript line a value was read from (`field`: what a date or number is of), or null when no line supports it. */
+export function sourceLine(lines: string[], value: string | null | undefined, field = ""): string | null {
   if (!value?.trim()) return null;
   const v = norm(value);
   if (!v) return null;
-  const exact = lines.find((l) => ` ${norm(l)} `.includes(` ${v} `));
+  const has = (l: string) => ` ${norm(l)} `.includes(` ${v} `);
+  const exact = field ? lineFor(field, value, lines.filter(has)) : lines.find(has);
   if (exact) return exact;
   const tokens = v.split(" ").filter((t) => t.length > 1 || /\d/.test(t));
   let best: { line: string; score: number } | null = null;
@@ -1101,16 +1106,16 @@ export function expandReading(
   const lines = transcript.split("\n");
   const us = /\b[A-Z]{2}\s+\d{5}\b|\bD\.?E\.?A\.?\b/.test(transcript);
   const nameWords = patientNameWords(transcript, compact.patientName);
-  const read = (value: string | null | undefined, quoteFrom: string | null | undefined = value): Value => {
+  const read = (value: string | null | undefined, quoteFrom: string | null | undefined = value, field = ""): Value => {
     const v = value?.trim() || null;
     if (!v) return none;
-    const quote = sourceLine(lines, quoteFrom ?? v);
+    const quote = sourceLine(lines, quoteFrom ?? v, field);
     return { value: v, sourceText: quote, uncertain: !quote || !confirm(v, quote), approximate: false };
   };
-  const date = (written: string | null | undefined, event = true): Value => {
+  const date = (written: string | null | undefined, event = true, field = ""): Value => {
     const parsed = isoDate(written, us, event);
     if (!parsed) return written?.trim() ? { ...read(written), value: null, uncertain: true } : none;
-    const quote = sourceLine(lines, written);
+    const quote = sourceLine(lines, written, field);
     return {
       value: parsed.value,
       sourceText: quote,
@@ -1152,8 +1157,8 @@ export function expandReading(
       dose: read(m.dose, onNameLine(m.dose)),
       route: read(m.route, onNameLine(m.route)),
       frequency: read(m.frequency, onNameLine(m.frequency)),
-      startDate: date(m.startDate),
-      stopDate: date(m.stopDate),
+      startDate: date(m.startDate, true, "startDate"),
+      stopDate: date(m.stopDate, true, "stopDate"),
       duration: read(m.duration, onNameLine(m.duration)),
       // The document's diagnosis is the reason for the medicines prescribed on it.
       indication: m.indication ? read(m.indication) : clinical && compact.diagnosis ? read(compact.diagnosis) : none,
@@ -1173,15 +1178,18 @@ export function expandReading(
         initials: initials
           ? { value: initials, sourceText: initials, uncertain: !nameConfirmed, approximate: false }
           : none,
-        age: read(compact.age?.replace(/[^\d.]/g, "") || null, compact.age),
-        ageUnit: compact.age && compact.ageUnit ? { ...read(compact.age), value: compact.ageUnit } : none,
+        age: read(compact.age?.replace(/[^\d.]/g, "") || null, compact.age, "ageValue"),
+        ageUnit:
+          compact.age && compact.ageUnit
+            ? { ...read(compact.age, compact.age, "ageValue"), value: compact.ageUnit }
+            : none,
         gender: compact.gender ? { ...read(genderWord[compact.gender]), value: compact.gender } : none,
-        weightKg: read(compact.weightKg?.replace(/[^\d.]/g, "") || null, compact.weightKg),
+        weightKg: read(compact.weightKg?.replace(/[^\d.]/g, "") || null, compact.weightKg, "weightKg"),
       },
       reaction: {
         terms: read(compact.reaction),
-        startDate: date(compact.reactionStartDate),
-        stopDate: date(compact.reactionStopDate),
+        startDate: date(compact.reactionStartDate, true, "reactionStartDate"),
+        stopDate: date(compact.reactionStopDate, true, "reactionStopDate"),
         description: read(compact.reactionDetails),
         management: read(compact.reactionTreatment),
       },

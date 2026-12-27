@@ -11,7 +11,8 @@ import { aiStatus } from "@/server/ai/provider";
 import type { CurrentUser } from "@/server/auth/current-user";
 import { db } from "@/server/db";
 import { getCaseDetails } from "@/server/workflow/case-details";
-import { photosBlockingSubmit } from "@/server/workflow/cases";
+import { caseContradictions, photosBlockingSubmit } from "@/server/workflow/cases";
+import { fillWhatIsLeft } from "@/server/workflow/report-chat";
 import { WorkflowError } from "@/server/workflow/errors";
 
 // Data for the pages that need more than one service call.
@@ -81,6 +82,7 @@ export interface IssueView {
 
 /** The report form: values, open issues by field, and uploaded documents. */
 export async function editView(user: CurrentUser, caseId: string) {
+  await fillWhatIsLeft(user, caseId, true);
   const d = await getCaseDetails(user, caseId);
   if (!d.access.edit) return { editable: false as const, caseNumber: d.c.caseNumber };
   const openIssues = d.comments.filter((c) => c.kind === "ISSUE" && c.issueStatus === "OPEN");
@@ -119,9 +121,14 @@ export async function editView(user: CurrentUser, caseId: string) {
 
 /** The review-and-submit page: completeness and the form as it will be submitted. */
 export async function submitView(user: CurrentUser, caseId: string) {
+  // Nothing the reporter said is missing from what they confirm.
+  await fillWhatIsLeft(user, caseId, true);
   const d = await getCaseDetails(user, caseId);
   if (!d.access.edit) return { editable: false as const, caseNumber: d.c.caseNumber };
-  const check = assessCompleteness(toFormValues(d.c), d.reporter);
+  const values = toFormValues(d.c);
+  const check = assessCompleteness(values, d.reporter);
+  // The report's own contradictions are among the warnings already.
+  const inDocuments = (await caseContradictions(db, caseId, values)).filter((m) => m.from === "document");
   // Photos still being read or of another patient block submitting, as missing information does.
   const photos = await photosBlockingSubmit(db, caseId);
   return {
@@ -131,7 +138,12 @@ export async function submitView(user: CurrentUser, caseId: string) {
     status: d.c.status,
     lockVersion: d.c.lockVersion,
     resubmission: d.c.status === "RETURNED",
-    check: { ...check, ready: check.ready && !photos.length, missing: [...check.missing, ...photos] },
+    check: {
+      ...check,
+      ready: check.ready && !photos.length,
+      missing: [...check.missing, ...photos],
+      warnings: [...check.warnings, ...inDocuments],
+    },
     // Everything filled from documents and answers, with notes, for the single confirmation before submitting.
     review: await buildReportSummary(
       caseId,

@@ -24,7 +24,7 @@ import { AiError, AiUnavailableError, generateWithFallback } from "@/server/ai/p
 import { writeAudit } from "@/server/audit";
 import type { CurrentUser } from "@/server/auth/current-user";
 import { db } from "@/server/db";
-import { loadCase, lockCase } from "./cases";
+import { documentsHeld, loadCase, lockCase } from "./cases";
 import { WorkflowError } from "./errors";
 
 const label = <T extends string>(labels: Record<T, string>, v: T | "") => (v ? labels[v] : "");
@@ -105,9 +105,12 @@ export function describeReport(v: CaseFormValues): string {
 
 /** What earlier extractions read from this case's documents, for the consistency check. */
 async function documentFacts(caseId: string): Promise<string> {
+  // A document that may belong to another patient says nothing about this report, and is not sent anywhere for it.
+  const held = await db.$transaction((tx) => documentsHeld(tx, caseId));
   const runs = await db.extractionRun.findMany({
     where: {
       status: "SUCCEEDED",
+      documentId: { notIn: [...held] },
       document: { caseId, extractionJobs: { none: { status: "FAILED", errorMessage: PAGE_MESSAGES.SKIPPED } } },
     },
     orderBy: { startedAt: "desc" },
@@ -117,7 +120,7 @@ async function documentFacts(caseId: string): Promise<string> {
   const chat = await db.reportChat.findUnique({ where: { caseId }, select: { state: true } });
   const skipped = new Set(
     Object.entries(chatState(chat?.state).decisions)
-      .filter(([, value]) => value === "SKIPPED" || value === "HELD")
+      .filter(([, value]) => value === "SKIPPED")
       .map(([id]) => id),
   );
   const pagedDocuments = new Set(runs.filter((run) => run.sourcePage !== null).map((run) => run.documentId));

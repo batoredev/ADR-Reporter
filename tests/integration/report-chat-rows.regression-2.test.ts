@@ -244,7 +244,7 @@ describe.skipIf(!hasTestDb)("two lines of one prescription that name one ingredi
       ];
     };
 
-    it("asks whether they are one medicine before its batch goes anywhere", async () => {
+    it("asks which one was taken before its batch goes anywhere", async () => {
       const { user, id, view } = await xr();
       expect(view.question?.kind).toBe("pair");
       expect(view.question?.text).toContain("Metformin 500 mg");
@@ -252,14 +252,14 @@ describe.skipIf(!hasTestDb)("two lines of one prescription that name one ingredi
       expect((await batches(user, id)).filter(([, batch]) => batch === "XR2026A")).toEqual([]);
     });
 
-    it("links the pack to the prescribed medicine when the reporter says they are one, and asks to check the type", async () => {
+    it("has the pack that was taken with its own batch, and tells what the prescription says", async () => {
       const { user, id } = await xr();
-      const view = await answer(user, id, "SAME");
-      expect(await batches(user, id)).toEqual([["Metformin 500 mg", "XR2026A"]]);
-      expect(view.summary.attention.some((n) => n.kind === "CONFLICT" && /another type/.test(n.message))).toBe(true);
+      const view = await answer(user, id, "Metformin XR 500 mg");
+      expect(await batches(user, id)).toEqual([["Metformin XR 500 mg", "XR2026A"]]);
+      expect(view.summary.info.some((n) => /The prescription says "Metformin 500 mg"\./.test(n.message))).toBe(true);
     });
 
-    it("keeps the pack's batch with the pack when the reporter says they are two medicines", async () => {
+    it("keeps the pack's batch with the pack when the reporter says that both were taken", async () => {
       const { user, id } = await xr();
       const view = await answer(user, id, "DIFFERENT");
       expect(view.question?.kind).toBe("suspect");

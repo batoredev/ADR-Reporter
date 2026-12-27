@@ -44,6 +44,12 @@ async function onlyOneWins(actions: (() => Promise<unknown>)[]) {
   return results.findIndex((r) => r.status === "fulfilled");
 }
 
+/** One person pressed twice, or sent it again because the reply was lost: done once, and each press is told so. */
+async function doneOnce(actions: (() => Promise<unknown>)[]) {
+  const [first, ...others] = await Promise.all(actions.map((run) => run()));
+  for (const other of others) expect(other).toEqual(first);
+}
+
 describe.skipIf(!hasTestDb)("the same action sent at the same moment (test database)", () => {
   afterAll(() => db.$disconnect());
 
@@ -53,13 +59,13 @@ describe.skipIf(!hasTestDb)("the same action sent at the same moment (test datab
     );
     const id = await checkedCase(pharmacist, hod);
 
-    await onlyOneWins([1, 2, 3].map(() => () => approveCase(hod, id)));
+    await doneOnce([1, 2, 3].map(() => () => approveCase(hod, id)));
     expect(await db.caseVersion.count({ where: { caseId: id, reason: "APPROVED" } })).toBe(1);
     // Approved six hours ago, so the submission and acknowledgement times below come after it.
     await db.adrCase.update({ where: { id }, data: { approvedAt: new Date(Date.now() - 6 * 3600_000) } });
 
     const sent = { method: "AMC_EMAIL", destination: "Fictional AMC", submittedAt: hoursAgo(3) };
-    await onlyOneWins([1, 2, 3].map(() => () => recordSubmission(amc, id, sent)));
+    await doneOnce([1, 2, 3].map(() => () => recordSubmission(amc, id, sent)));
     const submissions = await db.externalSubmission.findMany({ where: { caseId: id } });
     expect(submissions).toHaveLength(1);
 
@@ -79,7 +85,7 @@ describe.skipIf(!hasTestDb)("the same action sent at the same moment (test datab
     );
     const id = await draft(physician, form({ seriousAnswer: "YES", seriousnessCriteria: ["LIFE_THREATENING"] }));
 
-    await onlyOneWins([1, 2, 3].map(() => () => escalateCase(physician, id, "Fictional urgent note")));
+    await doneOnce([1, 2, 3].map(() => () => escalateCase(physician, id, "Fictional urgent note")));
     const alerts = await db.urgentEscalation.findMany({ where: { caseId: id } });
     expect(alerts).toHaveLength(1);
 

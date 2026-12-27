@@ -124,7 +124,8 @@ function Workspace({
   });
   const missingChecklist = checklistRows.filter((r) => !r.outcome);
   const hold = openHold(d.timeline, d.c.currentVersion);
-  const canApprove = access.decide && !hold && missingChecklist.length === 0 && openIssues.length === 0;
+  const canApprove =
+    access.decide && !hold && !missingChecklist.length && !openIssues.length && !d.contradictions.length;
 
   const reviewers = allReviewers.filter((r) => r.id !== d.c.reporterId && r.id !== d.c.assigneeId);
   const lastReturn = d.decisions.filter((x) => x.decision === "RETURN").at(-1);
@@ -357,6 +358,9 @@ function Workspace({
           <p className="font-medium">Before you can approve</p>
           <ul className="mt-1 list-disc space-y-0.5 pl-5 text-muted-foreground">
             {hold && <li>Resolve the review hold.</li>}
+            {d.contradictions.map((message) => (
+              <li key={message}>{message}</li>
+            ))}
             {missingChecklist.length ? (
               <li>Complete the checklist: {missingChecklist.map((r) => r.title).join(", ")}.</li>
             ) : null}
@@ -368,6 +372,18 @@ function Workspace({
             ) : null}
           </ul>
         </div>
+      ) : null}
+      {d.reviewNotes.length ? (
+        <section aria-label="Check with the documents" className="rounded-lg border px-4 py-3 text-sm">
+          <h2 className="font-medium">Check with the documents</h2>
+          <ul className="mt-1 list-disc space-y-0.5 pl-5 text-muted-foreground">
+            {d.reviewNotes.map(({ label, message }, i) => (
+              <li key={i}>
+                <span className="font-medium text-foreground">{label}:</span> {message}
+              </li>
+            ))}
+          </ul>
+        </section>
       ) : null}
 
       <WorkspaceTabs

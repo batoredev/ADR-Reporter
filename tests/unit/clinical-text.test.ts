@@ -267,11 +267,14 @@ describe("patient lines as hospital staff type them", () => {
       ["RK 45Y/M", patient("R.K.", 45, "YEARS", "MALE")],
     ]);
   });
-  it("leaves out an age that could be months or a boy's years, so that it is asked", () => {
+  it("leaves out an age that could be months or a boy's years, and the unit of a child's age, so that they are asked", () => {
     for (const line of ["SK 6m", "sk 8 m"]) {
       expect(parsePatientLine(line, now), line).toEqual({ initials: "S.K." });
     }
-    expect(parsePatientLine("SK 6 M", now)).toEqual(patient("S.K.", 6, "YEARS", "MALE"));
+    expect(parsePatientLine("SK 6 M", now)).toEqual(patient("S.K.", 6, undefined, "MALE"));
+    expect(parsePatientLine("SK, 6, M, 20", now)).toEqual(patient("S.K.", 6, undefined, "MALE", "20"));
+    expect(parsePatientLine("SK 17/F", now)).toEqual(patient("S.K.", 17, undefined, "FEMALE"));
+    expect(parsePatientLine("SK 18/F", now)).toEqual(patient("S.K.", 18, "YEARS", "FEMALE"));
     expect(parsePatientLine("sk 45 m", now)).toEqual(patient("S.K.", 45, "YEARS", "MALE"));
   });
   it("reads a newborn written as 'baby of' the mother", () => {
@@ -317,7 +320,7 @@ describe("patient lines as hospital staff type them", () => {
   });
   it("ignores whose child or wife the patient is", () => {
     check([
-      ["A.B. S/O R.K. 12 M", patient("A.B.", 12, "YEARS", "MALE")],
+      ["A.B. S/O R.K. 12 M", patient("A.B.", 12, undefined, "MALE")],
       ["S.D. W/O R.K. 40 F", patient("S.D.", 40, "YEARS", "FEMALE")],
       ["SK wife of RK 34 F", patient("S.K.", 34, "YEARS", "FEMALE")],
       ["Sunita wife of Ramesh 40 F", patient("S.", 40, "YEARS", "FEMALE")],

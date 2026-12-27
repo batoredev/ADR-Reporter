@@ -27,6 +27,16 @@ describe("completeness", () => {
   it("accepts a date of birth instead of age, including a partial one", () => {
     expect(assessCompleteness(form({ ageValue: "", dateOfBirth: date("1986") }), reporter).ready).toBe(true);
   });
+  it.each(["UNKNOWN", "RECOVERED"] as const)(
+    "warns when the outcome is %s and the report says that the patient died",
+    (outcome) => {
+      const about = (part: object) =>
+        JSON.stringify(assessCompleteness(form({ outcome, ...part }), reporter)).match(/death/gi)?.length ?? 0;
+      const none = about({});
+      expect(about({ seriousAnswer: "YES", seriousnessCriteria: ["DEATH"] })).toBeGreaterThan(none);
+      expect(about({ deathDate: date("2026-10-22") })).toBeGreaterThan(none);
+    },
+  );
 
   it("warns when the reaction starts before the medicine was started", () => {
     const result = assessCompleteness(form({ reactionStartDate: date("2026-10-01") }), reporter);

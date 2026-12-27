@@ -3,6 +3,9 @@
 // those words are used instead, or the value is left out and stays visible as missing. An invented value ("Clopidogrel
 // (for anticoagulation)", stopped today) is worse than a missing one.
 import { dateAtEnd, datesWritten, FREQUENCY, medicinesNamed, REASON, ROUTE } from "./chat-answers";
+import { unclearDose } from "./amounts";
+import { MEASURES, PLAIN, sameWord, wordsOf } from "./evidence";
+import { saidInOtherWords } from "./short-forms";
 import { monthYearOnly, parseIndianDate, resolveRelativeDate, type DateAnchors } from "./clinical-dates";
 import { findMedicineMentions, frequencyCode, inferRoute } from "./medicines";
 import { noneAnswer } from "./report-chat";
@@ -20,41 +23,6 @@ export interface ReadValue {
 // ---------------------------------------------------------------------------
 // Words
 
-const PLAIN = new Set(
-  (
-    "a an the and or of in on at to by with from for as is are was were be been being has have had it its this that he " +
-    "she they his her their him them patient pt also"
-  ).split(" "),
-);
-/** Words that say how much or in what form: alone they do not tell which part of a message a text is about. */
-const MEASURES = new Set("mg mcg ml g gm iu od bd tds qid hs tablet capsule injection syrup".split(" "));
-const SAME_WORD: Record<string, string> = {
-  gave: "given",
-  give: "given",
-  took: "taken",
-  take: "taken",
-  taking: "taken",
-  tab: "tablet",
-  tabs: "tablet",
-  cap: "capsule",
-  caps: "capsule",
-  inj: "injection",
-  syp: "syrup",
-  im: "intramuscular",
-  iv: "intravenous",
-  sc: "subcutaneous",
-};
-const wordsOf = (text: string) =>
-  (text.toLowerCase().match(/[a-z]+|\d+(?:\.\d+)?/g) ?? []).map((w) => SAME_WORD[w] ?? w);
-/** "Diabetic" and "diabetes", "stop" and "stopped", "Amox" and "amoxicillin"; never two different numbers. */
-function sameWord(a: string, b: string): boolean {
-  if (a === b) return true;
-  if (/^\d/.test(a) || /^\d/.test(b)) return Number(a) === Number(b);
-  const [short, long] = a.length < b.length ? [a, b] : [b, a];
-  let shared = 0;
-  while (shared < short.length && short[shared] === long[shared]) shared++;
-  return (shared === short.length && shared >= 4) || (shared >= 5 && shared / long.length >= 0.6);
-}
 const NO = /\b(?:no|not|never|without|den(?:y|ies|ied)|nil|none|nor)\b|n['’]t\b/i;
 
 interface Part {
@@ -108,8 +76,8 @@ function madeOf(text: string, message: string): boolean {
 }
 
 /** Where the quote stands, or null when it is the whole message or is not found: then it points at nothing. */
+const bare = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, "");
 function placeOf(quote: string, message: string): { start: number; end: number } | null {
-  const bare = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, "");
   const start = message.toLowerCase().indexOf(quote.trim().toLowerCase());
   if (start < 0 || !quote.trim() || bare(quote) === bare(message)) return null;
   return { start, end: start + quote.trim().length };
@@ -143,11 +111,14 @@ function asWritten(message: string, parts: Part[], chosen: (part: Part, at: numb
 }
 
 const SUBJECTS = ["reactionManagement", "medicalHistory"] as const;
+/** Words of an answer that name no illness: when it was, how much, yes and no. */
+const NO_ILLNESS =
+  /^(?:\d.*|yes|yeah|no|not|none|nil|ok|okay|known|unknown|sure|don|t|do|did|same|i|we|you|my|me|think|please|since|ago|back|yesterday|today|morning|evening|night|now|then|still|days?|weeks?|months?|years?|yrs?|hours?|hrs?|jan\w*|feb\w*|march|april|may|june?|july?|aug\w*|sep\w*|oct\w*|nov\w*|dec\w*|start\w*|stopp?\w*|began|came|after|before|first|last|once|twice|daily|times?|dose|doses|tablets?|medicines?|drugs?|reaction|side|effects?|recover\w*|better|fine|well|gone|serious|admitted|hospital\w*|photo\w*|see|attached|report|remember|recall|idea|aware|certain|clear)$/;
 /**
  * The treatment and the history in the reporter's words, each from the parts of the message that tell it. When the
  * question asked for them every part belongs to one of the two.
  */
-function treatmentAndHistory(message: string, updates: ReadValue[], asked: string[]): ReadValue[] {
+function treatmentAndHistory(message: string, updates: ReadValue[], asked: string[], known: string[]): ReadValue[] {
   const read = (field: string) => updates.find((u) => u.entity === "case" && u.field === field)?.value;
   const [management, history] = SUBJECTS.map(read);
   if (management === undefined && history === undefined) return updates;
@@ -162,12 +133,38 @@ function treatmentAndHistory(message: string, updates: ReadValue[], asked: strin
   // "Swelling of lips with ibuprofen" is the reaction, though it names a medicine.
   const tellsReaction = (part: Part) =>
     inside(part, reactionQuote) && !inside(part, treatmentQuote) && !TREATED.test(part.text);
+  // "T2DM": the AI wrote "Diabetes" for the whole message. What nothing else in the reading or the report accounts for
+  // is the history then, in the reporter's words.
+  const allHistory =
+    !isAsked &&
+    management === undefined &&
+    !NO.test(history!) &&
+    updates.some((u) => u.entity === "case" && u.field === "medicalHistory" && bare(u.sourceText) === bare(message)) &&
+    updates.every((u) => u.entity === "medicine" || u.field === "medicalHistory");
+  // "T2DM" where the AI wrote "Diabetes".
+  const named = history === undefined ? [] : saidInOtherWords(history, message);
+  const told = [
+    ...known,
+    ...updates.filter((u) => u.entity === "medicine").flatMap((u) => [u.entityName, u.value]),
+  ].flatMap(wordsOf);
+  const tellsIllness = (text: string) =>
+    allHistory &&
+    tellingWords(text).some(
+      (w) =>
+        w.length > 1 &&
+        !NO_ILLNESS.test(w) &&
+        !TREATED.test(w) &&
+        !told.some((o) => sameWord(o, w)) &&
+        !medicinesNamed(w).length,
+    );
   const subjects = parts.map((part): string | null => {
     const { text } = part;
     const treated = management === undefined ? 0 : shared(text, management);
-    const known = history === undefined ? 0 : shared(text, history);
-    if (treated !== known) return treated > known ? "reactionManagement" : "medicalHistory";
+    const ill =
+      history === undefined ? 0 : shared(text, history) || Number(named.some((place) => overlaps(part, place)));
+    if (treated !== ill) return treated > ill ? "reactionManagement" : "medicalHistory";
     if ((isAsked || history !== undefined) && HISTORY.test(text)) return "medicalHistory";
+    if (tellsIllness(text)) return "medicalHistory";
     if (treated || TREATED.test(text)) return "reactionManagement";
     // The AI's own words for what it quotes ("diabetic" for "a sugar patient"): the part belongs where it was quoted.
     if (inside(part, historyQuote) !== inside(part, treatmentQuote))
@@ -188,7 +185,11 @@ function treatmentAndHistory(message: string, updates: ReadValue[], asked: strin
     const own = asWritten(message, parts, (_, at) => subjects[at] === u.field);
     const place = placeOf(u.sourceText, message);
     const value = own || (place ? message.slice(place.start, place.end) : "");
-    return value ? [{ ...u, value: noneAnswer(u.field, value) ?? value, sourceText: value }] : [];
+    // Nothing but the AI says that these words are an illness: shown for a look.
+    const unsure = u.field === "medicalHistory" && allHistory && !named.length && !shared(value, u.value);
+    return value
+      ? [{ ...u, value: noneAnswer(u.field, value) ?? value, sourceText: value, uncertain: u.uncertain || unsure }]
+      : [];
   });
 }
 
@@ -262,10 +263,23 @@ function frequencyOnly(value: string, message: string): string | null {
   return daily || HOW_OFTEN.test(message) || FREQUENCY.test(message) ? value : null;
 }
 
+const ANY_UNIT =
+  /(?<![a-z])(?:mgs?|milli?gram\w*|mcgs?|microgram\w*|[µμ]g|gms?|g|grams?|mls?|cc|millilit\w*|iu|units?|tabs?|tablets?|caps?|capsules?|drops?|puffs?|sprays?|amps?|ampoules?|vials?|sachets?|tsp|tbsp|\w*spoon\w*)(?![a-z])/i;
+/** "5 mg" from "5 od": nobody gave the unit. Where the number alone can mean two amounts, it stays without one. */
+function withoutAddedUnit(dose: string, message: string, name: string): string {
+  const number = dose.match(/^(\d+(?:\.\d+)?)\s*[a-zµμ]+$/i)?.[1];
+  // Units in another script are not known here.
+  const added = number && !ANY_UNIT.test(message) && !/[\u0900-\u0dff]/.test(message);
+  return added && unclearDose(number, name) ? number : dose;
+}
+
 /** A value for one of the medicine's details, in the reporter's words, or null when they say nothing about it. */
 function detailOnly({ field, value, entityName }: ReadValue, message: string): string | null {
   const made = madeOf(value, message);
-  if (field === "dose") return doseOnly(value, `${message} ${entityName}`);
+  if (field === "dose") {
+    const dose = doseOnly(value, `${message} ${entityName}`);
+    return dose && withoutAddedUnit(dose, message, entityName);
+  }
   if (field === "frequency") return frequencyOnly(value, message);
   if (field === "route") return made || ROUTE.test(message) || inferRoute([message, entityName]) ? value : null;
   if (field === "indication")
@@ -384,17 +398,20 @@ function heldDate(u: ReadValue, message: string, said: SaidDate[], asked: string
 
 // ---------------------------------------------------------------------------
 
-/** The AI's reading of one message, held to its words. `asked`: the fields the question on the screen asked for. */
+/**
+ * The AI's reading of one message, held to its words. `asked`: the fields the question on the screen asked for; `known`:
+ * the reaction and the medicines already in the report.
+ */
 export function heldToWords<T extends ReadValue>(
   message: string,
   updates: T[],
-  { anchors, asked = [] }: { anchors?: DateAnchors; asked?: string[] } = {},
+  { anchors, asked = [], known = [] }: { anchors?: DateAnchors; asked?: string[]; known?: string[] } = {},
 ): T[] {
   // One space for many: long runs of them are slow to search.
   message = message.replace(/[^\S\n]{2,}/g, " ");
   updates = updates.map((u) => ({ ...u, sourceText: u.sourceText.replace(/[^\S\n]{2,}/g, " ") }));
   const said = updates.some((u) => HELD_DATES.has(u.field)) ? datesSaid(message, anchors) : [];
-  const held = (treatmentAndHistory(message, updates, asked) as T[]).flatMap((u): T[] => {
+  const held = (treatmentAndHistory(message, updates, asked, known) as T[]).flatMap((u): T[] => {
     if (HELD_DATES.has(u.field)) {
       const date = heldDate(u, message, said, asked);
       return date ? [date as T] : [];

@@ -50,8 +50,14 @@ export async function recordSubmission(user: CurrentUser, caseId: string, input:
   const data = parseSubmissionInput(input);
   return db.$transaction(async (tx) => {
     const { c, access } = await lockCase(user, caseId, tx);
-    if (!access.recordSubmission)
+    if (!access.recordSubmission) {
+      const recorded = await tx.externalSubmission.findFirst({
+        where: { caseId: c.id, kind: "ROUTINE", ...data, recordedById: user.id },
+        select: { id: true },
+      });
+      if (recorded) return; // sent again because the reply was lost
       throw new WorkflowError("Only coordinators can record the submission of approved reports.", "FORBIDDEN");
+    }
     // A routine report goes out only after it is approved. The time is entered to the minute, so the approval's
     // own minute still counts (India is a whole number of minutes ahead of UTC, so the minutes line up).
     if (c.approvedAt && data.submittedAt.getTime() < Math.floor(c.approvedAt.getTime() / 60_000) * 60_000)
@@ -94,17 +100,27 @@ export async function recordAcknowledgement(
       include: { adrCase: { select: { id: true, status: true } } },
     });
     if (!submission) throw new WorkflowError("Submission not found.", "NOT_FOUND");
-    if (submission.acknowledgedAt) throw new WorkflowError("An acknowledgement is already recorded.", "CONFLICT");
+    const receipt = {
+      acknowledgedAt,
+      acknowledgementReference: input.reference?.trim().slice(0, 200) || null,
+      acknowledgementNotes: input.notes?.trim().slice(0, 2000) || null,
+      acknowledgementRecordedById: user.id,
+    };
+    if (submission.acknowledgedAt) {
+      // The same receipt sent again because the reply was lost: it is recorded.
+      const same =
+        submission.acknowledgedAt.getTime() === acknowledgedAt.getTime() &&
+        submission.acknowledgementReference === receipt.acknowledgementReference &&
+        submission.acknowledgementNotes === receipt.acknowledgementNotes &&
+        submission.acknowledgementRecordedById === user.id;
+      if (same) return;
+      throw new WorkflowError("An acknowledgement is already recorded.", "CONFLICT");
+    }
     if (acknowledgedAt < submission.submittedAt)
       throw new WorkflowError("The acknowledgement cannot be earlier than the submission.");
     await tx.externalSubmission.update({
       where: { id: submission.id },
-      data: {
-        acknowledgedAt,
-        acknowledgementReference: input.reference?.trim().slice(0, 200) || null,
-        acknowledgementNotes: input.notes?.trim().slice(0, 2000) || null,
-        acknowledgementRecordedById: user.id,
-      },
+      data: receipt,
     });
     if (submission.kind === "ROUTINE" && submission.adrCase.status === "EXTERNALLY_SUBMITTED") {
       await tx.adrCase.update({

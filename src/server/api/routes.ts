@@ -132,7 +132,13 @@ export const routes: Route[] = [
   },
 
   // Reports
-  { method: "POST", path: "/cases", auth: true, handler: ({ user }) => createDraft(user) },
+  {
+    method: "POST",
+    path: "/cases",
+    auth: true,
+    handler: async ({ user, request }) =>
+      createDraft(user, text(await readJson(request).catch(() => ({})), "requestId") || undefined),
+  },
   { method: "GET", path: "/cases/:id", auth: true, handler: ({ user, params }) => getCaseDetails(user, params.id) },
   { method: "GET", path: "/cases/:id/edit", auth: true, handler: ({ user, params }) => editView(user, params.id) },
   { method: "GET", path: "/cases/:id/submit", auth: true, handler: ({ user, params }) => submitView(user, params.id) },
@@ -142,7 +148,7 @@ export const routes: Route[] = [
     auth: true,
     handler: async ({ user, params, request }) => {
       const body = await readJson(request);
-      return saveDraft(user, params.id, Number(body.lockVersion), body.values);
+      return saveDraft(user, params.id, Number(body.lockVersion), body.values, body.save);
     },
   },
   {

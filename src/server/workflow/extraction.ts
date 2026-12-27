@@ -55,12 +55,26 @@ export async function uploadDocument(user: CurrentUser, caseId: string, file: Fi
   const { access } = await loadCase(user, caseId);
   if (!access.edit)
     throw new WorkflowError("Documents can only be added while the report is being edited.", "FORBIDDEN");
-  const { bytes, type, pageCount, name } = await checkUpload(file);
+  const { bytes, type, pageCount, name, hash } = await checkUpload(file);
   return db.$transaction(
     async (tx) => {
       const { c, access } = await lockCase(user, caseId, tx);
       if (!access.edit)
         throw new WorkflowError("Documents can only be added while the report is being edited.", "CONFLICT");
+      const select = { id: true, originalName: true, mimeType: true, createdAt: true } as const;
+      const view = (doc: { id: string; originalName: string; mimeType: string; createdAt: Date }) => ({
+        id: doc.id,
+        name: doc.originalName,
+        mimeType: doc.mimeType,
+        uploadedAt: doc.createdAt.toISOString(),
+      });
+      // The same file sent again, for example because the reply was lost: it is in the report already.
+      const already = await tx.uploadedDocument.findFirst({
+        where: { caseId: c.id, uploadedById: user.id, sha256: hash },
+        orderBy: { createdAt: "asc" },
+        select,
+      });
+      if (already) return view(already);
       const stored = await saveFile("uploads", type.extension, bytes, tx);
       const doc = await tx.uploadedDocument.create({
         data: {
@@ -73,7 +87,7 @@ export async function uploadDocument(user: CurrentUser, caseId: string, file: Fi
           storageKey: stored.key,
           pageCount,
         },
-        select: { id: true, originalName: true, mimeType: true, createdAt: true },
+        select,
       });
       await writeAudit(
         {
@@ -85,7 +99,7 @@ export async function uploadDocument(user: CurrentUser, caseId: string, file: Fi
         },
         tx,
       );
-      return { id: doc.id, name: doc.originalName, mimeType: doc.mimeType, uploadedAt: doc.createdAt.toISOString() };
+      return view(doc);
     },
     { timeout: 30_000 },
   );

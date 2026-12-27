@@ -95,7 +95,7 @@ const SALT_BASES = new Set("calcium zinc magnesium potassium sodium insulin".spl
 /** Dosage forms, release types, routes and packaging words that do not identify the medicine. */
 const NOISE = new Set(
   (
-    "tab tabs tablet tablets cap caps capsule capsules syp syr syrup susp suspension inj injection injections amp ampoule " +
+    "tab tabs tablet tablets caplet caplets cap caps capsule capsules softgel softgels syp syr syrup susp suspension inj injection injections amp ampoule " +
     "vial vials spray sprays nasal drop drops eye eyes ear ears oint ointment cream gel lotion inhaler inhalers rotacap " +
     "rotacaps respule respules neb nebuliser nebulizer nebulisation patch patches suppository suppositories supp pessary " +
     "pessaries sachet sachets granules powder solution soln oral iv im sc sr er xr cr mr dr od bd tds tid qid sos prn hs " +
@@ -104,6 +104,13 @@ const NOISE = new Set(
     "solution oral suspension dry syrup paediatric drops po human expectorant"
   ).split(" "),
 );
+
+/**
+ * What a tablet or capsule is covered with or shaped like. The box says "film coated tablets", the strip in it only
+ * "tablets". "Enteric coated" stays a difference: such a tablet gives the medicine off elsewhere.
+ */
+const COVERS =
+  /(?<![a-z])(?:(?:film|sugar)[\s-]*coated|f\.?\s?c\.?(?=\s*tab)|(?<!(?:enteric|gastro|delayed)[\s-]*)coated|un-?coated|(?:hard|soft)[\s-]+gelatine?|scored|bi-?layer(?:ed)?)(?![a-z])/g;
 
 /** Salt names dropped when another word remains: "amlodipine besylate" is amlodipine. */
 const SALTS = new Set(
@@ -121,8 +128,17 @@ const SALTS = new Set(
 export const plainMicrograms = (text: string) =>
   text.replace(/(?<![a-z])(?:[\u00b5\u03bc]g|ug|mcgs|micrograms?)(?![a-z])/gi, "mcg");
 
-/** Amounts in one spelling: micrograms as "mcg", and ".5 mg" as "0.5 mg" (else it is read as 5 mg). */
-const plainAmounts = (text: string) => plainMicrograms(text).replace(/(?<![\w.])\.(\d)/g, "0.$1");
+/**
+ * Amounts in one spelling, to compare them: micrograms as "mcg", ".5 mg" as "0.5 mg" (else it is read as 5 mg),
+ * "10,00,000" as "1000000". A comma after a nought, or before one or two digits and a unit, is a decimal point: "0,125
+ * mg" is not 125 mg, nor "2,5 mg" 5 mg. Three digits after any other comma are thousands, as they are written in India.
+ */
+export const plainAmounts = (text: string) =>
+  plainMicrograms(text)
+    .replace(/(?<![\w.])\.(\d)/g, "0.$1")
+    .replace(/(?<![\d.,])0+,(\d+)(?![\d,])/g, "0.$1")
+    .replace(/(?<![\d.,])(\d{1,3}),(\d{1,2})(?=\s*(?:(?:mg|mcg|gm?|ml|iu|units?|meq)(?![a-z])|%|$))/gi, "$1.$2")
+    .replace(/(?<![\d.,])[1-9]\d{0,2}(?:,\d{2,3})*,\d{3}(?![\d,])/g, (number) => number.replaceAll(",", ""));
 
 /**
  * The words of a name. A hyphen or digit only separates the strength or variant: "Pan-40", "Dolo650", "Telma AM40",
@@ -385,7 +401,8 @@ export function medicineKey(name: string): string {
     .replace(/\b(?:e\/[do]|i\/[vm]|s\/[cl]|p\/o)\b/g, " ")
     // What a strength is measured in is no ingredient: "0.3% w/v", "100 mcg/puff", "per actuation".
     .replace(/\b[wv]\s*\/\s*[wv]\b/g, " ")
-    .replace(/(?:\/|\bper\b)\s*(?:metered\s+)?(?:puffs?|actuations?|doses?|sprays?|drops?)\b/g, " ")
+    .replace(COVERS, " ")
+    .replace(/(?:\/|\bper\b)\s*(?:metered\s+)?(?:puffs?|actuations?|doses?|sprays?|drops?|h|hrs?|hours?)\b/g, " ")
     .replace(/\s*(?:\+|&|\/|\band\b|\bwith\b)\s*/g, " + ")
     .trim();
   const direct = listedName(raw.replace(/[^a-z-]/g, ""));
@@ -472,7 +489,7 @@ export function correctMedicineSpelling(name: string): {
 
 /** The strength written in a name, e.g. "500 mg", or null. */
 export function strengthOf(text: string): string | null {
-  const m = plainMicrograms(text)
+  const m = plainAmounts(text)
     .toLowerCase()
     .match(/(?<!\d)(\d+(?:\.\d+)?)\s*(mg|mcg|µg|g|gm|ml|iu|units?|%)(?:\s*\/\s*(\d*\s*(?:ml|g|dose|puff)))?/);
   return m ? `${m[1]} ${m[2]}${m[3] ? `/${m[3].replace(/\s+/g, "")}` : ""}` : null;
@@ -488,8 +505,15 @@ export function dosageForm(text: string): string | null {
     ["inhaler", /\b(?:inhaler|rotacaps?|respules?|mdi|dpi|nebul\w*)\b/],
     ["injection", /\b(?:inj|injection|vial|amp|ampoule|infusion)\b/],
     ["cream or ointment", /\b(?:cream|ointment|oint|gel|lotion)\b/],
-    ["capsule", /\b(?:cap|caps|capsules?)\b/],
-    ["tablet", /\b(?:tab|tabs|tablets?|dispersible|chewable)\b/],
+    ["suppository", /\bsuppositor(?:y|ies)\b/],
+    ["pessary", /\bpessar(?:y|ies)\b|\bvaginal tab(?:let)?s?\b/],
+    ["patch", /\bpatch(?:es)?\b/],
+    ["enema", /\benemas?\b/],
+    ["mouthwash", /\bmouth ?wash\b|\bgargle\b/],
+    // The powder in a vial is an injection, and the label does not always say so.
+    ["powder", /(?<!\b(?:dry|sterile|lyophili[sz]ed) )\bpowder\b|\b(?:sachets?|granules)\b/],
+    ["capsule", /\b(?:cap|caps|capsules?|softgels?)\b/],
+    ["tablet", /\b(?:tab|tabs|tablets?|caplets?|dispersible|chewable)\b/],
   ];
   return forms.find(([, pattern]) => pattern.test(t))?.[0] ?? null;
 }
@@ -497,7 +521,7 @@ export function dosageForm(text: string): string | null {
 /** How the medicine is given off, or a stronger or children's kind: "Metformin XR" and "Crocin DS" are other products. */
 const KINDS: [RegExp, string][] = [
   [
-    /(?<![a-z])(?:sr|er|xr|xl|cr|mr|pr|la|retard|(?:sustained|extended|prolonged|controlled|modified)[\s-]+release)(?![a-z])/i,
+    /(?<![a-z])(?:sr|er|xr|xl|cr|mr|pr|la|retard|chrono|(?:sustained|extended|prolonged|controlled|modified)[\s-]+release)(?![a-z])/i,
     "slow",
   ],
   [/(?<![a-z])(?:dsr)(?![a-z])/i, "dsr"],
@@ -507,9 +531,13 @@ const KINDS: [RegExp, string][] = [
   [/(?<![a-z])(?:kids?|paed\w*|pediatric|junior)(?![a-z])/i, "child"],
   // Tablets made to be dissolved, melted in the mouth, chewed or fizzed are other products than the plain tablet.
   [/(?<![a-z])(?:dt|dispersible)(?![a-z])/i, "dispersible"],
-  [/(?<![a-z])(?:md|odt|orodispersible|mouth[\s-]+dissolving)(?![a-z])/i, "mouth"],
+  [/(?<![a-z])(?:md|odt|orodispersible|mouth[\s-]+dissolving|orally[\s-]+disintegrating)(?![a-z])/i, "mouth"],
   [/(?<![a-z])chewable(?![a-z])/i, "chewable"],
   [/(?<![a-z])effervescent(?![a-z])/i, "effervescent"],
+  // Carried in fat, bound to albumin or kept in a depot: the dose is not that of the plain medicine.
+  [/(?<![a-z])liposomal(?![a-z])/i, "liposomal"],
+  [/(?<![a-z])(?:nab|albumin[\s-]+bound)(?![a-z])/i, "albumin"],
+  [/(?<![a-z])depot(?![a-z])/i, "depot"],
 ];
 /** Water in the salt, or the word "acid", does not make another product. */
 const NO_SALT = /^(?:acid|\w*hydrate|anhydrous)$/;
@@ -518,18 +546,65 @@ const saltsOf = (name: string) =>
   (name.toLowerCase().match(/[a-z]+/g) ?? [])
     .filter((w) => SALTS.has(w) && !NO_SALT.test(w))
     .map((w) => SALT_SPELLING[w] ?? w);
-/** Every strength in a name, in milligrams where it is a weight: "Dolo650", "1 g", "500 mg + 62.5 mg". */
-function amountsOf(name: string): number[] {
-  const text = plainAmounts(name)
-    .toLowerCase()
-    // "10 tablets", "15's", "1-0-1" and "per 5 ml" are no strength; nor is the number of "B12".
-    .replace(/\d+\s*(?:'s\b|x\s*\d+|tab\w*|cap\w*|strips?|sachets?|doses?|md\b|pieces|pcs)/g, " ")
+const NUMBER_OF_THEM = /(\d+(?:\.\d+)?)\s*(?:tab\w*|cap\w*|strips?|sachets?)/g;
+/**
+ * A number before "tablet" is how many there are ("2 tablets", "strip of 15 tablets", "Telma 40, 10 tablets"), or the
+ * strength without its unit, as most strips print it ("Dolo 650 tablet"). It is the strength when the name gives no
+ * other, and when it is the last amount of a combination ("Janumet 50/500 tablet").
+ */
+function withoutCounts(text: string): string {
+  let told = /\d/.test(text.replace(NUMBER_OF_THEM, " "));
+  return text.replace(NUMBER_OF_THEM, (_, number: string, at: number) => {
+    const before = text.slice(Math.max(0, at - 12), at);
+    if (/\d\s*[/+]\s*$/.test(before)) return ` ${number} `;
+    if (told || /^[1-3]$/.test(number) || /\b(?:of|x)\s*$/.test(before)) return " ";
+    told = true;
+    return ` ${number} `;
+  });
+}
+interface Amount {
+  /** The number as it stands: 60 in "60K". */
+  written: number;
+  /** In milligrams where it is a weight, else in units. */
+  amount: number;
+  /** As written; null when nothing says what it is a number of: "Thyronorm 50" is 50 mcg, "Dolo 650" 650 mg. */
+  unit: string | null;
+}
+const MASS = new Set(["mg", "mcg", "g", "gm"]);
+const nearly = (n: number, m: number) => Math.abs(n - m) <= 1e-6 * Math.max(1, Math.abs(n), Math.abs(m));
+/** A number without a unit agrees with the same number in any unit: the front says "Thyronorm 50", the strip "50 mcg". */
+const agree = (p: Amount, q: Amount) =>
+  nearly(p.amount, q.amount) || ((!p.unit || !q.unit) && nearly(p.written, q.written));
+const TIMES: Record<string, number> = { k: 1e3, lakh: 1e5, lakhs: 1e5, lac: 1e5, lacs: 1e5, million: 1e6 };
+/** Forms measured in drops, puffs or a layer on the skin: "Ciplox 500" is not the eye drops. */
+const NOT_IN_MILLIGRAMS = new Set(["eye or ear drops", "nasal spray", "inhaler", "cream or ointment"]);
+/** The amounts in one spelling, without the size of a tube or a spray: "Volini gel 30 g". */
+const sizeless = (name: string) => {
+  const text = plainAmounts(name).toLowerCase();
+  return NOT_IN_MILLIGRAMS.has(dosageForm(text) ?? "")
+    ? text.replace(/(?<![\d./]|\bper\s*)\d+(?:\.\d+)?\s*gm?(?![a-z])/g, " ")
+    : text;
+};
+/** Every strength in a name: "Dolo650", "1 g", "500 mg + 62.5 mg", "60K", "12 lakh units". */
+function amountsOf(name: string): Amount[] {
+  const text = sizeless(name)
+    // "15's", "10 x 15", "half a tablet", "1-0-1" and "per 5 ml" are no strength; nor is the number of "B12".
+    .replace(/\d+\s*(?:'s\b|x\s*\d+|doses?|pieces|pcs)/g, " ")
+    .replace(/\b[13]\s*\/\s*[24]\s*(?=tab|cap)/g, " ")
     .replace(/\d+(?:\s*-\s*\d+){2,}/g, " ")
     .replace(/(?:\/|\bper\b)\s*\d*(?:\.\d+)?\s*(?:ml|g|dose|puff|spray)\b/g, " ")
-    .replace(/(?<![a-z])[bdk]-?\d{1,2}(?![\d.])/g, " ");
-  return [...text.matchAll(/(\d+(?:\.\d+)?)\s*(mcg|gm?(?![a-z]))?/g)].map(
-    (m) => Number(m[1]) * (m[2] === "mcg" ? 0.001 : m[2] ? 1000 : 1),
-  );
+    .replace(/(?<![a-z])[bdk]-?\d{1,2}(?![\d.])/g, " ")
+    // How much liquid there is: "Duolin 2.5 ml", a bottle of 60 ml.
+    .replace(/\d+(?:\.\d+)?\s*ml(?![a-z])/g, " ");
+  return [
+    ...withoutCounts(text).matchAll(
+      /(\d+(?:\.\d+)?)(?:\s*(k|lakhs?|lacs?|million)(?![a-z\d]))?(?:\s*(%|(?:mcg|mg|gm?|iu|units?|meq)(?![a-z])))?/g,
+    ),
+  ].map(([, number, times, unit]) => {
+    const written = Number(number);
+    const scale = unit === "mcg" ? 0.001 : unit === "g" || unit === "gm" ? 1000 : 1;
+    return { written, amount: written * (times ? TIMES[times] : 1) * scale, unit: unit ?? times ?? null };
+  });
 }
 const brandsOf = (name: string) =>
   (
@@ -549,13 +624,18 @@ const SKIN: [RegExp, string][] = [
   [/\b(?:ointment|oint)\b/, "ointment"],
   [/\blotion\b/, "lotion"],
 ];
+/** A solution has its percentage by volume, a gel or cream by weight. */
+const PERCENT_OF: [RegExp, string][] = [
+  [/\bw\s*\/\s*v\b/, "volume"],
+  [/\bw\s*\/\s*w\b|\b(?:gel|cream|ointment|oint)\b/, "weight"],
+];
 const detailsOf = (rules: [RegExp, string][], name: string) =>
   new Set(rules.flatMap(([words, detail]) => (words.test(name.toLowerCase()) ? [detail] : [])));
 const shareNone = (x: Set<string>, y: Set<string>) => x.size > 0 && y.size > 0 && ![...x].some((d) => y.has(d));
 
 /** A strength as written: how much, in what, and per what ("120 mg/5 ml": 120 mg in 5 ml). */
 interface Measure {
-  unit: "mass" | "iu" | "percent";
+  unit: "mass" | "iu" | "percent" | "meq";
   per: "volume" | "weight" | "dose" | null;
   /** In milligrams, or units. */
   amount: number;
@@ -563,19 +643,17 @@ interface Measure {
   each: number;
 }
 function measuresOf(name: string): Measure[] {
-  const text = plainAmounts(name)
-    .toLowerCase()
-    .replace(/\bunits?\b/g, "iu");
+  const text = sizeless(name).replace(/\bunits?\b/g, "iu");
   return [
     ...text.matchAll(
-      /(?<![\d.])(\d+(?:\.\d+)?)\s*(mg|mcg|gm?|iu|%)(?![a-z])(?:\s*(?:\/|\bper\b)\s*(\d+(?:\.\d+)?)?\s*(ml|l|gm?|doses?|puffs?|sprays?|actuations?|drops?)(?![a-z]))?/g,
+      /(?<![\d.])(\d+(?:\.\d+)?)\s*(mg|mcg|gm?|iu|%|meq)(?![a-z])(?:\s*(?:\/|\bper\b)\s*(\d+(?:\.\d+)?)?\s*(ml|l|gm?|doses?|puffs?|sprays?|actuations?|drops?)(?![a-z]))?/g,
     ),
   ].map((m) => {
     const [, value, unit, count, per] = m;
     const scale = unit === "mcg" ? 0.001 : unit === "g" || unit === "gm" ? 1000 : 1;
     const each = per === "l" ? 1000 * Number(count || 1) : Number(count || 1);
     return {
-      unit: unit === "iu" ? "iu" : unit === "%" ? "percent" : "mass",
+      unit: unit === "iu" || unit === "meq" ? unit : unit === "%" ? "percent" : "mass",
       per: !per ? null : /^(?:ml|l)$/.test(per) ? "volume" : /^gm?$/.test(per) ? "weight" : "dose",
       amount: Number(value) * scale,
       each: per && !/^(?:doses?|puffs?|sprays?|actuations?|drops?)$/.test(per) ? each : 1,
@@ -584,7 +662,11 @@ function measuresOf(name: string): Measure[] {
 }
 /** Forms that are liquids: their strength is often written without "/5 ml" ("Syp. Amoxicillin 250 mg"). */
 const LIQUID = new Set(["syrup", "eye or ear drops", "nasal spray", "injection"]);
-const nearly = (n: number, m: number) => Math.abs(n - m) <= 1e-6 * Math.max(1, Math.abs(n), Math.abs(m));
+/** Between the parts of a combination: "+", "&", "and", "with", or "/" before a name ("500 mg/Clavulanate", not "/5 ml", "/puff"). */
+const PART_JOIN = /\+|&|\band\b|\bwith\b|\/(?=\s*(?!(?:puff|actuation|dose|spray|drop|hour)s?\b)[a-z]{4,})/i;
+/** A prefilled syringe says what is in all of it ("40 mg/0.4 ml"), and "Lantus 100 IU" is short for 100 IU/ml. */
+const forTheWhole = (m: Measure) =>
+  m.per === "volume" && (m.each < 1 || (m.unit === "iu" && m.each === 1 && [40, 100, 200, 300].includes(m.amount)));
 /**
  * A difference in how strong the two are that their amounts alone do not show: another unit ("100 IU/ml", "100
  * mg/ml"), another amount in another volume ("120 mg/5 ml", "120 mg/ml"; also "125 mg/5 ml" and "250 mg/10 ml": two
@@ -606,22 +688,89 @@ function strengthDiffers(a: string, b: string): boolean | undefined {
   }
   if ((s === "volume" && t === "dose") || (s === "dose" && t === "volume")) return true;
   if ((s === "volume" && !t) || (!s && t === "volume")) {
-    const plain = s ? b : a;
-    if (!LIQUID.has(dosageForm(plain) ?? "")) return true;
+    const form = dosageForm(s ? b : a);
+    if (!LIQUID.has(form ?? "") && (form || !(s ? x : y).every(forTheWhole))) return true;
   }
-  // "Amoxicillin 500 mg + Clavulanate 125 mg" and "Amoxicillin 125 mg + Clavulanate 500 mg": the amounts of each part.
-  const parts = (name: string) => name.split("+").map((part) => [medicineKey(part), amountsOf(part)] as const);
-  const [p, q] = [parts(a), parts(b)];
-  if (p.length > 1 && q.length > 1)
-    for (const [key, amounts] of p) {
-      const other = q.find(([k]) => k === key)?.[1];
-      if (amounts.length && other?.length && !amounts.some((n) => other.some((m) => nearly(n, m)))) return true;
-    }
   return undefined;
 }
 
-/** Forms measured in drops, puffs or a layer on the skin: "Ciplox 500" is not the eye drops. */
-const NOT_IN_MILLIGRAMS = new Set(["eye or ear drops", "nasal spray", "inhaler", "cream or ointment"]);
+/**
+ * Whether an ingredient of two combinations has another amount in each: "amoxicillin 500 mg + clavulanate 125 mg" and
+ * "amoxicillin 125 mg + clavulanate 500 mg". What one of them does not say is no difference, and one amount after all
+ * the ingredients ("amoxicillin + clavulanate 625 mg") is their total.
+ */
+function partsDiffer(a: string, b: string): boolean {
+  const [p, q] = [a, b].map((name) => {
+    const parts = name.split(PART_JOIN).map((part) => ({ key: medicineKey(part), amounts: amountsOf(part) }));
+    return parts.length > 1 && parts.slice(0, -1).some((part) => part.amounts.length) ? parts : [];
+  });
+  return p.some(({ key, amounts }) => {
+    const other = q.find((part) => part.key === key)?.amounts ?? [];
+    return amounts.length > 0 && other.length > 0 && !amounts.some((n) => other.some((m) => agree(n, m)));
+  });
+}
+
+/** What a mixed insulin is mixed of: 30 and 70 in "30/70", 30 in "Mixtard 30", 25 in "Humalog Mix25". That is no strength. */
+const MIX = /(?<![a-z])(?:[a-z]*mix(?:tard)?|biphasic)(?![a-z])/;
+const SHARES = /(?<![\d./])(\d{2})\s*\/\s*(\d{2})(?![\d./])/g;
+function mixOf(name: string): { shares: Set<string>; rest: string } | null {
+  const text = name.toLowerCase();
+  const shares = new Set<string>();
+  const rest = text
+    .replace(SHARES, (all, p: string, q: string) => {
+      if (Number(p) + Number(q) !== 100) return all;
+      shares.add(p).add(q);
+      return " ";
+    })
+    .replace(
+      /((?<![a-z])[a-z]*mix(?:tard)?)[\s-]*(\d{2})(?![\d.]|\s*(?:iu|units?)(?![a-z]))/g,
+      (_, word: string, p: string) => {
+        shares.add(p);
+        return `${word} `;
+      },
+    );
+  return shares.size > 0 || MIX.test(text) ? { shares, rest } : null;
+}
+/** The front of a pack with two salts of valproate gives their total, rounded: 200 mg + 87 mg is "Encorate Chrono 300". */
+const isTotal = (n: number, total: number, names: string) =>
+  nearly(n, total) || (/valpro/i.test(names) && n > total && n <= total * 1.05);
+
+/**
+ * Whether the amounts in two names tell two strengths apart, whatever form, salt, brand or release the names say. An
+ * amount only one of them gives is no difference; amounts that cannot be compared ("1%", "50 mg") are one.
+ */
+export function strengthDifference(a: string, b: string): boolean {
+  if (partsDiffer(a, b)) return true;
+  const [mix, other] = [mixOf(a), mixOf(b)];
+  if (mix && other) return shareNone(mix.shares, other.shares) || amountsDiffer(mix.rest, other.rest);
+  return amountsDiffer(a, b);
+}
+/** A liquid of which only the volume is given. */
+const isBottle = (name: string) => /\d\s*ml(?![a-z])/i.test(name);
+/** An amount that is of the whole, as for a tablet: not per volume, no percentage and no liquid. */
+const isSolid = (name: string) =>
+  !LIQUID.has(dosageForm(name) ?? "") && measuresOf(name).every((m) => m.per !== "volume" && m.unit !== "percent");
+function amountsDiffer(a: string, b: string): boolean {
+  const told = strengthDiffers(a, b);
+  if (told !== undefined) return told;
+  const [p, q] = [amountsOf(a), amountsOf(b)];
+  const [few, many] = p.length <= q.length ? [p, q] : [q, p];
+  // What only one of them says is no difference, but 500 mg is not in a bottle of 60 ml.
+  if (!few.length) return many.length > 0 && isBottle(few === p ? a : b) && isSolid(few === p ? b : a);
+  if (few.length === 1 && many.length > 1) {
+    const [one] = few;
+    // One number on the front is that of the main part: "Shelcal 500" is not the 250 IU of vitamin D beside 500 mg.
+    const main = !one.unit && many.some((m) => m.unit === "mg");
+    const parts = main ? many.filter((m) => !m.unit || MASS.has(m.unit)) : many;
+    if (parts.some((m) => (main ? nearly(one.amount, m.amount) : agree(one, m)))) return false;
+    // "Augmentin 625" is 500 mg + 125 mg.
+    const total = parts.reduce((sum, m) => sum + m.amount, 0);
+    return !isTotal(one.amount, total, `${a} ${b}`);
+  }
+  const missing = (from: Amount[], to: Amount[]) => from.some((n) => !to.some((m) => agree(n, m)));
+  return missing(few, many) || (few.length === many.length && missing(many, few));
+}
+
 /**
  * Two names of one medicine that tell two products: another strength ("Dolo 500", "Dolo 650"), salt ("metoprolol
  * tartrate", "... succinate"), form ("diclofenac gel", "diclofenac 50 mg") or brand, or slow release and not. What only
@@ -631,30 +780,137 @@ export const differentProducts = (a: string, b: string): boolean => productDiffe
 
 /** What makes two names of one medicine two products, the first found in this order, or null when nothing does. */
 export function productDifference(a: string, b: string): "form" | "brand" | "kind" | "salt" | "strength" | null {
+  if (formsDiffer(a, b)) return "form";
+  if (otherBrand(a, b)) return "brand";
+  if (kindsOf(a).join() !== kindsOf(b).join()) return "kind";
+  if (shareNone(new Set(saltsOf(a)), new Set(saltsOf(b)))) return "salt";
+  return strengthDifference(a, b) ? "strength" : null;
+}
+function formsDiffer(a: string, b: string): boolean {
   const [f, g] = [dosageForm(a), dosageForm(b)];
-  if (f && g && f !== g) return "form";
-  if (shareNone(detailsOf(SITES, a), detailsOf(SITES, b)) || shareNone(detailsOf(SKIN, a), detailsOf(SKIN, b)))
-    return "form";
-  const inMilligrams = (form: string | null, name: string) => !form && amountsOf(name).some((n) => n >= 1);
-  if ((f && NOT_IN_MILLIGRAMS.has(f) && inMilligrams(g, b)) || (g && NOT_IN_MILLIGRAMS.has(g) && inMilligrams(f, a)))
-    return "form";
+  if (f && g && f !== g) return true;
+  if ([SITES, SKIN, PERCENT_OF].some((rules) => shareNone(detailsOf(rules, a), detailsOf(rules, b)))) return true;
+  // "Avamys 27.5" is the spray of 27.5 mcg.
+  const saysSo = (product: string, name: string) =>
+    amountsOf(product).some((n) => amountsOf(name).some((m) => agree(n, m)));
+  return (
+    (notInMilligrams(f) && inMilligrams(b) && !saysSo(a, b)) || (notInMilligrams(g) && inMilligrams(a) && !saysSo(b, a))
+  );
+}
+const notInMilligrams = (form: string | null) => form !== null && NOT_IN_MILLIGRAMS.has(form);
+/** "Ciplox 500": an amount in milligrams, and no form. */
+const inMilligrams = (name: string) =>
+  !dosageForm(name) && amountsOf(name).some((n) => n.unit !== "%" && n.amount >= 1);
+function otherBrand(a: string, b: string): boolean {
   const [c, d] = [brandsOf(a), brandsOf(b)];
-  if (c.length && d.length && !c.some((brand) => d.includes(brand))) return "brand";
-  const kinds = (name: string) => KINDS.flatMap(([words, kind]) => (words.test(name) ? [kind] : [])).join();
-  if (kinds(a) !== kinds(b)) return "kind";
-  const [x, y] = [saltsOf(a), saltsOf(b)];
-  if (x.length && y.length && !x.some((salt) => y.includes(salt))) return "salt";
-  const told = strengthDiffers(a, b);
-  if (told !== undefined) return told ? "strength" : null;
-  const [p, q] = [amountsOf(a), amountsOf(b)];
-  const [few, many] = p.length <= q.length ? [p, q] : [q, p];
-  if (!few.length) return null;
-  const near = (n: number, m: number) => Math.abs(n - m) < 1e-6;
-  // "Augmentin 625" is 500 mg + 125 mg.
-  const total = many.reduce((sum, n) => sum + n, 0);
-  return !few.every((n) => many.some((m) => near(n, m))) && !(few.length === 1 && near(few[0], total))
-    ? "strength"
-    : null;
+  return c.length > 0 && d.length > 0 && !c.some((brand) => d.includes(brand));
+}
+const kindsOf = (name: string) => KINDS.flatMap(([words, kind]) => (words.test(name) ? [kind] : []));
+
+/** Kinds that say how a brand is sold, by strength or by what is added: they tell nothing about another brand. */
+const KINDS_OF_A_BRAND = new Set(["ds", "forte", "plus", "child"]);
+/**
+ * Whether a pack is of another form, kind (slow release, dispersible, liposomal) or salt than the prescribed medicine,
+ * by its name and its composition. The strength and the brand are no difference here. A composition that contradicts the
+ * name of its own pack counts too. What the prescribed name leaves out is a difference only for the kind, and only when
+ * it names the ingredient itself: "Amphotericin B" is not the liposomal one, "Taxim-O" does not say.
+ */
+export function packDifference(
+  prescribed: string,
+  pack: { name: string; composition?: string },
+): "form" | "kind" | "salt" | null {
+  const { name } = pack;
+  const composition = pack.composition?.trim() ?? "";
+  if (packFormDiffers(prescribed, name, composition)) return "form";
+  const compared = (kind: string) => !KINDS_OF_A_BRAND.has(kind) || !otherBrand(prescribed, name);
+  const [asked, named] = [prescribed, name].map((text) => kindsOf(text).filter(compared));
+  const contained = kindsOf(composition).filter((kind) => !KINDS_OF_A_BRAND.has(kind));
+  // DSR is domperidone in slow release.
+  const slowIn = (kinds: string[]) => (kinds.includes("dsr") ? [...kinds, "slow"] : kinds);
+  const slow = contained.includes("slow");
+  if (asked.some((kind) => !named.includes(kind) && !contained.includes(kind) && !(kind === "dsr" && slow)))
+    return "kind";
+  if (named.some((kind) => !asked.includes(kind))) return "kind";
+  if (
+    contained.some((kind) => !slowIn([...asked, ...named]).includes(kind)) &&
+    namesIngredient(prescribed, composition)
+  )
+    return "kind";
+  if (shareNone(new Set(saltsOf(prescribed)), new Set(saltsOf(name))) || saltsDiffer(prescribed, composition))
+    return "salt";
+  return null;
+}
+/** The words for a form on a label, as they are in names: "injectable suspension" is an injection and no syrup. */
+const inFormWords = (composition: string) =>
+  composition
+    .replace(/\bwater\s+for\s+injections?\b/gi, " ")
+    .replace(/\binjectable\b/gi, "injection")
+    .replace(/\b(?:inhalation|(?:per|each)\s+(?:puff|actuation))\b/gi, "inhaler")
+    .replace(/\b(ophthalmic|otic|eye|ear)\s+(?:solution|suspension)\b/gi, "$1 drops")
+    .replace(/\b(?:solution|suspension)\b/gi, (word, at: number, whole: string) =>
+      /\b(?:injection|inhaler|nebuli[sz]er|nasal)\b/i.test(whole) ? " " : word,
+    );
+function packFormDiffers(prescribed: string, name: string, composition: string): boolean {
+  const label = inFormWords(composition);
+  // What one unit is, not what is in it: "Each capsule contains Omeprazole (as enteric coated granules)".
+  // A capsule for an inhaler is breathed in: "Powder for Inhalation. Each capsule contains".
+  const each = dosageForm(label) === "inhaler" ? label : (label.match(/\beach\b([^]*?)\bcontains?\b/i)?.[1] ?? "");
+  const unit = dosageForm(each)
+    ? each
+    : label.replace(
+        /\b(?:as|(?:enteric|gastro)[\s-]*(?:coated|resistant))\b[^,;()]*\b(?:granules|pellets|beads|powder)\b/gi,
+        " ",
+      );
+  const [asked, named, form] = [prescribed, name, unit].map(dosageForm);
+  const elsewhere = (text: string) =>
+    [SITES, SKIN].some((rules) => shareNone(detailsOf(rules, prescribed), detailsOf(rules, text)));
+  if (elsewhere(name) || elsewhere(label)) return true;
+  if ((named || !form) && formsDiffer(prescribed, name)) return true;
+  if (!form) return false;
+  // Drops for a child are labelled "oral suspension", and what is in a vial may be called a powder.
+  if (asked === "eye or ear drops" && form === "syrup" && !detailsOf(SITES, prescribed).size) return false;
+  if (asked && named === asked && form === "powder") return false;
+  if (asked) return asked !== form;
+  // "Ciplox 500" is not the eye drops, and "Avamys 27.5" is the spray of 27.5 mcg.
+  const numbers = (text: string): string[] => plainAmounts(text).match(/\d+(?:\.\d+)?/g) ?? [];
+  return (
+    notInMilligrams(form) &&
+    inMilligrams(prescribed) &&
+    !numbers(prescribed).some((n) => numbers(composition).includes(n))
+  );
+}
+/** The words of a name that say what the medicine is, without its salt. */
+const nameWords = (text: string) => words(text).filter((w) => w.length >= 4 && !NOISE.has(w) && !SALTS.has(w));
+/** Whether the name is that of what the composition contains, and not a brand. */
+function namesIngredient(name: string, composition: string): boolean {
+  if (brandsOf(name).length) return false;
+  const contained = nameWords(composition);
+  return words(name).some(
+    (w) =>
+      GENERICS.has(w) ||
+      SHORT_FORMS.has(w) ||
+      (nameWords(w).length > 0 &&
+        kindsOf(w).length === 0 &&
+        contained.some((c) => slipDistance(w, c) <= slipLimit(Math.min(w.length, c.length)))),
+  );
+}
+/** Whether an ingredient both name has another salt: "amlodipine besylate + losartan" says nothing of losartan's. */
+function saltsDiffer(prescribed: string, composition: string): boolean {
+  const parts = (text: string) =>
+    text
+      // "Metoprolol succinate 47.5 mg eq. to metoprolol tartrate 50 mg" is the succinate.
+      .replace(/\beq(?:uivalent|uiv|v)?\b\.?\s*(?:to|of)\b[^,;+()]*/gi, ", ")
+      .replace(/(\d\s*(?:mg|mcg|g|ml|iu|%))\s+(?=[a-z]{4})/gi, "$1, ")
+      .split(new RegExp(`${PART_JOIN.source}|[,;:]`, "i"))
+      .map((part) => ({ keys: medicineKey(part).split("+"), words: nameWords(part), salts: saltsOf(part) }));
+  const [asked, contained] = [parts(prescribed), parts(composition)];
+  return asked.some((part) => {
+    const same = contained.filter(
+      (c) => c.keys.some((key) => part.keys.includes(key)) || c.words.some((w) => part.words.includes(w)),
+    );
+    const salts = same.length || asked.length > 1 || contained.length > 1 ? same : contained;
+    return shareNone(new Set(part.salts), new Set(salts.flatMap((c) => c.salts)));
+  });
 }
 
 /** Of several names for one medicine, the most informative one (with strength and form). */
@@ -1024,7 +1280,7 @@ const SMALL_WORDS = new Set(
     "a i x an as at be by do go he if in is it me my nor not of on or so to up us we and are all any ago ask bad but can " +
     "day did due end etc few for get got had has her him his how its let may now off old one our out own per put ran run " +
     "sat saw say see set she sit six ten the too two use via was way who why yes yet you am pm " +
-    "ecg eeg mri xr usg icu opd ipd ot er hb hr rr cbc lft rft kft dm htn ckd cad tb hiv uti pt pts dr mr mrs ms adr " +
+    "ecg eeg mri xr usg icu opd ipd ot er hb hr rr cbc lft rft kft inr dm htn ckd cad tb hiv uti pt pts dr mr mrs ms adr " +
     "hx dx tx sx yr yrs wk wks hrs min sec"
   ).split(" "),
 );
@@ -1040,6 +1296,38 @@ const TEST_RESULT = /^\s*(?:%|(?:\/|per\b)\s*(?:d?l|litre|liter|100)\b)/i;
 /** A number that counts something, not a strength: "crocin 10 days", "pan 10 times", "crocin 10/12/2026". */
 const COUNTED =
   /^[^\S\n]*(?:(?:-|–|to)[^\S\n]*\d+[^\S\n]*)?(?:[/:%]|(?:days?|d|weeks?|wks?|months?|mths?|years?|yrs?|hours?|hrs?|h|minutes?|mins?|times|doses?|strips?|puffs?|drops?|sprays?|pills?|am|pm|st|nd|rd|th|meq|mmol|kg|o'?clock)\b)/i;
+/**
+ * The strengths of one digit a medicine comes in. Of other names one digit is how many: "crocin 2 daily". One and two
+ * are left out where they are as likely a number of tablets.
+ */
+const ONE_DIGIT: Record<string, string> = {
+  ...{ glimepiride: "1234", warfarin: "1235", acenocoumarol: "1234", risperidone: "1234" },
+  ...{ ondansetron: "48", methylprednisolone: "48", dexamethasone: "48", benidipine: "48", montelukast: "45" },
+  ...{ salbutamol: "4", deflazacort: "6" },
+  ...Object.fromEntries(
+    (
+      "amlodipine cilnidipine prednisolone levocetirizine desloratadine olanzapine aripiprazole escitalopram haloperidol " +
+      "folic bisoprolol nebivolol torsemide ramipril enalapril lisinopril donepezil diazepam glibenclamide glipizide " +
+      "rosuvastatin apixaban zolpidem finasteride bisacodyl dapagliflozin linagliptin saxagliptin solifenacin tadalafil"
+    )
+      .split(" ")
+      .map((name) => [name, "5"]),
+  ),
+};
+/** One digit that is no strength: "1-0-1", "5/12/2026", "5 to 10 ml", "1 tab". */
+const DIGIT_COUNTED = /^[^\S\n]*(?:(?:[-–/]|to\b|or\b)[^\S\n]*\d|(?:tab|cap)(?:let|sule)?s?\b)/i;
+/** Parts of a milligram as strengths have them: "0.25", "2.5", "3.125". Not the time 8.30, nor a level of 2.1. */
+const PART_OF_ONE = /^(?:0?[.,](?:[1-6]|\d*5)|\d{1,3}\.(?:5|25|75|[1-9][27]5))$/;
+/** The amount of a medicine in the blood: "digoxin 0.5 ng/ml". */
+const LEVEL = /^[^\S\n]*(?:ng|nmol|pg)\b/i;
+const SLASH = /^[^\S\n]*\/[^\S\n]*$/;
+/** What an amount can be in: "120 mg/5 ml", "100 mcg/puff". Not "650 mg/day" or "15 mg/kg". */
+const IN_WHAT = /^(?:ml|gm?|doses?|puffs?|sprays?|actuations?)$/;
+const TIMES_AFTER = /^(?:k|[^\S\n]?(?:lakhs?|lacs?))(?![a-z\d])/i;
+/** Forms after which a bare number is the strength: "Dolo tablet 650". After "injection" or "syrup" it is a dose. */
+const COUNTED_FORM = /^(?:tab(?:let)?s?|cap(?:sule)?s?|rotacaps?|inhalers?|spray)$/;
+/** Medicines of which two strengths can look like a day and a month: "Olmezest AM 20/5". */
+const FIVE_OR_TEN = /sartan|dipine|statin|pril|olol|gliptin|gliflozin/;
 const COUNTED_TABLETS = /^[^\S\n]*(?:tabs|tablets|caps|capsules)\b/i;
 
 /** "No", "not taking any", "denies use of", right before a medicine: it was not taken. */
@@ -1085,8 +1373,8 @@ const firstPart = (lower: string) => (lower === "vit" ? "vitamin" : lower.split(
 function mentionsIn(text: string, named: string[] = []): { quote: string; at: number; taken: boolean }[] {
   const tokens: Token[] = [
     ...text.matchAll(
-      // "60,000", "0.5", "T-Bact", and "cefixime" of "cefixime-induced".
-      /\d{1,3}(?:,\d{2})*,\d{3}(?!\d)|\d+(?:\.\d+)?|[A-Za-zµ]+(?:-(?!(?:induced|related|associated|containing|based|free|allergic|resistant|sensitive)\b)[A-Za-z]+)*|%/gi,
+      // "60,000", "0,25", "2,5 mg" (but "Pan 40,1 tab"), ".5", "0.5", "T-Bact", and "cefixime" of "cefixime-induced".
+      /\d{1,3}(?:,\d{2,3})*,\d{3}(?!\d)|(?<![\d.,])(?:0,\d+(?![\d,])|\d{1,2},\d{1,2}(?=\s*(?:mg|mcg|[µμ]g|ug|gm?|iu|units?|%)(?![a-z])))|(?<=[\s(])\.\d+|\d+(?:\.\d+)?|[A-Za-zµ]+(?:-(?!(?:induced|related|associated|containing|based|free|allergic|resistant|sensitive)\b)[A-Za-z]+)*|%/gi,
     ),
   ].map((m) => ({ text: m[0], lower: m[0].toLowerCase(), start: m.index ?? 0, end: (m.index ?? 0) + m[0].length }));
   const shouted = !/[a-z]/.test(text);
@@ -1094,18 +1382,75 @@ function mentionsIn(text: string, named: string[] = []): { quote: string; at: nu
   const follows = (i: number, gap = SPACE) =>
     i >= 0 && i + 1 < tokens.length && gap.test(text.slice(tokens[i].end, tokens[i + 1].start));
   const rest = (i: number) => text.slice(tokens[i].end, tokens[i].end + 60);
-  const isNumber = (i: number) => /^\d/.test(tokens[i]?.text ?? "");
+  const isNumber = (i: number) => /^\.?\d/.test(tokens[i]?.text ?? "");
   /** Tokens taken by a strength at i ("500 mg", "60,000 IU"). */
   const strengthAt = (i: number) =>
     isNumber(i) && follows(i) && UNITS.has(tokens[i + 1].lower) && !TEST_RESULT.test(rest(i + 1)) ? 2 : 0;
-  /** A bare number after a name is its strength ("Dolo 650", "Pan-40"). One digit only counts for glimepiride, which comes in 1 to 4 mg. */
-  const numberAt = (i: number, name: string) =>
-    (/^\d{2,4}$/.test(tokens[i]?.text ?? "") ||
-      (/^[1-4]$/.test(tokens[i]?.text ?? "") && medicineKey(name).includes("glimepiride"))) &&
-    !COUNTED.test(rest(i)) &&
-    !(Number(tokens[i].text) <= 30 && COUNTED_TABLETS.test(rest(i)))
-      ? 1
-      : 0;
+  const isMass = (i: number) => /^(?:mg|mcg|[µμ]g|ug|gms?|g)$/.test(tokens[i]?.lower ?? "");
+  /** Tokens taken from i by what an amount is in: "/5 ml", "/puff", "per 5 ml". */
+  const perAt = (i: number) => {
+    const word = follows(i - 1) && tokens[i].lower === "per" ? 1 : 0;
+    if (!word && !follows(i - 1, SLASH)) return 0;
+    const number = isNumber(i + word) ? 1 : 0;
+    const last = i + word + number;
+    const joined = (!word || follows(i)) && (!number || follows(last - 1));
+    return joined && IN_WHAT.test(tokens[last]?.lower ?? "") ? word + number + 1 : 0;
+  };
+  /** Tokens taken by one or more strengths at i: "40 mg/5 mg", "250 mg/5 ml". */
+  const strengthsAt = (i: number) => {
+    let size = strengthAt(i);
+    while (size && isMass(i + size - 1) && follows(i + size - 1, SLASH) && strengthAt(i + size) && isMass(i + size + 1))
+      size += 2;
+    return size && tokens[i + size - 1].text !== "%" ? size + perAt(i + size) : size;
+  };
+  /** Tokens taken by the strengths of a combination at i ("50/500", "40/5/12.5"), 0 for a date or a blood pressure. */
+  const pairAt = (i: number, name: string): number | null => {
+    if (!follows(i, SLASH) || !isNumber(i + 1)) return null;
+    let last = i + 1;
+    while (follows(last, SLASH) && isNumber(last + 1)) last++;
+    const parts = tokens.slice(i, last + 1).map((t) => t.text);
+    const unit = follows(last) && UNITS.has(tokens[last + 1].lower);
+    // "250/5 ml" is an amount in a volume, "1/2 tablet" a half.
+    if (parts.length > 3 || (unit && !isMass(last + 1)) || parts.every((n) => /^\d$/.test(n))) return 0;
+    if (unit) return parts.length + 1;
+    if (COUNTED.test(rest(last)) || /^[^\S\n]*mm\b/i.test(rest(last))) return 0;
+    const [a, b, c] = parts.map(Number);
+    const whole = parts.every((n) => /^\d+$/.test(n));
+    if (whole && a <= 31 && b <= 12) {
+      if (c !== undefined || (b !== 5 && b !== 10)) return 0;
+      const key = medicineKey(name);
+      if (!key.includes("+") || !FIVE_OR_TEN.test(key)) return 0;
+    }
+    if (whole && c === undefined && ((a <= 12 && b >= 2000) || (a >= 90 && a <= 260 && b >= 60 && b <= 130 && b < a)))
+      return 0;
+    return parts.length;
+  };
+  /**
+   * Tokens taken by a number without a unit after a name, its strength: "Dolo 650", "Pan-40", "Alprax 0.25", "Janumet
+   * 50/500", "Calcirol 60K". `before`: a form stands before the name; `after`: one stands between it and the number.
+   */
+  const numberAt = (i: number, name: string, { before = false, after = false } = {}): number => {
+    if (!isNumber(i)) return 0;
+    const number = tokens[i].text;
+    const pair = pairAt(i, name);
+    if (pair !== null) return pair;
+    if (TIMES_AFTER.test(rest(i))) return follows(i + 1) && /^(?:iu|units?)$/.test(tokens[i + 2].lower) ? 3 : 2;
+    if (COUNTED.test(rest(i)) || LEVEL.test(rest(i))) return 0;
+    if (/^\d{2,4}$/.test(number)) {
+      const few = Number(number) <= 30;
+      return few && (COUNTED_TABLETS.test(rest(i)) || (after && /s$/.test(tokens[i - 1].lower))) ? 0 : 1;
+    }
+    // A date has more behind it: "10.12.2026".
+    if (/[.,]/.test(number)) return PART_OF_ONE.test(number) && !/^\.\d/.test(rest(i)) ? 1 : 0;
+    if (after || !/^\d$/.test(number) || DIGIT_COUNTED.test(rest(i))) return 0;
+    // The number of the next line in a list: "4. Amlong 5. Dolo".
+    const line = /^[.)]/.test(rest(i)) && new RegExp(`(?:^|[^\\d.])${Number(number) - 1}[.)]`);
+    if (line && line.test(text.slice(0, tokens[i].start))) return 0;
+    const comes = medicineKey(name)
+      .split(/[+ ]/)
+      .some((part) => ONE_DIGIT[part]?.includes(number));
+    return comes || (before && Number(number) >= 4) ? 1 : 0;
+  };
   /** Tokens taken by a dosage form at i ("nasal spray", "nassal spary", "tablets"). */
   const formAt = (i: number) => {
     if (!tokens[i] || !isFormOrRoute(tokens[i].lower)) return 0;
@@ -1163,7 +1508,9 @@ function mentionsIn(text: string, named: string[] = []): { quote: string; at: nu
             : /^[a-z]{1,3}$/.test(extra.lower) &&
               (numbered || (/^[A-Z]+$/.test(extra.text) && !shouted && text[extra.end] !== ".")) &&
               !/^[^\S\n]*scan\b/i.test(rest(i + 1)) &&
-              ![SMALL_WORDS, SAME_CONTENTS, NOISE, UNITS].some((list) => list.has(extra.lower)))
+              // "AM" is a time of day, but "Olmezest AM 20/5" has amlodipine.
+              ((extra.text === "AM" && numbered && !shouted) ||
+                ![SMALL_WORDS, SAME_CONTENTS, NOISE, UNITS].some((list) => list.has(extra.lower))))
       )
         size++;
     }
@@ -1176,7 +1523,7 @@ function mentionsIn(text: string, named: string[] = []): { quote: string; at: nu
     let end = nameEnd,
       best = nameEnd;
     for (let parts = 1; parts < 4; parts++) {
-      const at = end + (follows(end - 1) ? strengthAt(end) : 0);
+      const at = end + (follows(end - 1) ? strengthsAt(end) : 0);
       const partner = follows(at - 1, WITH) ? nameAt(at) : null;
       if (!partner) break;
       end = at + partner.size;
@@ -1195,11 +1542,10 @@ function mentionsIn(text: string, named: string[] = []): { quote: string; at: nu
     const name = nameAt(at);
     if (!name) return 0;
     let end = combinationEnd(at, at + name.size);
-    const strength = follows(end - 1, JOIN) ? strengthAt(end) : 0;
+    const quote = text.slice(tokens[at].start, tokens[end - 1].end);
+    const strength = follows(end - 1, JOIN) ? strengthsAt(end) : 0;
     const number =
-      !strength && (name.listed || before) && follows(end - 1, JOIN)
-        ? numberAt(end, text.slice(tokens[at].start, tokens[end - 1].end))
-        : 0;
+      !strength && (name.listed || before) && follows(end - 1, JOIN) ? numberAt(end, quote, { before: before > 0 }) : 0;
     end += strength + number;
     // "Telma 40-H"
     if (strength + number && name.listed && !shouted && follows(end - 1, JOIN))
@@ -1218,7 +1564,14 @@ function mentionsIn(text: string, named: string[] = []): { quote: string; at: nu
     }
     // "Dolo 650" is a medicine; "sodium 130" a test result.
     const numbered = number && name.listed && !PLAIN_WORDS.has(firstPart(tokens[at].lower));
-    return before || name.alone || strength || form || numbered ? end + form : 0;
+    if (!before && !name.alone && !strength && !form && !numbered) return 0;
+    end += form;
+    // "Amoxicillin capsule 500 mg", "Dolo tablet 650": the strength can come after the form. Units and ml are a dose.
+    if (form && !strength && !number && follows(end - 1)) {
+      if (strengthAt(end)) end += isMass(end + 1) || tokens[end + 1].text === "%" ? strengthsAt(end) : 0;
+      else if (name.listed && COUNTED_FORM.test(tokens[end - 1].lower)) end += numberAt(end, quote, { after: true });
+    }
+    return end;
   };
 
   const found: { start: number; end: number }[] = [];
@@ -1315,8 +1668,110 @@ export function frequencyCode(text: string): string | null {
   return rules.find(([pattern]) => pattern.test(v))?.[1] ?? null;
 }
 
-const DOSE_TEXT =
-  /\b\d+(?:\.\d+)?\s*(?:mg|mcg|µg|ug|gm|g|ml|iu|units?|amps?|ampoules?|vials?|tabs?|tablets?|caps?|capsules?|puffs?|drops?|sprays?|sachets?)\b/i;
+const COUNT_WORDS = "half one two three four five six seven eight nine ten".split(" ");
+const COUNT_WORD = `(?:${COUNT_WORDS.join("|")})`;
+/** "1 1/2", "1 / 2", "½", "5,000", "0,125", "2,5", "2.5", ".5", "40", "one and a half", "half a" */
+const AMOUNT =
+  String.raw`(?:(?:\d|\b${COUNT_WORD})\s+and\s+(?:(?:an?\s+)?half\b|\d\s*\/\s*\d(?!\d)|[½¼¾])|\bhalf(?:\s+an?)?\b|\b${COUNT_WORD}\b|` +
+  String.raw`\d\s+\d\s*\/\s*\d(?!\d)|\d\s*\/\s*\d(?!\d)|\d?\s*[½¼¾]|\d{1,3}(?:,\d{2,3})*,\d{3}(?!\d)|0,\d+|\d{1,2},\d{1,2}|\d+(?:\.\d+)?|\.\d+)`;
+const DOSE_UNIT =
+  "(?:mg|mcg|[µμ]g|ug|gm|g|ml|iu|units?|amps?|ampoules?|vials?|tabs?|tablets?|caps?|capsules?|puffs?|drops?|sprays?|sachets?)\\b";
+/** An amount, or a range of it ("1-2 tabs"), and its unit. */
+const DOSE_TEXT = new RegExp(
+  String.raw`(?<!\w|\d[.,]|(?:^|[\s(])\.)(${AMOUNT})(?:(\s*(?:[-–—]|\bto\b|\bor\b)\s*)(${AMOUNT}))?\s*(${DOSE_UNIT})`,
+  "gi",
+);
+/** What follows an amount when another comes after it: " - 0 - 8 units", " to 10 mg", " or two tabs". */
+const AND_AGAIN = new RegExp(String.raw`^(?:\s*(?:[-–—]|to\b|or\b)\s*${AMOUNT}(?:\s*${DOSE_UNIT})?)+`, "i");
+/** The start of an amount of which the rest follows: "40 /", "2 x", "four and a". */
+const CUT_OFF = new RegExp(
+  String.raw`(?:[\d½¼¾]|\b${COUNT_WORD})\s*(?:[-–—/x×*+]|\b(?:to|or|and(?:\s+an?)?)\b)\s*$`,
+  "i",
+);
+/** The strengths of a combination ("40/12.5 mg", "40/5") and of a syrup ("250/5 ml"), but no half of a tablet. */
+const STRENGTHS_TOLD =
+  /(?<![\d./])(?:(?!\d\s*\/\s*\d(?![\d.]))\d+(?:\.\d+)?(?:\s*\/\s*\d+(?:\.\d+)?)+(?:\s*(?:mg|mcg|[µμ]g|ug|gm|g)\b|(?=\s+[\d½¼¾]))|\d{3,}\s*\/\s*\d+\s*ml\b)/gi;
+/** What it is mixed with, or the most that may be taken: "in 100 ml", "max 3 tabs". */
+const NO_DOSE = /\b(?:in|max(?:imum)?\.?(?:\s+of)?|up\s?to|not\s+more\s+than)\s*$/i;
+/** How much an amount is, to see which end of a range is the larger one. */
+const sizeOf = (amount: string) =>
+  [...plainAmounts(amount.toLowerCase()).matchAll(/(\d+(?:\.\d+)?)(?:\s*\/\s*(\d))?|[½¼¾]|[a-z]+/g)].reduce(
+    (sum, [text, number, part]) =>
+      sum +
+      (number
+        ? Number(number) / Number(part || 1)
+        : ({ "½": 0.5, "¼": 0.25, "¾": 0.75, half: 0.5 }[text] ?? Math.max(COUNT_WORDS.indexOf(text), 0))),
+    0,
+  );
+/**
+ * Whether the larger number before a dash is how strong the medicine is, and the smaller one after it the dose: "Dolo
+ * 650 - 1 tab", "Calpol 250 - 5 ml", "Mixtard 30 - 10 units". "40 - 20 mg" and "10 - 6 units" may be morning and night.
+ */
+const strengthBeforeDash = (first: number, second: number, unit: string, before: string) =>
+  /^(?:m?c?g|[µμ]g|ug)/i.test(unit)
+    ? false
+    : /^(?:iu|unit)/i.test(unit)
+      ? /mix/i.test(before) && [25, 30, 50].includes(first)
+      : /^ml/i.test(unit)
+        ? first >= 100
+        : first >= 5 && second <= 4;
+/**
+ * The dose written after a medicine whose name stands from `start` to `named`, or else the amount in its name. A part of
+ * an amount is another dose ("1 / 2 tablet" is no "2 tablet"), so one that cannot be read whole gives none.
+ */
+function doseWritten(text: string, start: number, named: number, end: number): string | undefined {
+  // "1-0-1" says when, not how much.
+  const line = text
+    .slice(0, end)
+    .replace(STRENGTHS_TOLD, (strengths) => "#".repeat(strengths.length))
+    .replace(/(?<![\d/.])\d(?:\s*-\s*\d){2,3}(?![\d/])/g, (times) => " ".repeat(times.length));
+  let inName: string | undefined;
+  for (const m of line.matchAll(DOSE_TEXT)) {
+    const [whole, first, join = "", second = "", unit] = m;
+    const till = m.index + whole.length;
+    if (m.index < start) continue;
+    const before = line.slice(start, m.index);
+    const after = line.slice(till);
+    // How strong it is, or how fast it is given: "250 mg/5 ml", "15 mg/kg", "25 mcg/hour".
+    if (/(?:[a-z%]\s*\/|\bper)\s*$/i.test(before) || NO_DOSE.test(before)) continue;
+    if (
+      /^\s*(?:\/|per\b)\s*(?:\d+(?:\.\d+)?\s*)?(?:ml|l|kg|mc?g|gm?|m2|m²|puff|dose|spray|actuation|h(?:(?:ou)?rs?)?|min(?:ute)?s?)(?![a-z])/i.test(
+        after,
+      )
+    )
+      continue;
+    // "10 units - 0 - 8 units", "5 mg to 10 mg": more than one amount, unless it is the same one again.
+    const more = after.match(AND_AGAIN)?.[0] ?? "";
+    const units = more.match(new RegExp(`(?<![a-z])${DOSE_UNIT}`, "gi")) ?? [];
+    const kind = (u: string) => (/^(?:m?c?g|[µμ]g|ug)/i.test(u) ? "weight" : u.slice(0, 3).toLowerCase());
+    if (units.some((u) => kind(u) === kind(unit)) || (units.length && /^\s*(?:to|or)\b/i.test(more))) {
+      const same =
+        units.every((u) => u.slice(0, 3).toLowerCase() === unit.slice(0, 3).toLowerCase()) &&
+        // "1 tab - 0 - 1 tab" is one tablet each time; "1 tab or 0 tabs" is one or none.
+        (more.match(new RegExp(AMOUNT, "gi")) ?? []).every(
+          (n) => sizeOf(n) === sizeOf(first) || (!sizeOf(n) && !/\b(?:to|or)\b/i.test(more)),
+        );
+      return same && !second ? whole.trim() : undefined;
+    }
+    if (till <= named) {
+      inName ??= whole;
+      continue;
+    }
+    if (CUT_OFF.test(before)) return undefined;
+    if (second && sizeOf(second) <= sizeOf(first))
+      return /^\s+[-–—]/.test(join) &&
+        strengthBeforeDash(sizeOf(first), sizeOf(second), unit, before) &&
+        !/(?<![a-z\d])\d|#/i.test(before)
+        ? whole.slice(first.length + join.length)
+        : undefined;
+    if (/^(?:tab|cap)/i.test(unit)) {
+      // "Amlodipine 5 1/2 tab": half a tablet of 5 mg, or five and a half tablets.
+      if (m.index < named || (/^\d\s+[\d½¼¾]/.test(first) && !/[\d#]/.test(before))) return undefined;
+    } else if (/\d\s+$/.test(before) && /^(?:\d\s*\/|[½¼¾])/.test(first.trim())) return undefined; // "10 1/2 ml"
+    return whole.trim();
+  }
+  return inName?.trim();
+}
 const ROUTE_TEXT =
   /\b(?:i\.?m\.?|i\.?v\.?|s\.?c\.?|s\/c|p\.?o\.?|s\/l|per oral|orally|oral|intramuscular(?:ly)?|intravenous(?:ly)?|subcutaneous(?:ly)?|sublingual)(?![a-z])/i;
 const FREQUENCY_TEXT =
@@ -1339,15 +1794,20 @@ export function prescriptionDetails(text: string): {
     const at = text.indexOf(mention.quote, from);
     if (at < 0) continue;
     from = at + mention.quote.length;
-    // The words after the name, up to the next medicine or sentence.
-    const tail = text.slice(from).match(/^[^,;\n+]*?(?=[,;\n+]|\.(?:\s|$)|\s(?:and|with|then)\s|$)/)?.[0] ?? "";
-    const dose = tail.match(DOSE_TEXT)?.[0] ?? mention.quote.match(DOSE_TEXT)?.[0];
+    // The words after the name, up to the next medicine or sentence. A comma inside a number ends nothing.
+    const tail =
+      text
+        .slice(from)
+        .match(
+          /^(?:[^,;\n+]|(?<=\d),(?=\d))*?(?=[;\n+]|,(?!\d)|(?<!\d),|\.(?:\s|$)|\s(?:and(?!\s+(?:an?\s+)?(?:half\b|[½¼¾]|\d\s*\/\s*\d))|with|then)\s|$)/i,
+        )?.[0] ?? "";
+    const dose = doseWritten(text, at, from, from + tail.length);
     const route = tail.match(ROUTE_TEXT)?.[0];
     const frequency = tail.match(FREQUENCY_TEXT)?.[0];
     if (dose || route || frequency)
       out.push({
         name: mention.name,
-        ...(dose ? { dose: dose.trim() } : {}),
+        ...(dose ? { dose } : {}),
         ...(route ? { route: route.trim() } : {}),
         ...(frequency ? { frequency: frequency.trim() } : {}),
       });

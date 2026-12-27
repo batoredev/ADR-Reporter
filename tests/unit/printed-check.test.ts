@@ -211,6 +211,10 @@ describe("a composition the print does not support", () => {
     const pack = lines("Benfotiamine 40mg", "Vitamin B12", "Cholecalciferol 2,800 I.U./ml", "0,5%");
     expect(unprintedStrengths("Benfotiamine 40 mg + Vitamin B12 250 mcg", pack)).toEqual(["250 mcg"]);
     expect(unprintedStrengths("Cholecalciferol 2800 I.U./ml, 0.5%", pack)).toEqual([]);
+    // A comma after a nought is a decimal point.
+    expect(unprintedStrengths("Digoxin 0.125 mg", lines("Digoxin 0,125 mg"))).toEqual([]);
+    expect(unprintedStrengths("Digoxin 125 mg", lines("Digoxin 0,125 mg"))).toEqual(["125 mg"]);
+    expect(unprintedStrengths("Vitamin A 1000000 IU", lines("Vitamin A 10,00,000 IU"))).toEqual([]);
   });
 
   it("proves nothing when the engine read nothing", () => {

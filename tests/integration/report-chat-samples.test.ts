@@ -254,7 +254,7 @@ describe.skipIf(!hasTestDb)("report assistant with the reporter's sample photos"
     expect(view.question?.kind).not.toBe("suspect");
   }, 60_000);
 
-  it("four syrups and a strip: one question with four choices, diagnosis as indication, form mismatch flagged", async () => {
+  it("four syrups and a strip: one question with four choices, diagnosis as indication, form mismatch asked", async () => {
     const user = await userFor("pharmacist@demo.test");
     const { id } = await createDraft(user);
     const urti = () => read("URTI", "Clinical Description: URTI");
@@ -303,9 +303,14 @@ describe.skipIf(!hasTestDb)("report assistant with the reporter's sample photos"
       extraFields: [composition(0, "Mefenamic Acid Dispersible Tablets 100 mg")],
     });
     let view = await readDocuments(user, id, [rx, strip]);
-    // The strip is the same medicine as the prescribed Meftal-P: four choices, not five.
     expect(view.question?.field).toBe("reaction");
     view = await say(user, id, view, "I don't know");
+    // Its label says that the strip is tablets, and a syrup was prescribed: that is asked, not taken for granted.
+    expect(view.question?.text).toBe(
+      'The prescription says "Syp. Meftal-P (100/5)", the pack "MEFTAL-P (Mefenamic Acid Dispersible Tablets 100 mg)". Which one did the patient take?',
+    );
+    view = await say(user, id, view, "Syp. Meftal-P (100/5)");
+    // The child took the syrup, not the tablets of the strip: four choices, not five.
     expect(view.question?.kind).toBe("suspect");
     expect(Object.keys(view.question!.options!)).toHaveLength(4);
     const meftal = Object.keys(view.question!.options!).find((n) => /meftal/i.test(n))!;
@@ -313,12 +318,13 @@ describe.skipIf(!hasTestDb)("report assistant with the reporter's sample photos"
     const c = (await loadCase(user, id)).c;
     expect(c.suspectedMedicines).toHaveLength(1);
     const suspect = c.suspectedMedicines[0];
-    expect([suspect.dose, suspect.frequency, suspect.route, suspect.indication, suspect.manufacturer]).toEqual([
+    expect([suspect.dose, suspect.frequency, suspect.route, suspect.indication, suspect.manufacturer ?? ""]).toEqual([
       "3 ml",
       "SOS",
       "Oral",
       "URTI",
-      "Blue Cross Laboratories Pvt. Ltd.",
+      // The strip that was not taken does not say who made the syrup.
+      "",
     ]);
     // The other three are placed without a question, each with the prescription's diagnosis as its indication.
     expect(c.concomitantProducts.map((m) => [m.indication, m.route])).toEqual([
@@ -326,9 +332,10 @@ describe.skipIf(!hasTestDb)("report assistant with the reporter's sample photos"
       ["URTI", "Oral"],
       ["URTI", "Oral"],
     ]);
-    // Syrup on the prescription, tablets on the strip: a person would ask which one the child took.
-    const form = view.summary.attention.find((n) => n.key.startsWith("form:"));
-    expect(form?.message).toMatch(/syrup .* and tablet .*Check which form the patient took/);
+    // The strip stays on record.
+    expect(view.summary.info.map((n) => n.message)).toContainEqual(
+      expect.stringMatching(/also show a pack of "MEFTAL-P .*Blue Cross.*The patient took "Syp\. Meftal-P \(100\/5\)"/),
+    );
   }, 60_000);
 
   it("a loose batch photo beside a pack that already has its own batch is not attached to it", async () => {

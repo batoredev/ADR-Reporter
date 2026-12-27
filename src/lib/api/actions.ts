@@ -14,7 +14,10 @@ async function result<T>(call: Promise<T>): Promise<ActionResult<T>> {
   try {
     return { ok: true, data: await call };
   } catch (error) {
-    return { ok: false, error: error instanceof ApiError ? error.message : "Something went wrong. Please try again." };
+    if (!(error instanceof ApiError)) return { ok: false, error: "Something went wrong. Please try again." };
+    // No reply at all, or one from a gateway that gave up waiting for the server.
+    const unanswered = error.status === 0 || error.status >= 502;
+    return { ok: false, error: error.message, ...(unanswered ? { unanswered: true as const } : {}) };
   }
 }
 
@@ -35,9 +38,12 @@ export const actions = {
   logout: () => post("/auth/logout"),
   updateProfile: (values: Values) => result(apiSend<null>("PUT", "/profile", values)),
 
-  createDraft: () => post<{ id: string }>("/cases"),
-  saveDraft: (caseId: string, lockVersion: number, values: CaseFormValues) =>
-    result(apiSend<SaveResult>("PUT", `/cases/${id(caseId)}/draft`, { lockVersion, values })),
+  /** The same `requestId` again opens the report the first try started. */
+  createDraft: (requestId: string) => post<{ id: string }>("/cases", { requestId }),
+  /** `save` stays the same, with a higher `attempt`, until a save is confirmed. */
+  saveDraft: (caseId: string, lockVersion: number, values: CaseFormValues, save: { id: string; attempt: number }) =>
+    result(apiSend<SaveResult>("PUT", `/cases/${id(caseId)}/draft`, { lockVersion, values, save })),
+  draftVersion: (caseId: string) => result(apiGet<{ lockVersion: number }>(`/cases/${id(caseId)}/edit`)),
   submit: (caseId: string, input: { lockVersion: number; declaration: boolean; responseNote: string }) =>
     post<{ versionNo: number }>(`/cases/${id(caseId)}/submit`, input),
   escalate: (caseId: string, note: string) => post<{ id: string }>(`/cases/${id(caseId)}/escalate`, { note }),

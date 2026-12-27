@@ -68,6 +68,404 @@ describe("photos of one pack", () => {
     // Without the same expiry they may be two packs.
     expect(groupPacks([one[0], { ...one[1], expiry: "2028-01" }])).toHaveLength(2);
   });
+  describe("in whatever order they were added", () => {
+    const orders = <T>(all: T[]): T[][] =>
+      all.length < 2 ? [all] : all.flatMap((x, i) => orders(all.filter((_, j) => j !== i)).map((rest) => [x, ...rest]));
+    it("makes no second pack of a photo that repeats the misread batch number without the expiry", () => {
+      const three = [
+        shows({ batch: "NND0361A", expiry: "2027-10" }),
+        shows({ batch: "HND0361A" }),
+        shows({ batch: "HND0361A", expiry: "2027-10" }),
+      ];
+      for (const order of orders(three))
+        expect(groupPacks(order)).toMatchObject([{ batch: "HND0361A", alternative: "NND0361A", expiry: "2027-10" }]);
+    });
+    it("takes the batch number most photos show, and still keeps the other reading", () => {
+      const three = [
+        shows({ batch: "NND0361A", expiry: "2027-10" }),
+        shows({ batch: "HND0361A", expiry: "2027-10" }),
+        shows({ batch: "NND0361A", expiry: "2027-10" }),
+      ];
+      for (const order of orders(three))
+        expect(groupPacks(order)).toMatchObject([{ batch: "NND0361A", alternative: "HND0361A" }]);
+    });
+    it("takes a clear reading over any number of unclear ones", () => {
+      const three = [
+        shows({ batch: "NND0361A", expiry: "2027-10", batchUncertain: true }),
+        shows({ batch: "NND0361A", expiry: "2027-10", batchUncertain: true }),
+        shows({ batch: "HND0361A", expiry: "2027-10" }),
+      ];
+      for (const order of orders(three)) {
+        expect(groupPacks(order)).toMatchObject([{ batch: "HND0361A" }]);
+        expect(groupPacks(order)[0].alternative).toBeUndefined();
+      }
+    });
+    it("keeps three batch numbers in a row as three packs: no reading of one is lost", () => {
+      const three = ["AX001", "AX002", "AX003"].map((batch) => shows({ batch, expiry: "2027-10" }));
+      for (const order of orders(three)) {
+        const packs = groupPacks(order);
+        expect(packs.map((p) => p.batch).sort()).toEqual(["AX001", "AX002", "AX003"]);
+        expect(packs.every((p) => !p.alternative && p.photos.length === 1)).toBe(true);
+      }
+      // AX001 and AX013 are two characters apart, each one from AX003.
+      const chain = ["AX001", "AX003", "AX013"].map((batch) => shows({ batch, expiry: "2027-10" }));
+      for (const order of orders(chain)) expect(groupPacks(order)).toHaveLength(3);
+    });
+    it("gives an unclear reading that fits two clear packs to neither", () => {
+      const all = [
+        shows({ batch: "AX001", expiry: "2027-10" }),
+        shows({ batch: "AX022", expiry: "2027-10" }),
+        shows({ batch: "AX002", expiry: "2027-10", batchUncertain: true }),
+      ];
+      all.push(shows({ batch: "AX021", expiry: "2028-01" }));
+      for (const order of orders(all))
+        expect(
+          groupPacks(order)
+            .map((p) => p.batch)
+            .sort(),
+        ).toEqual(["AX001", "AX002", "AX021", "AX022"]);
+    });
+    it("keeps two batch numbers one character apart as two packs when their makers differ", () => {
+      const cipla = shows({ batch: "AX4417", expiry: "2027-10", manufacturer: "Cipla" });
+      const sun = shows({ batch: "AX4418", expiry: "2027-10", manufacturer: "Sun Pharma" });
+      const own = [
+        ["AX4417", "Cipla"],
+        ["AX4418", "Sun Pharma"],
+      ];
+      // Also when one number was hard to read: its maker was not.
+      for (const all of [
+        [cipla, sun],
+        [cipla, { ...sun, batchUncertain: true }],
+        [
+          { ...cipla, batchUncertain: true },
+          { ...sun, batchUncertain: true },
+        ],
+      ])
+        for (const order of orders(all)) {
+          const packs = groupPacks(order);
+          expect(packs.map((p) => [p.batch, p.manufacturer]).sort()).toEqual(own);
+          expect(packs.every((p) => !p.alternative && p.photos.length === 1)).toBe(true);
+        }
+    });
+    it("gives neither of two makers to a pack that shows none", () => {
+      const all = [
+        shows({ batch: "AX4417", expiry: "2027-10" }),
+        shows({ batch: "AX4418", expiry: "2027-10", manufacturer: "Cipla", batchUncertain: true }),
+        shows({ batch: "AX4419", expiry: "2027-10", manufacturer: "Sun Pharma", batchUncertain: true }),
+      ];
+      for (const order of orders(all))
+        expect(
+          groupPacks(order)
+            .map((p) => [p.batch, p.manufacturer])
+            .sort(),
+        ).toEqual([
+          ["AX4417", undefined],
+          ["AX4418", "Cipla"],
+          ["AX4419", "Sun Pharma"],
+        ]);
+    });
+    it.each([
+      ["Cipla", "CIPLA LTD."],
+      ["Sun Pharma", "Sun Pharmaceutical Industries Limited"],
+      ["Dr. Reddy's", "Dr Reddys Laboratories Ltd"],
+      ["Mankind", "Mfd. by Akums Drugs for Mankind Pharma"],
+      ["Copmed", "Copned Pharmaceuticals Pvt. Ltd."],
+      ["Cipla", undefined],
+      ["Cipla", "Pvt. Ltd."],
+    ])("still takes one character read two ways as one pack of %s and %s", (one, two) => {
+      const both = [
+        shows({ batch: "NND0361A", expiry: "2027-10", manufacturer: one }),
+        shows({ batch: "HND0361A", expiry: "2027-10", manufacturer: two }),
+      ];
+      for (const order of orders(both)) {
+        expect(groupPacks(order)).toHaveLength(1);
+        expect(groupPacks(order)[0].alternative).toBeTruthy();
+      }
+    });
+    it("is not changed by the same photo added twice", () => {
+      const front = shows({ name: "Flutifer", expiry: "2027-10" });
+      const strip = shows({ name: "Flutifer", batch: "NND0361A", expiry: "2027-10" });
+      const other = shows({ name: "Flutifer", batch: "GKH1585A", expiry: "2028-02" });
+      for (const order of orders([front, strip, other, { ...strip, documentId: "again" }])) {
+        const packs = groupPacks(order);
+        expect(packs.map((p) => [p.batch, p.expiry]).sort()).toEqual([
+          ["GKH1585A", "2028-02"],
+          ["NND0361A", "2027-10"],
+        ]);
+      }
+    });
+  });
+});
+
+describe("one batch number with two expiry dates", () => {
+  const box = (expiry: string | undefined, more: Partial<MedicineReading> = {}) =>
+    shows({ name: "Amoxicillin 500 mg capsule", batch: "AX10001", manufacturer: "Nimbus Pharma", expiry, ...more });
+  const dates = (readings: MedicineReading[]) =>
+    groupPacks(readings).map((p) => [p.batch, ...[p.expiry, ...(p.otherExpiries ?? [])].sort()]);
+
+  it("is one pack that keeps both dates, whichever photo was added first", () => {
+    const [aug, sep] = [box("2027-08"), box("2027-09")];
+    expect(dates([aug, sep])).toEqual([["AX10001", "2027-08", "2027-09"]]);
+    expect(dates([sep, aug])).toEqual([["AX10001", "2027-08", "2027-09"]]);
+    expect(groupPacks([aug, sep])[0].photos).toHaveLength(2);
+    // Three photos may show three dates: none is lost.
+    expect(dates([sep, box("2028-08"), aug])).toEqual([["AX10001", "2027-08", "2027-09", "2028-08"]]);
+  });
+  it("has no second date when the photos agree, or one of them shows none", () => {
+    for (const other of ["2027-08", "2027-08-31", undefined]) {
+      expect(groupPacks([box("2027-08"), box(other)])).toHaveLength(1);
+      expect(groupPacks([box("2027-08"), box(other)])[0]).not.toHaveProperty("otherExpiries");
+      expect(groupPacks([box(other), box("2027-08")])[0]).not.toHaveProperty("otherExpiries");
+    }
+  });
+  it("is settled by a clear photo when the other date was hard to read", () => {
+    const [clear, unclear] = [box("2027-09"), box("2027-08", { expiryUncertain: true })];
+    for (const order of [
+      [clear, unclear],
+      [unclear, clear],
+    ]) {
+      expect(groupPacks(order)).toMatchObject([{ batch: "AX10001", expiry: "2027-09" }]);
+      expect(groupPacks(order)[0]).not.toHaveProperty("otherExpiries");
+    }
+    // Both hard to read: nobody but the reporter knows.
+    expect(dates([unclear, box("2027-09", { expiryUncertain: true })])).toEqual([["AX10001", "2027-08", "2027-09"]]);
+  });
+  it("gives the date most photos show first, and still keeps the other", () => {
+    const three = [box("2027-08"), box("2027-09"), box("2027-09")];
+    for (const order of [three, [...three].reverse(), [three[1], three[0], three[2]]])
+      expect(groupPacks(order)).toMatchObject([{ expiry: "2027-09", otherExpiries: ["2027-08"] }]);
+  });
+  it("takes a photo without a batch number that shows either date as this pack", () => {
+    for (const expiry of ["2027-08", "2027-09"]) {
+      const packs = groupPacks([box("2027-08"), box("2027-09"), box(expiry, { batch: undefined })]);
+      expect(packs).toHaveLength(1);
+      expect(packs[0].photos).toHaveLength(3);
+    }
+    // A third date is another pack.
+    expect(groupPacks([box("2027-08"), box("2027-09"), box("2029-01", { batch: undefined })])).toHaveLength(2);
+  });
+  it("still sees a batch number misread by one character, on a photo with either date", () => {
+    const [aug, sep, slip] = [box("2027-08"), box("2027-09"), box("2027-09", { batch: "AX10002" })];
+    for (const order of [
+      [aug, sep, slip],
+      [sep, slip, aug],
+      [slip, aug, sep],
+    ]) {
+      const [pack, ...more] = groupPacks(order);
+      expect(more).toEqual([]);
+      expect([pack.batch, pack.alternative].sort()).toEqual(["AX10001", "AX10002"]);
+      expect([pack.expiry, ...(pack.otherExpiries ?? [])].sort()).toEqual(["2027-08", "2027-09"]);
+    }
+  });
+  it("is still the pack in the report when only its other date stands there", () => {
+    const packs = groupPacks([box("2027-08"), box("2027-09")]);
+    expect(choosePack(packs, { batch: "", expiry: "2027-09" })).toBe(packs[0]);
+    expect(choosePack(packs, { batch: "", expiry: "2027-08" })).toBe(packs[0]);
+    expect(choosePack(packs, { batch: "", expiry: "2030-01" })).toBeNull();
+  });
+});
+
+describe("what the photos of one batch say differently", () => {
+  const orders = <T>(all: T[]): T[][] =>
+    all.length < 2 ? [all] : all.flatMap((x, i) => orders(all.filter((_, j) => j !== i)).map((rest) => [x, ...rest]));
+  const box = (more: Partial<MedicineReading>) => shows({ name: "Testora 500 mg tablet", batch: "AX10001", ...more });
+  // "~" is print that was hard to read.
+  const dated = (raw: string) => box({ expiry: raw.replace("~", ""), expiryUncertain: raw.startsWith("~") });
+
+  it.each([
+    [
+      ["2028-09", "2028-11", "2028-12"],
+      ["2028-09", "2028-11", "2028-12"],
+    ],
+    [
+      ["2028-09-05", "2028-09-23"],
+      ["2028-09-05", "2028-09-23"],
+    ],
+    // The month agrees with both days, and must not hide that they differ.
+    [
+      ["2028-09", "2028-09-05", "2028-09-23"],
+      ["2028-09-05", "2028-09-23"],
+    ],
+    [["2028-09", "2028-09-05"], ["2028-09-05"]],
+    // A day that was hard to read is not made clear by a clear month, nor hidden by an unclear one.
+    [["~2028-09-05", "2028-09"], ["2028-09"]],
+    [["~2028-09", "2028-09-05"], ["2028-09-05"]],
+    [["~2028-09-05", "2028-09-23"], ["2028-09-23"]],
+    [["~2028-08", "2028-09"], ["2028-09"]],
+    [["~2028-09-05", "~2028-09"], ["2028-09-05"]],
+    [
+      ["~2028-09-05", "2028-09-05", "2028-09-23"],
+      ["2028-09-05", "2028-09-23"],
+    ],
+  ])("keeps of the dates %j: %j, in every order", (seen, wanted) => {
+    for (const order of orders(seen.map(dated))) {
+      const [pack, ...more] = groupPacks(order);
+      expect(more).toEqual([]);
+      expect([pack.expiry, ...(pack.otherExpiries ?? [])].sort()).toEqual(wanted);
+    }
+  });
+  it("finds the pack by the month in the report when a photo shows the day", () => {
+    const packs = groupPacks([
+      shows({ name: "Testora", expiry: "2028-09" }),
+      shows({ name: "Testora", expiry: "2028-09-05" }),
+      shows({ name: "Testora", expiry: "2029-01" }),
+    ]);
+    expect(choosePack(packs, { batch: "", expiry: "2028-09" })?.expiry).toBe("2028-09-05");
+    // The very date comes before one that only agrees with it.
+    const days = groupPacks([dated("2028-09-05"), shows({ batch: "BY20002", expiry: "2028-09" })]);
+    expect(choosePack(days, { batch: "", expiry: "2028-09" })?.batch).toBe("BY20002");
+  });
+  it.each([
+    [
+      ["Delta Pharma", "Aurora Labs"],
+      ["Aurora Labs", "Delta Pharma"],
+    ],
+    [
+      ["Delta Pharma", "Aurora Labs", "Nimbus Remedies"],
+      ["Aurora Labs", "Delta Pharma", "Nimbus Remedies"],
+    ],
+    [["Delta Pharma", "Delta Pharma"], ["Delta Pharma"]],
+    // A name that says nothing joins nobody.
+    [
+      ["Delta Pharma", "Pvt. Ltd.", "Aurora Labs"],
+      ["Aurora Labs", "Delta Pharma"],
+    ],
+    [["Pvt. Ltd."], ["Pvt. Ltd."]],
+  ])("is one pack that keeps the makers %j: %j, in every order", (seen, wanted) => {
+    for (const order of orders(seen.map((manufacturer) => box({ manufacturer, expiry: "2028-09" })))) {
+      const [pack, ...more] = groupPacks(order);
+      expect(more).toEqual([]);
+      expect([pack.manufacturer, ...(pack.otherManufacturers ?? [])].sort()).toEqual(wanted);
+    }
+  });
+  it("gives the maker most photos show first", () => {
+    const makers = ["Aurora Labs", "Delta Pharma", "Delta Pharma Ltd."].map((manufacturer) => box({ manufacturer }));
+    for (const order of orders(makers)) {
+      const [pack] = groupPacks(order);
+      expect(pack.manufacturer).toMatch(/^Delta Pharma/);
+      expect(pack.otherManufacturers).toEqual(["Aurora Labs"]);
+    }
+  });
+  it("has one maker when one photo names the two companies the others name singly", () => {
+    const makers = ["Mankind", "Akums", "Mfd. by Akums Drugs for Mankind Pharma"];
+    for (const order of orders(makers.map((manufacturer) => box({ manufacturer }))))
+      expect(groupPacks(order)[0]).not.toHaveProperty("otherManufacturers");
+  });
+});
+
+describe("packs of two products, whatever photo comes first", () => {
+  const orders = <T>(all: T[]): T[][] =>
+    all.length ? all.flatMap((x, i) => orders(all.filter((_, j) => j !== i)).map((rest) => [x, ...rest])) : [[]];
+  const told = (readings: MedicineReading[]) =>
+    groupPacks(readings)
+      .map((p) =>
+        [
+          p.product ?? "?",
+          [p.batch, p.alternative].filter(Boolean).sort().join(" or ") || "-",
+          p.expiry ?? "-",
+          p.manufacturer ?? "-",
+        ].join(" | "),
+      )
+      .sort();
+
+  it.each<[string, Partial<MedicineReading>[], string[]]>([
+    [
+      "a back with the date of one front is not of the other",
+      [{ name: "Dolo 650", expiry: "2029-05" }, { name: "Dolo 500", batch: "AB12345" }, { expiry: "2029-05" }],
+      ["Dolo 500 | AB12345 | - | -", "Dolo 650 | - | 2029-05 | -"],
+    ],
+    [
+      "a maker that fits both tells nothing",
+      [{ name: "Dolo 650", batch: "AB12345" }, { name: "Dolo 500" }, { name: "Dolo", manufacturer: "Micro Labs" }],
+      ["Dolo 500 | - | - | -", "Dolo 650 | AB12345 | - | -"],
+    ],
+    [
+      "a front that fits two backs is still there",
+      [
+        { name: "Dolo 650", expiry: "2029-05" },
+        { batch: "AB12345", expiry: "2029-05" },
+        { name: "Dolo", batch: "CD67890", expiry: "2029-05" },
+        { name: "Dolo 500", expiry: "2028-01" },
+      ],
+      [
+        "? | AB12345 | 2029-05 | -",
+        "? | CD67890 | 2029-05 | -",
+        "Dolo 500 | - | 2028-01 | -",
+        "Dolo 650 | - | 2029-05 | -",
+      ],
+    ],
+    [
+      "a batch number read one digit off keeps the product it was joined with",
+      [
+        { name: "Dolo 500", batch: "AB12345", expiry: "2028-01" },
+        { name: "Dolo", batch: "AB12346", expiry: "2028-01" },
+        { name: "Dolo 650", batch: "CD67890", expiry: "2028-01" },
+      ],
+      ["Dolo 500 | AB12345 or AB12346 | 2028-01 | -", "Dolo 650 | CD67890 | 2028-01 | -"],
+    ],
+    [
+      "a back that may be a misread one of the first or the own one of the second is of neither",
+      [
+        { batch: "AB12346", expiry: "2028-01" },
+        { name: "Dolo 500", batch: "AB12345", expiry: "2028-01" },
+        { name: "Dolo 650", expiry: "2028-01" },
+      ],
+      ["? | AB12346 | 2028-01 | -", "Dolo 500 | AB12345 | 2028-01 | -", "Dolo 650 | - | 2028-01 | -"],
+    ],
+    [
+      "two dates that could both be of one front are of neither",
+      [
+        { name: "Dolo 500", manufacturer: "Micro Labs" },
+        { name: "Dolo 650", manufacturer: "Cipla" },
+        { expiry: "2029-05", manufacturer: "Micro Labs" },
+        { expiry: "2028-01", manufacturer: "Micro Labs" },
+      ],
+      [
+        "? | - | 2028-01 | Micro Labs",
+        "? | - | 2029-05 | Micro Labs",
+        "Dolo 500 | - | - | Micro Labs",
+        "Dolo 650 | - | - | Cipla",
+      ],
+    ],
+    [
+      "nor of one batch",
+      [
+        { name: "Dolo 500", batch: "AB12346" },
+        { name: "Dolo 650", batch: "CD67890", manufacturer: "Micro Labs" },
+        { expiry: "2029-05", manufacturer: "Cipla" },
+        { expiry: "2028-01", manufacturer: "Cipla" },
+      ],
+      [
+        "? | - | 2028-01 | Cipla",
+        "? | - | 2029-05 | Cipla",
+        "Dolo 500 | AB12346 | - | -",
+        "Dolo 650 | CD67890 | - | Micro Labs",
+      ],
+    ],
+    [
+      "a bare front goes to the pack of its product, not to a back that does not say whose it is",
+      [
+        { batch: "AB12345", expiry: "2029-05" },
+        { name: "Dolo 650", expiry: "2028-01" },
+        { name: "Dolo 500" },
+        { name: "Dolo 500", expiry: "2028-01" },
+      ],
+      ["? | AB12345 | 2029-05 | -", "Dolo 500 | - | 2028-01 | -", "Dolo 650 | - | 2028-01 | -"],
+    ],
+    [
+      "a maker that only one front leaves room for is of that one, the other maker of the other",
+      [
+        { manufacturer: "Micro Labs" },
+        { manufacturer: "Cipla" },
+        { name: "Dolo 500", expiry: "2028-01" },
+        { name: "Dolo 650", expiry: "2029-05", manufacturer: "Micro Labs" },
+      ],
+      ["Dolo 500 | - | 2028-01 | Cipla", "Dolo 650 | - | 2029-05 | Micro Labs"],
+    ],
+  ])("%s", (_, photos, expected) => {
+    const results = new Set(orders(photos).map((order) => told(order.map((p) => shows(p))).join("\n")));
+    expect([...results]).toEqual([expected.join("\n")]);
+  });
 });
 
 describe("the name the packs give", () => {
@@ -110,6 +508,76 @@ describe("names of one medicine", () => {
     expect(two("AMX20261", "Ampicillin")).toEqual({ join: [], ask: [["Amoxicillin", "Ampicillin"]] });
     expect(two("001", "Zorvix")).toEqual({ join: [], ask: [] });
     expect(two("AMX20261", "Zorvix", { expiry: "2028-05" })).toEqual({ join: [], ask: [] });
+  });
+  describe("with one batch number on both packs", () => {
+    const lot = (name: string, more: Partial<MedicineReading> = {}) =>
+      shows({ name, batch: "AB12345", expiry: "2029-05", ...more });
+    const both = (a: MedicineReading, b: MedicineReading, prescribed: string[] = []) => [
+      joinByBatch([a, b], prescribed),
+      joinByBatch([b, a], prescribed),
+    ];
+    it.each([
+      ["Testora 250 mg tablet", "Bexavion 250 mg tablet"],
+      ["Testora 250 mg tablet", "Amoxicillin 500 mg capsule"],
+      ["Zorvix", "Amoxicillin"],
+      // Alike, but of two strengths or forms: a misread name does not change these.
+      ["Flutiler 250 mg tablet", "Flutifer 500 mg tablet"],
+      ["Flutiler 250 mg tablet", "Flutifer 250 mg syrup"],
+    ])("asks about %s and %s, and joins nothing by itself", (a, b) => {
+      for (const { join, ask } of both(lot(a), lot(b))) {
+        expect(join).toEqual([]);
+        expect(ask.map((pair) => [...pair].sort())).toEqual([[a, b].sort()]);
+      }
+    });
+    it("asks when a name almost alike stands beside another maker", () => {
+      const [a, b] = [lot("Flutiler", { manufacturer: "Aurora" }), lot("Flutifer", { manufacturer: "Delta" })];
+      for (const { join, ask } of both(a, b)) {
+        expect(join).toEqual([]);
+        expect(ask).toHaveLength(1);
+      }
+    });
+    it("joins a misread name, whichever photo was added first", () => {
+      const [a, b] = [lot("Flutiler", { manufacturer: "Sava" }), lot("Flutifer", { manufacturer: "Sava Healthcare" })];
+      for (const { join, ask } of both(a, b, ["Flutifer Nasal spray"])) {
+        expect(join).toEqual([["Flutiler", "Flutifer"]]);
+        expect(ask).toEqual([]);
+      }
+    });
+    it("joins a brand with the medicine its own pack says it contains", () => {
+      const front = lot("Zorvix", { composition: "Amoxicillin Capsules IP 500 mg" });
+      for (const { join, ask } of both(front, lot("Amoxicillin 500 mg"))) {
+        expect(join).toHaveLength(1);
+        expect([...join[0]].sort()).toEqual(["Amoxicillin 500 mg", "Zorvix"]);
+        expect(ask).toEqual([]);
+      }
+      // Of another strength it is not that pack.
+      for (const { join, ask } of both(front, lot("Amoxicillin 250 mg"))) {
+        expect(join).toEqual([]);
+        expect(ask).toHaveLength(1);
+      }
+    });
+    it("joins a name that was hard to read, unless something else on the pack speaks against it", () => {
+      const blurred = (name: string, more: Partial<MedicineReading> = {}) => lot(name, { uncertain: true, ...more });
+      for (const { join, ask } of both(lot("Flutifer", { manufacturer: "Sava" }), blurred("Plutilor"))) {
+        expect(join).toEqual([["Plutilor", "Flutifer"]]);
+        expect(ask).toEqual([]);
+      }
+      for (const [clear, unclear] of [
+        [lot("Testora 250 mg tablet"), blurred("Bexavion 500 mg tablet")],
+        [lot("Testora 250 mg tablet"), blurred("Bexavion 250 mg syrup")],
+        [lot("Testora", { manufacturer: "Aurora" }), blurred("Bexavion", { manufacturer: "Delta" })],
+        // A real medicine's name, though hard to read, is no slip of an unknown one.
+        [lot("Zorvix"), blurred("Amoxicillin")],
+      ])
+        for (const { join, ask } of both(clear, unclear)) {
+          expect(join).toEqual([]);
+          expect(ask).toHaveLength(1);
+        }
+    });
+    it("asks once about two names, however many photos show them", () => {
+      const photosOfBoth = [lot("Testora"), lot("Bexavion"), lot("Testora"), lot("Bexavion")];
+      expect(joinByBatch(photosOfBoth, []).ask).toHaveLength(1);
+    });
   });
   it("asks about a name that may be a misreading, not about two known medicines", () => {
     expect(looksAlike("Flutifer Nasal spray", "Flutiler")).toBe(true);

@@ -15,6 +15,11 @@ export interface PatientLine {
   dateOfBirth?: string;
 }
 type Age = Pick<PatientLine, "age" | "ageUnit">;
+/**
+ * From this age on a number alone is in years. Below it, it can also be in months (or weeks, or days), and the dose of a
+ * child depends on it: the unit is asked when nobody wrote it.
+ */
+export const YEARS_FROM_AGE = 18;
 type Gender = NonNullable<PatientLine["gender"]>;
 
 const setOf = (list: string) => new Set(list.split(" "));
@@ -27,14 +32,14 @@ const rx = (source: string) => new RegExp(source, "i");
 const withDots = (letters: string) => `${letters.toUpperCase().split("").join(".")}.`;
 
 const SEP = "[\\s,;:/()|-]*";
-const GENDER_WORDS = "males?|man|gentleman|boy|m|females?|woman|girl|lady|f";
+const GENDER_WORDS = "males?|man|gentleman|boy|m|females?|fem|woman|girl|lady|f";
 const GENDER = `(?:${GENDER_WORDS})(?![a-z])`;
 const YEARS = "(?:years?|yrs?|y\\s?\\/\\s?o|y\\.\\s?o\\.?|yo|y)(?![a-z])\\.?";
 const MONTHS = "(?:months?|mths?|mnths?|mons?|mos?)(?![a-z])\\.?";
 const WEEKS = "(?:weeks?|wks?|w)(?![a-z])\\.?";
 const DAYS = "(?:days?|d)(?![a-z])\\.?";
 
-const FEMALE = /^(?:f|females?|woman|girl|lady|mrs|ms|miss|smt|kum|kumari)$/i;
+const FEMALE = /^(?:f|fem|females?|woman|girl|lady|mrs|ms|miss|smt|kum|kumari)$/i;
 const genderOf = (word: string): Gender =>
   /^(?:trans|transgender|other)$/i.test(word) ? "OTHER" : FEMALE.test(word) ? "FEMALE" : "MALE";
 const GENDER_WRITTEN = rx(`(?<![a-z.'])${GENDER}(?![.'])`);
@@ -124,6 +129,51 @@ const PATIENT_NEXT = rx(
 const YEARS_NEXT = rx(`^${SEP}\\d{1,3}\\s*-?\\s*${YEARS}`);
 const AGE_AND_END = rx(`^${SEP}\\d{1,3}(?:\\s*-?\\s*${YEARS})?(?:\\s*old)?[\\s.]*$`);
 
+/** What a message can be about besides the patient. */
+export interface MedicineContext {
+  /** The question asks for the name of a medicine. */
+  wanted?: boolean;
+  /** The medicines in the report and on its photos. */
+  known?: string[];
+}
+/** Words that a brand adds to its name before a letter: "Zorvix Forte M". */
+const BRAND_WORDS = "plus|forte|gold|trio|duo|total|active?|ultra|advance|retard|[xsecm]r|xl|la|ds";
+const LETTER_AFTER_NAME = rx(`^\\s*[a-z]{3,}(?:[\\s-]+(?:${BRAND_WORDS}))*[\\s-]+[mf](?![a-z.'])`);
+/**
+ * "500 mg", "0.2/500", "40/12.5", "850" after the letter. "3/12" is three months, "2500 g" the weight of a newborn, "45"
+ * an age and 1958 a year of birth.
+ */
+const STRENGTH_NEXT = rx(
+  "^[\\s(-]*(?:\\d+(?:\\.\\d+)?(?:\\s*\\/\\s*\\d+(?:\\.\\d+)?)*\\s*(?:mg|mcg|ml|iu|%)(?![a-z])|" +
+    "\\d+(?:\\.\\d+)?\\s*\\/\\s*(?!(?:7|12|52)(?![\\d.]))\\d+(?:\\.\\d+)?(?!\\.?\\d|\\s*[/-]\\s*\\d|\\s*kg)|" +
+    "(?:1[2-9]\\d|[2-9]\\d\\d|1[0-8]\\d\\d)(?!\\d|\\s*[/.-]\\s*\\d|\\s*(?:g|gms?|grams?|kgs?)(?![a-z])))",
+);
+const AGE_NEXT = rx(
+  `^(?:${SEP}\\d{1,3}\\s*-?\\s*(?:${YEARS}|old(?![a-z]))|\\s*[,;:/()|]\\s*\\d{1,3}(?![\\d./])|` +
+    "[\\d\\s/.,-]*(?:(?:19|20)\\d\\d(?!\\d)|\\d\\s*kgs?(?![a-z])))",
+);
+const AGE_AND_GENDER = rx(`^${SEP}\\d{1,3}${SEP}(?:${YEARS})?${SEP}${GENDER}`);
+
+/**
+ * True when a message starts with a medicine that has the letter of a gender in its name: "Zorvix M 0.2/500". "Ravi M"
+ * is a patient, unless the question asks for a medicine.
+ */
+function medicineFirst(text: string, { wanted = false, known = [] }: MedicineContext): boolean {
+  const first = text.match(/^\s*([a-z]{3,})/i);
+  const word = first?.[1].toLowerCase() ?? "";
+  if (!first || NOT_A_NAME.has(word)) return false;
+  const nameWord = (name: string) =>
+    name
+      .toLowerCase()
+      .match(/[a-z]{3,}/g)
+      ?.find((w) => !NOT_A_NAME.has(w));
+  if (!AGE_AND_GENDER.test(text.slice(first[0].length)) && known.some((name) => nameWord(name) === word)) return true;
+  const letter = text.match(LETTER_AFTER_NAME);
+  if (!letter) return false;
+  const after = text.slice(letter[0].length);
+  return STRENGTH_NEXT.test(after) || (wanted && !AGE_NEXT.test(after));
+}
+
 interface Name {
   start: number;
   end: number;
@@ -170,11 +220,11 @@ function nameAt(text: string, start: number, titled: boolean): Name | null {
  * The patient's full name at the start of a text, and the parent's or husband's after "S/O". `asked`: the text
  * answers the question about the patient, so "Ravi, 34 yrs" is a name and not a medicine taken for 34 years.
  */
-function namesIn(text: string, asked: boolean): { patient?: Name; relation?: Name } {
+function namesIn(text: string, asked: boolean, medicines: MedicineContext): { patient?: Name; relation?: Name } {
   const isFollowed = (after: string) => PATIENT_NEXT.test(after) || YEARS_NEXT.test(after);
   const [lead, patientWord, nameWord, title] = text.match(NAME_LEAD)!;
   const titled = Boolean(title || (patientWord && nameWord));
-  const name = nameAt(text, lead.length, titled);
+  const name = medicineFirst(text, medicines) ? null : nameAt(text, lead.length, titled);
   let patient: Name | undefined;
   if (name) {
     const after = text.slice(name.end);
@@ -200,10 +250,10 @@ function namesIn(text: string, asked: boolean): { patient?: Name; relation?: Nam
 
 /**
  * The text with the patient's full name replaced by initials wherever it is used. `asked` as in namesIn. Anything
- * that is not clearly a name is left as it is.
+ * that is not clearly a name is left as it is, and so is a medicine ("Zorvix M").
  */
-export function hidePatientName(text: string, asked = false): string {
-  const { patient, relation } = namesIn(text, asked);
+export function hidePatientName(text: string, asked = false, medicines: MedicineContext = {}): string {
+  const { patient, relation } = namesIn(text, asked, medicines);
   let out = text;
   for (const name of [relation, patient]) {
     if (!name) continue;
@@ -351,10 +401,10 @@ function takeAge(line: Line): { age: Age; end: number } | null {
     if (!Number.isInteger(n) || n < 1 || n > most) return null;
     return ageUnit === "MONTHS" && n >= 60 ? ageIn(0, n) : { age: String(n), ageUnit };
   };
-  /** A number without a unit is in years; for "1" the unit is asked. */
+  /** A number without a unit is in years for an adult; for a child the unit is asked. */
   const bare = (m: RegExpMatchArray): Age | null => {
     const n = Number(m[1]);
-    return n < 1 || n > 120 ? null : { age: String(n), ...(n > 1 ? { ageUnit: "YEARS" } : {}) };
+    return n < 1 || n > 120 ? null : { age: String(n), ...(n >= YEARS_FROM_AGE ? { ageUnit: "YEARS" } : {}) };
   };
   /** "6m F" is six months, "45 M" a man of 45. "6 m" alone could be either. */
   const letterM = () => {
@@ -481,6 +531,8 @@ function plausibleWeight({ age, ageUnit, dateOfBirth }: PatientLine, today: Date
     : ageUnit === "YEARS"
       ? Number(age)
       : 0;
+  // A child of whom the unit of the age is not known yet: months or years.
+  if (!years && age && !ageUnit) return [2, 100];
   return years >= 15 ? [25, 200] : years ? [5, 100] : ageUnit === "MONTHS" ? [2, 20] : [0.5, 8];
 }
 
@@ -488,13 +540,14 @@ function plausibleWeight({ age, ageUnit, dateOfBirth }: PatientLine, today: Date
  * Reads the line. `next` is the rest of a longer message when only its start is read: what could be a dose or how
  * long something lasted is then not taken. `clear` is true when nothing is left over and nothing contradicts.
  */
-function read(text: string, today: Date, next?: string): { details: PatientLine; clear: boolean } {
+function read(text: string, today: Date, next?: string, known?: string[]): { details: PatientLine; clear: boolean } {
+  if (medicineFirst(text + (next ?? ""), { known })) return { details: {}, clear: false };
   const line = new Line(text, next);
   const details: PatientLine = {};
   const genders = new Set<Gender>();
   let clear = true;
 
-  const { patient, relation } = namesIn(line.text, true);
+  const { patient, relation } = namesIn(line.text, true, {});
   for (const name of [patient, relation]) if (name) line.blank(name.start, name.end);
   line.take(UNKNOWN, undefined, " ");
   while (line.take(HOSPITAL_NUMBER, undefined, " "));
@@ -572,28 +625,32 @@ function read(text: string, today: Date, next?: string): { details: PatientLine;
 }
 
 /** The patient as typed in one line. Only what is clearly there is returned; a full name comes back as initials. */
-export function parsePatientLine(text: string, today = new Date()): PatientLine {
-  return read(text, today).details;
+export function parsePatientLine(text: string, today = new Date(), known: string[] = []): PatientLine {
+  return read(text, today, undefined, known).details;
 }
 
 /**
  * True when a short line holds only patient details, so the fixed reader above loses nothing.
  * "A.K. 24 M, nose bleed after flutifer" returns false.
  */
-export function onlyPatientWords(text: string): boolean {
-  return read(text, new Date()).clear;
+export function onlyPatientWords(text: string, known: string[] = []): boolean {
+  return read(text, new Date(), undefined, known).clear;
 }
 
 /**
  * The patient's details at the start of a longer message, and where the rest begins: "A.K. 24 M, nose bleed after
  * Flutifer" gives A.K., 24 years, male, and the position of "nose".
  */
-export function patientLead(text: string, today = new Date()): { details: PatientLine; end: number } {
+export function patientLead(
+  text: string,
+  today = new Date(),
+  known: string[] = [],
+): { details: PatientLine; end: number } {
   let best: { details: PatientLine; end: number } = { details: {}, end: 0 };
   // Every start is tried: "2 yrs 6" makes no sense, "2 yrs 6 months" does.
   for (const word of [...text.matchAll(/[^\s,;]+/g)].slice(0, 30)) {
     const end = word.index + word[0].length;
-    const { details, clear } = read(text.slice(0, end), today, text.slice(end));
+    const { details, clear } = read(text.slice(0, end), today, text.slice(end), known);
     if (clear && Object.keys(details).length) best = { details, end };
   }
   if (!best.end) return best;

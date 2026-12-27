@@ -1,8 +1,9 @@
 # Supabase database for ADR Reporter
 
-> The report assistant (chatbot) adds `007_chat_reporting.sql` and `008_chat_worker_schedule.sql`. An existing project
-> runs just those two; see [the chatbot deployment guide](../docs/CHATBOT_SETUP.md). The older AI-only update needed no
-> migration.
+> **Updating an existing project:** run only the files it does not have yet, in order. The report assistant (chatbot)
+> adds `007_chat_reporting.sql` and `008_chat_worker_schedule.sql`; see
+> [the chatbot deployment guide](../docs/CHATBOT_SETUP.md). `009_learning_examples.sql` comes after them; run it before
+> deploying the current API. The older AI-only update needed no migration.
 
 This folder sets up the app's PostgreSQL database on [Supabase](https://supabase.com): all tables, the database rules,
 and the fictional demo data. You can do everything on the Supabase website; nothing needs to run on your computer.
@@ -20,6 +21,7 @@ supabase/
     006_demo_data.sql                 fictional demo accounts and cases
     007_chat_reporting.sql            report assistant: conversations, upload batches, PDF pages, reading jobs
     008_chat_worker_schedule.sql      runs the reading jobs once a minute; creates the worker secret in Vault
+    009_learning_examples.sql         table for learning from reviewed reports (used only if that is switched on)
 ```
 
 ## Set up the database on the Supabase website
@@ -27,7 +29,7 @@ supabase/
 1. **Create a project:** on supabase.com select **New project**. For the database password use letters and numbers
    only, since symbols such as `@ # / ? %` break the connection string, and save it. Choose the region nearest your users
    (for India: South Asia (Mumbai)). Wait until the project is ready.
-2. **Run the eight files, in order (001 to 008):** for each file:
+2. **Run the nine files, in order (001 to 009):** for each file:
    1. Open it on GitHub (in `supabase/migrations/`) and select **Copy raw file** (the copy icon above the file).
    2. In Supabase, open **SQL Editor → New query**, paste, and select **Run**.
    3. Wait for "Success. No rows returned" before moving to the next file. (008 ends by showing one value,
@@ -43,8 +45,11 @@ supabase/
    URI, replace `[YOUR-PASSWORD]` with your password, and add `?sslmode=require` at the end. You only need it to
    connect from your own computer; the Edge Function connects by itself.
 
-Running `006_demo_data.sql` a second time does nothing: it stops with "Demo data is already loaded". `007` and `008`
-are also safe to rerun; `008` keeps the existing worker secret and replaces its schedule instead of adding another.
+Running `006_demo_data.sql` a second time does nothing: it stops with "Demo data is already loaded". `007`, `008` and
+`009` are also safe to rerun; `008` keeps the existing worker secret and replaces its schedule instead of adding another.
+
+`009` only adds an empty table. The app writes to it only when the Edge Function secret `LEARN_FROM_REPORTS` is `on`.
+Leave it `off` unless your institution has agreed to keep reviewed reports for training.
 
 ## Sign in
 
@@ -78,7 +83,7 @@ either the CLI or the SQL Editor for a project, not both, because each keeps its
 The source of truth is the Prisma schema (`prisma/schema.prisma`) and its migrations in `prisma/migrations/`. The
 files 001-003 here are the same SQL. For a new Prisma migration:
 
-1. Add its `migration.sql` here as the next numbered file (`009_...sql`). `npm run chatbot:prepare` shows how
+1. Add its `migration.sql` here as the next numbered file (`010_...sql`). `npm run chatbot:prepare` shows how
    `007_chat_reporting.sql` was generated from its Prisma migration, guarded so it is safe to rerun.
 2. In the same file, record it in Prisma's history like `004_prisma_migration_history.sql` does: insert a row whose
    `migration_name` is the Prisma folder name and whose `checksum` is the SHA-256 of that `migration.sql`
@@ -91,8 +96,8 @@ drift from `prisma/schema.prisma`, the API roles were refused access, and the ap
 
 ## AI setup and updates
 
-This AI update uses existing case, extraction, provenance and append-only audit tables; no extra database migration is
-needed. Set `AI_PROVIDER=auto`, `OLLAMA_API_KEY` and/or `GEMINI_API_KEY` under Edge Functions → Secrets. Keep all
+The AI features use the case, extraction, provenance and append-only audit tables; they need no migration beyond the
+files above. Set `AI_PROVIDER=auto`, `OLLAMA_API_KEY` and/or `GEMINI_API_KEY` under Edge Functions → Secrets. Keep all
 provider keys out of `NEXT_PUBLIC_*` variables. Run `npm run build:api`, deploy `functions/api/index.ts`, and redeploy
 the Cloudflare site for the new screens. The website and API must be updated together.
 

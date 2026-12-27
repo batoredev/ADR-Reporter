@@ -71,7 +71,21 @@ import { NarrativeHelper } from "./narrative-helper";
 const options = (labels: Record<string, string>) => Object.entries(labels).map(([value, label]) => ({ value, label }));
 
 type SaveState =
-  { kind: "idle" } | { kind: "saving" } | { kind: "saved"; at: string } | { kind: "error"; message: string };
+  | { kind: "idle" }
+  | { kind: "saving" }
+  | { kind: "saved"; at: string }
+  /** `retry`: no answer came from the server, so the form tries again by itself. */
+  | { kind: "error"; message: string; retry?: boolean };
+
+/** What the server calls the identifiers of each list of rows. */
+const ROW_IDS = {
+  suspectedMedicines: "suspected",
+  concomitantProducts: "concomitant",
+  investigations: "investigations",
+} as const;
+
+/** Waits before the form tries to save again by itself, while the server cannot be reached. */
+const RETRY_SECONDS = [3, 5, 10, 20, 30];
 
 const SECTIONS = [
   { id: "section-a", label: "Patient" },
@@ -178,12 +192,41 @@ export function CaseForm({
   const concomitant = useFieldArray({ control, name: "concomitantProducts", keyName: "key" });
   const investigations = useFieldArray({ control, name: "investigations", keyName: "key" });
 
+  /** The rows on the page, in their order; a key stays with its row while others come and go. */
+  const rowKeys = useRef<Record<keyof typeof ROW_IDS, string[]>>({
+    suspectedMedicines: [],
+    concomitantProducts: [],
+    investigations: [],
+  });
+  useEffect(() => {
+    rowKeys.current = {
+      suspectedMedicines: suspected.fields.map((row) => row.key),
+      concomitantProducts: concomitant.fields.map((row) => row.key),
+      investigations: investigations.fields.map((row) => row.key),
+    };
+  }, [suspected.fields, concomitant.fields, investigations.fields]);
+
   const values = useWatch({ control }) as CaseFormValues;
+  /** Names the fields of one row. A new row has no identifier yet, and each needs a name of its own for its labels. */
+  const rowPath = (list: keyof typeof ROW_IDS, i: number, key: string) =>
+    `${list}.${values[list]?.[i]?.id ?? `new-${key}`}`;
   const lockRef = useRef(lockVersion);
+  /**
+   * The tries of one save. A try can be done although its reply is lost; the server knows the next one by this
+   * identifier and does not take it for a change from another window.
+   */
+  const saveTry = useRef({ id: "", attempt: 0 });
   const savedJson = useRef(JSON.stringify(initialValues));
   // Mirrors savedJson for rendering; the ref serves the async save and unload checks.
   const [savedText, setSavedText] = useState(() => JSON.stringify(initialValues));
   const inFlight = useRef<Promise<boolean> | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const mutation = useRef<"saving" | "applying" | null>(null);
   const [serverChanging, setServerChanging] = useState(false);
   const [saveState, setSaveState] = useState<SaveState>({ kind: "idle" });
@@ -204,6 +247,7 @@ export function CaseForm({
         return saveCurrentDraft();
       }
       const snapshot = structuredClone(getValues());
+      const sent = rowKeys.current;
       const text = JSON.stringify(snapshot);
       if (text === savedJson.current) return true;
       if (!(await trigger())) {
@@ -212,16 +256,28 @@ export function CaseForm({
       }
       const run = (async () => {
         setSaveState({ kind: "saving" });
-        const result = await actions.saveDraft(caseId, lockRef.current, snapshot);
+        const { id, attempt } = saveTry.current;
+        saveTry.current = { id: id || crypto.randomUUID(), attempt: attempt + 1 };
+        const result = await actions.saveDraft(caseId, lockRef.current, snapshot, saveTry.current);
         if (!result.ok) {
-          setSaveState({ kind: "error", message: result.error });
+          if (result.unanswered) {
+            // It may have been saved. Until a save is confirmed nobody knows what the server has, so that even the
+            // values of the last confirmed save have to be sent again.
+            savedJson.current = "";
+            setSavedText("");
+          }
+          setSaveState({ kind: "error", message: result.error, retry: result.unanswered });
           return false;
         }
+        saveTry.current = { id: "", attempt: 0 };
         lockRef.current = result.data.lockVersion;
         const { rowIds } = result.data;
-        rowIds.suspected.forEach((id, i) => setValue(`suspectedMedicines.${i}.id`, id));
-        rowIds.concomitant.forEach((id, i) => setValue(`concomitantProducts.${i}.id`, id));
-        rowIds.investigations.forEach((id, i) => setValue(`investigations.${i}.id`, id));
+        // Rows may have been removed or added meanwhile: each identifier goes to the row it was made for.
+        for (const list of ["suspectedMedicines", "concomitantProducts", "investigations"] as const)
+          rowIds[ROW_IDS[list]].forEach((id, i) => {
+            const now = rowKeys.current[list].indexOf(sent[list][i]);
+            if (now >= 0) setValue(`${list}.${now}.id`, id);
+          });
         savedJson.current = JSON.stringify({
           ...snapshot,
           suspectedMedicines: snapshot.suspectedMedicines.map((r, i) => ({ ...r, id: rowIds.suspected[i] })),
@@ -255,10 +311,18 @@ export function CaseForm({
           return { ok: false, error: "Save the latest changes first." };
         mutation.current = "applying";
         const result = await change(lockRef.current);
-        if (result.ok) {
-          applied = true;
-          refreshData();
+        if (result.ok) applied = true;
+        else if (result.unanswered) {
+          // The change may have been made. The form stays closed until the server says which version it has, so that
+          // nothing is typed into a report that has moved on.
+          let now = await actions.draftVersion(caseId);
+          while (!now.ok && now.unanswered && mounted.current) {
+            await new Promise((done) => setTimeout(done, 3000));
+            now = await actions.draftVersion(caseId);
+          }
+          applied = now.ok && now.data.lockVersion !== lockRef.current;
         }
+        if (applied) refreshData();
         return result;
       } finally {
         // Successful changes remount this form with the new server version.
@@ -268,7 +332,7 @@ export function CaseForm({
         }
       }
     },
-    [save, getValues],
+    [caseId, save, getValues],
   );
 
   // Autosave 1.5 s after the last change.
@@ -277,6 +341,21 @@ export function CaseForm({
     const timer = setTimeout(() => void save(), 1500);
     return () => clearTimeout(timer);
   }, [json, dirty, save]);
+
+  // The server could not be reached: try again without being asked, sooner when the browser is back online.
+  const failures = useRef(0);
+  useEffect(() => {
+    if (saveState.kind === "saved") failures.current = 0;
+    if (!dirty || saveState.kind !== "error" || !saveState.retry) return;
+    const again = () => void save();
+    const wait = RETRY_SECONDS[Math.min(failures.current++, RETRY_SECONDS.length - 1)];
+    const timer = setTimeout(again, wait * 1000);
+    window.addEventListener("online", again);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("online", again);
+    };
+  }, [saveState, dirty, save]);
 
   // Warn before leaving with unsaved changes.
   useEffect(() => {
@@ -298,11 +377,13 @@ export function CaseForm({
   const criteria = values.seriousnessCriteria ?? [];
   const issues = (path: string) => issuesByPath[path];
 
-  async function goToSubmit() {
+  /** The form stays closed until the next page opens: what is typed after the save would be lost. */
+  async function saveAndOpen(url: string) {
     setNavigating(true);
-    if (await save()) router.push(pages.caseSubmit(caseId));
+    if (await save()) router.push(url);
     else setNavigating(false);
   }
+  const goToSubmit = () => saveAndOpen(pages.caseSubmit(caseId));
 
   async function escalate() {
     setEscalateError(null);
@@ -328,7 +409,7 @@ export function CaseForm({
         <DraftVersionContext value={() => lockRef.current}>
           <ServerChangeContext value={serverChange}>
             <SaveDraftContext value={save}>
-              <fieldset disabled={serverChanging} className="contents" aria-busy={serverChanging}>
+              <fieldset disabled={serverChanging || navigating} className="contents" aria-busy={serverChanging}>
                 <datalist id="frequency-options">
                   {FREQUENCY_SUGGESTIONS.map((f) => (
                     <option key={f} value={f} />
@@ -368,11 +449,8 @@ export function CaseForm({
                         <Button
                           type="button"
                           variant="outline"
-                          onClick={() =>
-                            void (async () => {
-                              if (await save()) router.push(pages.caseChat(caseId));
-                            })()
-                          }
+                          disabled={navigating}
+                          onClick={() => void saveAndOpen(pages.caseChat(caseId))}
                         >
                           Continue with report assistant
                         </Button>
@@ -576,7 +654,7 @@ export function CaseForm({
                               <p className="text-[13px] text-muted-foreground">No investigations added.</p>
                             ) : null}
                             {investigations.fields.map((row, i) => {
-                              const base = `investigations.${row.id ?? "new"}`;
+                              const base = rowPath("investigations", i, row.key);
                               return (
                                 <div
                                   key={row.key}
@@ -633,7 +711,7 @@ export function CaseForm({
                             </div>
                           ) : null}
                           {suspected.fields.map((row, i) => {
-                            const base = `suspectedMedicines.${row.id ?? "new"}`;
+                            const base = rowPath("suspectedMedicines", i, row.key);
                             const unknownRow = (field: string) => ({
                               listPath: `suspectedMedicines.${i}.unknownFields` as FormPath,
                               field,
@@ -783,7 +861,7 @@ export function CaseForm({
                               </p>
                             </div>
                             {concomitant.fields.map((row, i) => {
-                              const base = `concomitantProducts.${row.id ?? "new"}`;
+                              const base = rowPath("concomitantProducts", i, row.key);
                               const unknownRow = (field: string) => ({
                                 listPath: `concomitantProducts.${i}.unknownFields` as FormPath,
                                 field,
@@ -1042,7 +1120,8 @@ function SaveIndicator({ state, dirty }: { state: SaveState; dirty: boolean }) {
   if (state.kind === "error")
     return (
       <p className="flex items-center gap-1.5 text-[13px] text-destructive" role="alert">
-        <AlertTriangle className="size-3.5" aria-hidden /> Not saved: {state.message}
+        <AlertTriangle className="size-3.5" aria-hidden /> Not saved:{" "}
+        {state.retry ? "the server cannot be reached. Trying again…" : state.message}
       </p>
     );
   if (dirty)

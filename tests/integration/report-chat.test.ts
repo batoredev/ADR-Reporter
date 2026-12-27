@@ -683,6 +683,9 @@ describe.skipIf(!hasTestDb)("report assistant: automatic filling with one final 
     const reply = lastReply(view);
     // One name per medicine in the reply: the merged spelling "Amoxycillin" is shown under the report's name.
     expect(reply).not.toMatch(/Amoxycillin \(/);
+    // The prescription has paracetamol 500 mg: another strength is joined with it only when the reporter says so.
+    expect(view.question?.text).toBe('Are "Paracetamol 500 mg tablet" and "Dolo 650" the same medicine?');
+    view = await say(user, id, view, "SAME");
     // "She was taking" does not say whether amoxicillin is suspected: one question, with the medicines
     // whose role the words leave open as buttons (the AI's missed medicines included).
     expect(view.question?.kind).toBe("suspect");

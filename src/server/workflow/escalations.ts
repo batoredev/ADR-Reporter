@@ -59,6 +59,8 @@ export async function listEscalations(user: CurrentUser) {
 export async function acknowledgeEscalation(user: CurrentUser, escalationId: string) {
   await db.$transaction(async (tx) => {
     const e = await lockEscalation(user, escalationId, tx);
+    // Sent again because the reply was lost: it is done.
+    if (e.acknowledgedAt && e.acknowledgedById === user.id) return;
     if (e.acknowledgedAt) throw new WorkflowError("Already acknowledged.", "CONFLICT");
     await tx.urgentEscalation.update({
       where: { id: e.id },
@@ -81,6 +83,7 @@ export async function closeEscalation(user: CurrentUser, escalationId: string, n
   if (text.length < 5) throw new WorkflowError("Add a closing note describing what was done.");
   await db.$transaction(async (tx) => {
     const e = await lockEscalation(user, escalationId, tx);
+    if (e.closedAt && e.closedById === user.id && e.closingNote === text.slice(0, 2000)) return;
     if (e.closedAt) throw new WorkflowError("Already closed.", "CONFLICT");
     await tx.urgentEscalation.update({
       where: { id: e.id },
@@ -105,22 +108,29 @@ export async function closeEscalation(user: CurrentUser, escalationId: string, n
 
 /** Records an urgent notification made outside the app. It does not need, or wait for, approval. */
 export async function recordUrgentNotification(user: CurrentUser, escalationId: string, input: SubmissionInput) {
-  const e = await loadEscalation(user, escalationId);
-  const data = parseSubmissionInput(input);
-  await db.externalSubmission.create({
-    data: {
+  await loadEscalation(user, escalationId);
+  const parsed = parseSubmissionInput(input);
+  await db.$transaction(async (tx) => {
+    const e = await lockEscalation(user, escalationId, tx);
+    const data = {
       caseId: e.adrCase.id,
-      kind: "URGENT_NOTIFICATION",
-      ...data,
-      method: data.method as ExternalSubmissionMethod,
+      kind: "URGENT_NOTIFICATION" as const,
+      ...parsed,
+      method: parsed.method as ExternalSubmissionMethod,
       recordedById: user.id,
-    },
-  });
-  await writeAudit({
-    institutionId: user.institutionId,
-    actorId: user.id,
-    caseId: e.adrCase.id,
-    action: "EXTERNAL_SUBMISSION_RECORDED",
-    details: { kind: "URGENT_NOTIFICATION", method: data.method },
+    };
+    // The same notification, to the minute, sent again because the reply was lost: it is recorded.
+    if (await tx.externalSubmission.findFirst({ where: data, select: { id: true } })) return;
+    await tx.externalSubmission.create({ data });
+    await writeAudit(
+      {
+        institutionId: user.institutionId,
+        actorId: user.id,
+        caseId: e.adrCase.id,
+        action: "EXTERNAL_SUBMISSION_RECORDED",
+        details: { kind: "URGENT_NOTIFICATION", method: data.method },
+      },
+      tx,
+    );
   });
 }

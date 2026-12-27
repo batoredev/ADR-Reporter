@@ -26,7 +26,8 @@ export function SessionGate({ children }: { children: (user: CurrentUser) => Rea
     if (!getToken() || me.error?.status === 401) router.replace("/login");
   }, [me.error, router]);
 
-  if (me.error && me.error.status !== 401) return <PageError error={me.error} />;
+  if (me.error && me.error.status !== 401 && !me.data)
+    return <PageError error={me.error} retry={me.reload} loading={me.loading} />;
   if (!me.data) return <PageLoading />;
   return <UserContext value={me.data}>{children(me.data)}</UserContext>;
 }

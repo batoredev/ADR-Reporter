@@ -2,6 +2,7 @@ import "server-only";
 import type { Prisma } from "@/generated/prisma/client";
 import { ChecklistItemKey, type CaseStatus } from "@/generated/prisma/enums";
 import { canReview } from "@/lib/domain/access";
+import { toFormValues } from "@/lib/domain/case-form";
 import { isDefinitelyBefore } from "@/lib/domain/partial-date";
 import { buildCaseSnapshot, caseSnapshotInclude } from "@/lib/domain/snapshot";
 import { isDemoMode } from "@/lib/demo";
@@ -11,7 +12,7 @@ import type { CurrentUser } from "@/server/auth/current-user";
 import { db } from "@/server/db";
 import { ddmmyyyy, generatePvpiPdf } from "@/server/pdf/pvpi-form";
 import { saveFile } from "@/server/storage";
-import { lockCase } from "./cases";
+import { contradictionsBeforeApproval, lockCase } from "./cases";
 import { WorkflowError } from "./errors";
 import { setLearningStatus } from "./learning";
 import { currentHold, notice, requireNoHold } from "./review-followup";
@@ -44,10 +45,12 @@ export async function claimCase(user: CurrentUser, caseId: string) {
     if (claimed.count === 0) {
       const current = await tx.adrCase.findFirst({
         where: { id: caseId, institutionId: user.institutionId },
-        select: { reporterId: true, assignee: { select: { name: true } }, status: true },
+        select: { reporterId: true, assigneeId: true, assignee: { select: { name: true } }, status: true },
       });
       if (!current || current.status === "DRAFT") throw new WorkflowError("This report was not found.", "NOT_FOUND");
       if (current.reporterId === user.id) throw new WorkflowError("You cannot review a report you wrote.", "FORBIDDEN");
+      // Sent again because the reply was lost: this reviewer has it.
+      if (current.assigneeId === user.id && current.status === "UNDER_REVIEW") return;
       if (current.assignee) throw new WorkflowError(`Already taken up by ${current.assignee.name}.`, "CONFLICT");
       throw new WorkflowError("This case is not waiting for review any more.", "CONFLICT");
     }
@@ -65,7 +68,13 @@ export async function resumeReview(user: CurrentUser, caseId: string) {
       where: { id: caseId, institutionId: user.institutionId, assigneeId: user.id, status: "RESUBMITTED" },
       data: { status: "UNDER_REVIEW", lockVersion: { increment: 1 } },
     });
-    if (resumed.count === 0) throw new WorkflowError("This case is not waiting for you to resume it.", "CONFLICT");
+    if (resumed.count === 0) {
+      const mine = await tx.adrCase.count({
+        where: { id: caseId, institutionId: user.institutionId, assigneeId: user.id, status: "UNDER_REVIEW" },
+      });
+      if (mine) return; // sent again because the reply was lost
+      throw new WorkflowError("This case is not waiting for you to resume it.", "CONFLICT");
+    }
     await writeAudit(
       { institutionId: user.institutionId, actorId: user.id, caseId, action: "CASE_REVIEW_RESUMED" },
       tx,
@@ -79,7 +88,12 @@ const backToPool = (status: CaseStatus, version: number): CaseStatus =>
 export async function releaseCase(user: CurrentUser, caseId: string, reason: string) {
   return db.$transaction(async (tx) => {
     const { c, access } = await lockCase(user, caseId, tx);
-    if (!access.release) throw new WorkflowError("You cannot release this case.", "FORBIDDEN");
+    if (!access.release) {
+      const last = await tx.caseAssignment.findFirst({ where: { caseId: c.id }, orderBy: { createdAt: "desc" } });
+      // Sent again because the reply was lost: this person gave it back, and nobody took it up since.
+      if (!c.assigneeId && last?.action === "RELEASED" && last.actorId === user.id) return;
+      throw new WorkflowError("You cannot release this case.", "FORBIDDEN");
+    }
     await requireNoHold(tx, c.id, c.currentVersion);
     await tx.adrCase.update({
       where: { id: c.id },
@@ -239,6 +253,9 @@ export async function recordChecklistItem(
 
 const FIELD_PATH = /^[A-Za-z]+(\.[A-Za-z0-9_-]+\.[A-Za-z]+)?$/;
 
+/** The same words later than this are a reminder, not a second try. */
+const SENT_AGAIN_MS = 10 * 60_000;
+
 export async function addComment(
   user: CurrentUser,
   caseId: string,
@@ -257,19 +274,26 @@ export async function addComment(
           : "You cannot comment on this case.",
         "FORBIDDEN",
       );
+    const comment = {
+      caseId: c.id,
+      versionNo: c.currentVersion,
+      authorId: user.id,
+      kind: input.kind,
+      body: body.slice(0, 4000),
+      fieldPath,
+      issueStatus: input.kind === "ISSUE" ? ("OPEN" as const) : null,
+    };
+    // The same comment sent again because the reply was lost: it is the latest one, and only minutes old.
+    const latest = await tx.reviewComment.findFirst({ where: { caseId: c.id }, orderBy: { createdAt: "desc" } });
+    if (
+      latest &&
+      Date.now() - latest.createdAt.getTime() < SENT_AGAIN_MS &&
+      (Object.keys(comment) as (keyof typeof comment)[]).every((key) => latest[key] === comment[key])
+    )
+      return;
     if (user.id === c.reporterId) await notice(tx, user, c.id, c.assigneeId, "REPLY");
     else await notice(tx, user, c.id, c.reporterId, "COMMENT");
-    await tx.reviewComment.create({
-      data: {
-        caseId: c.id,
-        versionNo: c.currentVersion,
-        authorId: user.id,
-        kind: input.kind,
-        body: body.slice(0, 4000),
-        fieldPath,
-        issueStatus: input.kind === "ISSUE" ? "OPEN" : null,
-      },
-    });
+    await tx.reviewComment.create({ data: comment });
     await writeAudit(
       {
         institutionId: user.institutionId,
@@ -299,7 +323,20 @@ export async function closeIssue(
       where: { id: commentId, caseId: c.id, kind: "ISSUE", issueStatus: "OPEN" },
       data: { issueStatus: input.status, resolutionNote: note || null, resolvedById: user.id, resolvedAt: new Date() },
     });
-    if (updated.count === 0) throw new WorkflowError("This issue is not open any more.", "CONFLICT");
+    if (updated.count === 0) {
+      const closed = await tx.reviewComment.count({
+        where: {
+          id: commentId,
+          caseId: c.id,
+          kind: "ISSUE",
+          issueStatus: input.status,
+          resolutionNote: note || null,
+          resolvedById: user.id,
+        },
+      });
+      if (closed) return; // sent again because the reply was lost
+      throw new WorkflowError("This issue is not open any more.", "CONFLICT");
+    }
     await writeAudit(
       {
         institutionId: user.institutionId,
@@ -331,7 +368,15 @@ export async function approveCase(user: CurrentUser, caseId: string, expectedVer
     async (tx) => {
       const { c, access } = await lockCase(user, caseId, tx);
       if (c.reporterId === user.id) throw new WorkflowError("You cannot approve a report you wrote.", "FORBIDDEN");
-      if (!access.decide) throw new WorkflowError("Only the assigned reviewer can approve this case.", "FORBIDDEN");
+      if (!access.decide) {
+        const approved = await tx.caseVersion.findFirst({
+          where: { caseId: c.id, versionNo: c.currentVersion, reason: "APPROVED", createdById: user.id },
+          select: { versionNo: true },
+        });
+        // Sent again because the reply was lost: this reviewer approved this very version.
+        if (approved && (expectedVersion === undefined || expectedVersion === approved.versionNo - 1)) return approved;
+        throw new WorkflowError("Only the assigned reviewer can approve this case.", "FORBIDDEN");
+      }
       assertReviewVersion(c.currentVersion, expectedVersion);
       await requireNoHold(tx, c.id, c.currentVersion);
       const blockers = await approvalBlockers(c.id, c.currentVersion, tx);
@@ -352,6 +397,8 @@ export async function approveCase(user: CurrentUser, caseId: string, expectedVer
       ) {
         throw new WorkflowError("Return this report to reconcile seriousness, death and outcome before approval.");
       }
+      const open = await contradictionsBeforeApproval(tx, c, toFormValues(c));
+      if (open.length) throw new WorkflowError(open.join(" "));
       if (c.ageValue !== null && !c.ageUnit)
         throw new WorkflowError("Return this report to confirm the age unit before approval.");
       if (isDefinitelyBefore(c.reactionStartDate, c.dateOfBirth))
@@ -424,7 +471,22 @@ export async function returnCase(user: CurrentUser, caseId: string, reason: stri
   if (text.length < 5) throw new WorkflowError("Explain what the reporter needs to correct.");
   return db.$transaction(async (tx) => {
     const { c, access } = await lockCase(user, caseId, tx);
-    if (!access.decide) throw new WorkflowError("Only the assigned reviewer can return this case.", "FORBIDDEN");
+    if (!access.decide) {
+      const returned =
+        c.status === "RETURNED" &&
+        (await tx.reviewDecision.findFirst({
+          where: {
+            caseId: c.id,
+            versionNo: expectedVersion ?? c.currentVersion,
+            reviewerId: user.id,
+            decision: "RETURN",
+            reason: text.slice(0, 2000),
+          },
+          select: { id: true },
+        }));
+      if (returned) return; // sent again because the reply was lost
+      throw new WorkflowError("Only the assigned reviewer can return this case.", "FORBIDDEN");
+    }
     assertReviewVersion(c.currentVersion, expectedVersion);
     await requireNoHold(tx, c.id, c.currentVersion);
     await notice(tx, user, c.id, c.reporterId, "RETURNED");

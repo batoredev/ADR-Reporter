@@ -14,7 +14,10 @@ import {
   correctMedicineSpelling,
   differentProducts,
   prescriptionDetails,
+  packDifference,
   productDifference,
+  strengthDifference,
+  strengthOf,
 } from "@/lib/domain/medicines";
 
 describe("two names of one medicine that tell two products", () => {
@@ -44,6 +47,41 @@ describe("two names of one medicine that tell two products", () => {
     ["Amoxicillin 250 mg", "Amoxicillin 250 mg/5 ml", "strength"],
     ["Insulin 100 IU/mL", "Insulin 100 mg/mL", "strength"],
     ["Amoxicillin 500 mg + Clavulanate 125 mg", "Amoxicillin 125 mg + Clavulanate 500 mg", "strength"],
+    // A separator in a large number is not a decimal point, in Indian or western grouping.
+    ["Heparin 5,000 IU", "Heparin 25,000 IU", "strength"],
+    ["Benzylpenicillin 5,00,000 units", "Benzylpenicillin 10,00,000 units", "strength"],
+    ["Adrenaline 1:1,000", "Adrenaline 1:10,000", "strength"],
+    ["Potassium chloride 10 mEq", "Potassium chloride 10 mg", "strength"],
+    // But a comma after a nought, or before one or two digits, is a decimal point: never a thousand times the dose.
+    ["Digoxin 0,125 mg", "Digoxin 125 mg", "strength"],
+    ["Digoxin 0,25 mg", "Digoxin 25 mg", "strength"],
+    ["Warfarin 2,5 mg", "Warfarin 5 mg", "strength"],
+    ["Warfarin 2,5 mg", "Warfarin 25 mg", "strength"],
+    ["Warfarin 2,5", "Warfarin 5", "strength"],
+    ["Levothyroxine 12,5 mcg", "Levothyroxine 5 mcg", "strength"],
+    // Three digits after a comma are thousands: what may be 1.125 mg is not taken for it.
+    ["Zorvix 1,125 mg", "Zorvix 1.125 mg", "strength"],
+    ["Heparin 5,000 IU", "Heparin 5 IU", "strength"],
+    ["Benzylpenicillin 10,00,000 units", "Benzylpenicillin 1,00,000 units", "strength"],
+    // The amounts of a combination the other way round, however its parts are joined.
+    ["Glimepiride 1 mg and Metformin 500 mg", "Glimepiride 500 mg and Metformin 1 mg", "strength"],
+    ["Amoxicillin 500 mg & Clavulanate 125 mg", "Amoxicillin 125 mg & Clavulanate 500 mg", "strength"],
+    ["Amoxicillin 500 mg/Clavulanate 125 mg", "Amoxicillin 125 mg/Clavulanate 500 mg", "strength"],
+    // Forms that are neither swallowed, injected nor rubbed in.
+    ["Paracetamol 250 mg suppository", "Paracetamol 250 mg tablet", "form"],
+    ["Diclofenac patch", "Diclofenac gel", "form"],
+    ["Nitroglycerin patch", "Nitroglycerin tablet", "form"],
+    ["Clotrimazole pessary", "Clotrimazole cream", "form"],
+    ["Clotrimazole dusting powder", "Clotrimazole cream", "form"],
+    ["Mesalamine enema", "Mesalamine tablet", "form"],
+    ["Choline salicylate mouthwash", "Choline salicylate gel", "form"],
+    ["Paracetamol sachet", "Paracetamol tablet", "form"],
+    // Carried in fat, bound to albumin or kept in a depot: the dose is another one.
+    ["Amphotericin B 50 mg", "Liposomal Amphotericin B 50 mg", "kind"],
+    ["Doxorubicin 20 mg", "Pegylated liposomal Doxorubicin 20 mg", "kind"],
+    ["Paclitaxel 100 mg", "Nab-paclitaxel 100 mg", "kind"],
+    ["Paclitaxel 100 mg", "Paclitaxel (albumin bound) 100 mg", "kind"],
+    ["Haloperidol 50 mg", "Haloperidol depot 50 mg", "kind"],
     // What only one name leaves out is no difference.
     ["Metoprolol 50 mg", "Metoprolol succinate 50 mg", null],
     ["Augmentin 625", "Augmentin 625 Duo (Amoxicillin 500 mg + Clavulanate 125 mg)", null],
@@ -61,10 +99,514 @@ describe("two names of one medicine that tell two products", () => {
     ["Amoxicillin 500 mg + Clavulanate 125 mg", "Clavulanate 125 mg + Amoxicillin 500 mg", null],
     ["Salbutamol 100 mcg/puff", "Salbutamol inhaler 100 mcg per actuation", null],
     ["Diclofenac gel", "Diclofenac 1% w/w gel", null],
+    ["Cholecalciferol 60,000 IU", "Cholecalciferol 60000 IU", null],
+    ["Benzylpenicillin 10,00,000 units", "Benzylpenicillin 1000000 units", null],
+    ["Ceftriaxone 1,000 mg", "Ceftriaxone 1 g", null],
+    ["Benzathine penicillin 1,200,000 units", "Benzathine penicillin 12,00,000 units", null],
+    ["Digoxin 0,125 mg", "Digoxin 0.125 mg", null],
+    ["Warfarin 2,5 mg", "Warfarin 2.5 mg", null],
+    ["Telmisartan 40,12.5 mg", "Telmisartan 40 mg + 12.5 mg", null],
+    ["Fentanyl patch 25 mcg/hr", "Fentanyl patch 25 mcg/hour", null],
+    ["Amoxicillin and Clavulanate 625 mg", "Amoxicillin 500 mg + Clavulanate 125 mg", null],
+    ["Amoxicillin + Clavulanate 625 mg", "Amoxicillin 500 mg + Clavulanate 125 mg", null],
+    ["Ceftriaxone powder for injection 1 g", "Inj Ceftriaxone 1 g", null],
+    ["Amoxicillin dry powder for oral suspension", "Amoxicillin syrup", null],
+    ["Budesonide dry powder inhaler 200 mcg", "Budesonide inhaler 200 mcg", null],
+    ["Clotrimazole vaginal tablet 100 mg", "Clotrimazole pessary 100 mg", null],
+    ["ORS powder", "ORS sachet", null],
+    ["Inj Meropenem 1 g", "Meropenem sterile powder 1 g", null],
+    ["Inj Pantoprazole 40 mg", "Pantoprazole lyophilised powder 40 mg", null],
   ] as const)("%s and %s: %s", (a, b, reason) => {
     expect(productDifference(a, b)).toBe(reason);
     expect(productDifference(b, a)).toBe(reason);
     expect(differentProducts(a, b)).toBe(reason !== null);
+  });
+});
+
+describe("two strengths of one medicine, whatever else the names say", () => {
+  it.each([
+    ["Amoxicillin 500 mg + Clavulanate 125 mg", "Amoxicillin 500 mg + Clavulanate 62.5 mg"],
+    ["Amoxicillin 500 mg + Clavulanic Acid 125 mg tablet", "Amoxycillin 875 mg + Clavulanic Acid 125 mg"],
+    ["Augmentin 625 Duo", "Augmentin 1000 Duo Amoxycillin 875 mg + Clavulanic Acid 125 mg"],
+    ["Clavulanate 28.5 mg per 5 ml", "Clavulanate 28.5 mg per 1 ml"],
+    [
+      "Telmisartan 40 mg + Amlodipine 5 mg + Hydrochlorothiazide 12.5 mg",
+      "Telmisartan 40 mg + Amlodipine 12.5 mg + Hydrochlorothiazide 5 mg",
+    ],
+    // The amounts of two ingredients exchanged, whatever is not said of the third.
+    [
+      "Telmisartan 40 mg + Amlodipine 5 mg + Hydrochlorothiazide 12.5 mg",
+      "Telmisartan 5 mg + Amlodipine 40 mg + Hydrochlorothiazide",
+    ],
+    [
+      "Telmisartan 40 mg + Amlodipine 5 mg + Hydrochlorothiazide",
+      "Telmisartan 5 mg + Amlodipine 40 mg + Hydrochlorothiazide",
+    ],
+    ["Telmisartan 40 mg + Amlodipine", "Telmisartan 5 mg + Amlodipine 40 mg"],
+    ["Telmisartan 40 + Amlodipine 5", "Telmisartan 5 + Amlodipine 40"],
+    ["Amoxicillin 200 mg/5 ml + Clavulanate 28.5 mg/5 ml", "Amoxicillin 28.5 mg/5 ml + Clavulanate 200 mg/5 ml"],
+    // The form, the brand and the release differ too, and hide nothing.
+    ["Amoxicillin 500 mg tablet", "Amoxicillin 250 mg capsule"],
+    ["Crocin 500 mg", "Dolo 650 mg"],
+    ["Metformin 500 mg", "Metformin XR 1000 mg"],
+  ])("tells %s from %s", (a, b) => {
+    expect(strengthDifference(a, b)).toBe(true);
+    expect(strengthDifference(b, a)).toBe(true);
+  });
+
+  it.each([
+    ["Amoxicillin 500 mg + Clavulanate 125 mg", "Clavulanate 125 mg + Amoxicillin 500 mg"],
+    ["Augmentin 625 Duo", "Augmentin 625 Duo Amoxycillin 500 mg + Clavulanic Acid 125 mg"],
+    // One amount after all of them is their total.
+    ["Amoxicillin + Clavulanate 625 mg", "Amoxicillin 500 mg + Clavulanate 125 mg"],
+    ["Telmisartan 40 mg + Amlodipine 5 mg + Hydrochlorothiazide", "Telmisartan 40 mg + Amlodipine 5 mg"],
+    ["Telmisartan 40 mg + Amlodipine", "Telmisartan 40 mg + Amlodipine 5 mg"],
+    ["Amoxicillin 500 mg", "Amoxicillin 0.5 g"],
+    ["Levothyroxine 50 mcg", "Levothyroxine 0.05 mg"],
+    ["Digoxin 0,25 mg", "Digoxin 0.25 mg"],
+    // Another form, brand, release or salt of the same strength is no other strength.
+    ["Amoxicillin 500 mg tablet", "Amoxicillin 500 mg capsule"],
+    ["Crocin 500 mg", "Calpol 500 mg"],
+    ["Metformin 500 mg", "Metformin XR 500 mg"],
+    ["Metoprolol tartrate 50 mg", "Metoprolol succinate 50 mg"],
+    // Nothing to compare.
+    ["Amoxicillin", "Amoxicillin 500 mg"],
+    ["Amoxicillin", "Amoxicillin"],
+  ])("finds one strength in %s and %s", (a, b) => {
+    expect(strengthDifference(a, b)).toBe(false);
+    expect(strengthDifference(b, a)).toBe(false);
+  });
+});
+
+describe("a strength printed without its unit before the form", () => {
+  it.each([
+    // Most strips say it so: the number is the strength, not how many tablets there are.
+    ["Ecosprin 75 tablet", "Ecosprin 150 tablet"],
+    ["Dolo 650 tablet", "Dolo 500"],
+    ["Dolo 650 tablets", "Dolo 500 mg"],
+    ["Omez 20 capsule", "Omez 40 capsule"],
+    ["Augmentin 625 Duo tablet", "Augmentin 375 tablet"],
+    ["Calcirol D3 60000 capsule", "Calcirol D3 1000 capsule"],
+    ["Dolo 650 strip", "Dolo 500 strip"],
+    ["Alprax 0.25 tablet", "Alprax 0.5 tablet"],
+    ["Stamlo 2.5 tablet", "Stamlo 5 tablet"],
+    ["Emeset 4 MD tablet", "Emeset 8 MD tablet"],
+    // The last amount of a combination.
+    ["Janumet 50/500 tablet", "Janumet 50/1000 tablet"],
+    ["Glycomet GP 500/1 tablet", "Glycomet GP 500/2 tablet"],
+    ["Ecosprin AV 75/10 capsule", "Ecosprin AV 75/20 capsule"],
+  ])("tells %s from %s", (a, b) => {
+    expect(strengthDifference(a, b)).toBe(true);
+    expect(strengthDifference(b, a)).toBe(true);
+  });
+  it.each([
+    ["Dolo 650 tablet", "Dolo 650 mg tablet"],
+    ["Dolo 650 tab", "Dolo 650"],
+    ["Telma AM 40/5 tablet", "Telma AM 40/5"],
+    ["Ecosprin AV 75/10 capsule", "Ecosprin AV 75 mg/10 mg capsule"],
+    ["Augmentin 625 tablet", "Amoxicillin 500 mg + clavulanic acid 125 mg tablet"],
+    // How many were taken, or are in the strip.
+    ["Paracetamol 2 tablets", "Paracetamol 500 mg"],
+    ["Paracetamol 1/2 tab", "Paracetamol 650 mg"],
+    ["Telma 40, 10 tablets", "Telma 40"],
+    ["Telma 40 tablet 10 tablets", "Telma 40"],
+    ["Dolo 650 15 tablets", "Dolo 650 mg"],
+    ["Dolo strip of 15 tablets", "Dolo 650"],
+    ["Dolo 650 tablet 15's", "Dolo 650"],
+    ["Dolo 10 x 15 tablets", "Dolo 650"],
+    ["Dolo 650 tablet 1 strip", "Dolo 650"],
+    ["Dolo 650 tablet 1-0-1", "Dolo 650 mg"],
+  ])("takes %s and %s as one strength", (a, b) => {
+    expect(strengthDifference(a, b)).toBe(false);
+    expect(strengthDifference(b, a)).toBe(false);
+  });
+});
+
+describe("a strength written without its unit", () => {
+  // The front of a pack often says only "Thyronorm 50"; the back or the strip says 50 mcg.
+  const both = (pairs: [string, string][]) =>
+    pairs.flatMap(
+      ([a, b]) =>
+        [
+          [a, b],
+          [b, a],
+        ] as [string, string][],
+    );
+  it.each(
+    both([
+      ["Thyronorm 50", "Thyronorm 50 mcg"],
+      ["Thyronorm 50", "Thyroxine Sodium Tablets IP 50 mcg"],
+      ["Eltroxin 100", "Eltroxin 100 \u00b5g tablets"],
+      ["Digoxin 0.25", "Digoxin 250 mcg"],
+      ["Foracort 200", "Budesonide 200 mcg & Formoterol 6 mcg"],
+      ["Seroflo 250", "Salmeterol 50 mcg and Fluticasone 250 mcg"],
+      ["Avamys 27.5", "Avamys Nasal Spray 27.5 mcg"],
+      ["Foracort 200", "Foracort Rotacaps 200"],
+      ["Budecort 200", "Budecort inhaler 200 mcg"],
+      ["Monocef 1", "Monocef 1 g"],
+      ["Shelcal 500", "Calcium 500 mg with Vitamin D3 250 IU"],
+      ["Janumet 50/1000", "Sitagliptin 50 mg + Metformin 1 g"],
+      ["Glycomet GP 1", "Glimepiride 1 mg + Metformin 500 mg"],
+      // "K" is a thousand and a lakh a hundred thousand.
+      ["Calcirol 60K", "Cholecalciferol Granules 60000 IU"],
+      ["D-Rise 60K", "D-Rise 60,000 IU capsules"],
+      ["Uprise-D3 60K", "Uprise D3 60000 IU"],
+      ["Penidure LA 12", "Penidure LA 12 lakh units"],
+      ["Penidure LA 12 lac", "Penidure LA 1200000 IU"],
+      // How much liquid there is, is no strength.
+      ["Duolin Respules", "Duolin 2.5 ml"],
+      ["Calpol syrup 60 ml", "Calpol syrup 100 ml"],
+      ["Calpol syrup 60 ml", "Paracetamol Oral Suspension 250 mg/5 ml"],
+      ["Ciplox eye drops 5 ml", "Ciprofloxacin 0.3% w/v"],
+      ["Monocef 1 g injection", "Monocef injection 10 ml"],
+      ["Volini gel 30 g", "Diclofenac 1% w/w"],
+      ["Clexane 40 mg", "Clexane 40 mg/0.4 ml injection"],
+      ["Clexane 40", "Enoxaparin 40 mg/0.4 ml"],
+      ["Human Mixtard 30/70", "Human Mixtard 40 IU/ml"],
+      ["Mixtard 30", "Human Mixtard 30/70 40 IU/ml"],
+      ["Humalog Mix 25", "Humalog Mix25 100 IU/ml"],
+      ["Mixtard 30", "Human Mixtard 40 IU/ml"],
+      ["Humulin 70/30", "Humulin 30/70 100 IU/ml"],
+      ["Lantus 100 IU", "Lantus 100 IU/ml"],
+      // Two salts of valproate: the front gives their total, rounded.
+      ["Encorate Chrono 300", "Sodium valproate 200 mg valproic acid 87 mg CR"],
+      ["Encorate Chrono 500", "Sodium valproate 333 mg and valproic acid 145 mg controlled release"],
+    ]),
+  )("is the same strength: %s / %s", (a, b) => expect(productDifference(a, b)).toBeNull());
+
+  it.each(
+    both([
+      ["Thyronorm 50", "Thyronorm 100 mcg"],
+      ["Thyronorm 12.5", "Thyronorm 125 mcg"],
+      ["Thyronorm 25 mcg", "Thyronorm 50 mcg"],
+      // Both say their unit, so the units count.
+      ["Thyronorm 50 mg", "Thyronorm 50 mcg"],
+      ["Testora 5 mg", "Testora 5 g"],
+      ["Testora 0.5 mg", "Testora 0.5 mcg"],
+      ["Seroflo 125", "Salmeterol 50 mcg and Fluticasone 250 mcg"],
+      ["Foracort 100", "Foracort 200"],
+      ["Foracort 100", "Budesonide 200 mcg & Formoterol 6 mcg"],
+      // One number on the front is that of the main part, not of the one beside it that has another unit.
+      ["Glycomet GP 1", "Glimepiride 2 mg + Metformin 1 g"],
+      ["Shelcal 250", "Calcium 500 mg with Vitamin D3 250 IU"],
+      ["Testora 500", "Metformin 1000 mg + Mecobalamin 500 mcg"],
+      ["D-Rise 2K", "D-Rise 60K"],
+      ["D-Rise 60", "D-Rise 2000 IU"],
+      ["Penidure LA 6 lakh", "Penidure LA 12 lakh"],
+      ["Dolo 500", "Dolo 650"],
+      ["Janumet 50/500", "Janumet 50/1000"],
+      ["Lantus 100 IU/ml", "Lantus 300 IU/ml"],
+      ["Clexane 40 mg", "Clexane 60 mg/0.6 ml injection"],
+      ["Mixtard 30", "Mixtard 50"],
+      ["Human Mixtard 30/70", "Human Mixtard 50/50"],
+      ["Humalog Mix 25", "Humalog Mix 50"],
+      ["Humalog Mix 25 100 IU/ml", "Humalog Mix 50 100 IU/ml"],
+      ["Human Mixtard 30/70 40 IU/ml", "Human Mixtard 50/50 40 IU/ml"],
+      ["Human Mixtard 30/70", "Insulin human 40 IU/ml"],
+      ["Lantus 100 IU", "Lantus 300 IU/ml"],
+      ["Testora D3 400 IU", "Testora D3 400 IU/ml"],
+      ["Encorate Chrono 300", "Sodium valproate 333 mg valproic acid 145 mg CR"],
+      // A mix is not the plain insulin.
+      ["Novomix 30", "Insulin aspart 100 IU/ml"],
+      // A syrup and a tablet, an ampoule and a tablet.
+      ["Amoxil 250 mg", "Amoxil 250 mg/5 ml suspension"],
+      ["Dexona 4 mg", "Dexona 4 mg/ml injection"],
+      ["Calpol 500 mg", "Calpol syrup 60 ml"],
+      ["Calpol 500", "Calpol syrup 60 ml"],
+      // In whatever order they come.
+      ["Testora 50/50", "Testora 50/500"],
+    ]),
+  )("is another strength: %s / %s", (a, b) => expect(productDifference(a, b)).toBe("strength"));
+
+  it.each(
+    both([
+      ["Ciplox 500", "Ciplox eye drops"],
+      ["Ciplox 500", "Ciplox eye drops 5 ml"],
+      ["Flonase 50 mg", "Flonase nasal spray 50 mcg"],
+      // 20 g is the size of the tube.
+      ["Betnovate 20", "Betnovate cream 20 g"],
+      ["Betnovate 2", "Betnovate cream 20 g"],
+      // A solution and a gel, both of 1%.
+      ["Clotrimazole 1% w/v", "Clotrimazole gel 1% w/w"],
+      ["Clotrimazole 1% w/v", "Clotrimazole cream"],
+    ]),
+  )("is another form: %s / %s", (a, b) => expect(productDifference(a, b)).toBe("form"));
+
+  it("knows a chrono tablet as slow release", () =>
+    expect(productDifference("Encorate Chrono 300", "Encorate 300")).toBe("kind"));
+});
+
+describe("the strength typed with a name", () => {
+  const found = (text: string) => findMedicineMentions(text).map((m) => m.name);
+  it.each([
+    // Two strengths of a combination, and what an insulin is mixed of.
+    ["Janumet 50/500", "Janumet 50/500"],
+    ["took Janumet 50/1000 twice daily", "Janumet 50/1000"],
+    ["Telma-AM 40/5", "Telma-AM 40/5"],
+    ["Telma AM 40/5 mg OD", "Telma AM 40/5 mg"],
+    ["Telma AM 40 mg/5 mg OD", "Telma AM 40 mg/5 mg"],
+    ["Olmezest AM 20/5", "Olmezest AM 20/5"],
+    ["Losar H 50/12.5", "Losar H 50/12.5"],
+    ["Glycomet GP 1/500", "Glycomet GP 1/500"],
+    ["Seroflo 250/50", "Seroflo 250/50"],
+    ["Mixtard 30/70 10 units before food", "Mixtard 30/70"],
+    // Parts of a milligram, and one digit where the medicine comes in that strength.
+    ["Alprax 0.25 at night", "Alprax 0.25"],
+    ["Alprazolam .25", "Alprazolam .25"],
+    ["Nebicard 2.5", "Nebicard 2.5"],
+    ["Carvedilol 3.125 BD", "Carvedilol 3.125"],
+    ["Eltroxin 12.5", "Eltroxin 12.5"],
+    ["Amlong 5", "Amlong 5"],
+    ["Amlodipine 5 for BP", "Amlodipine 5"],
+    ["Stamlo 5 once daily", "Stamlo 5"],
+    ["Warfarin 2", "Warfarin 2"],
+    ["Ondem 4", "Ondem 4"],
+    ["Medrol 8", "Medrol 8"],
+    ["Tab Zorvix 5 OD", "Tab Zorvix 5"],
+    ["T. Zorvix 2.5 OD", "T. Zorvix 2.5"],
+    // Thousands and lakhs.
+    ["Calcirol 60K", "Calcirol 60K"],
+    ["Uprise D3 60K weekly", "Uprise D3 60K"],
+    ["Inj Zorvix 12 lakh units IM", "Inj Zorvix 12 lakh units"],
+    // After the form.
+    ["Dolo tablet 650", "Dolo tablet 650"],
+    ["Telma tablet 40", "Telma tablet 40"],
+    ["Omez capsule 20", "Omez capsule 20"],
+    ["Foracort Rotacaps 200", "Foracort Rotacaps 200"],
+    ["Amoxicillin capsule 500 mg TDS", "Amoxicillin capsule 500 mg"],
+    ["Avamys Nasal Spray 27.5 mcg", "Avamys Nasal Spray 27.5 mcg"],
+    ["Moxifloxacin eye drops 0.5% 1 drop", "Moxifloxacin eye drops 0.5%"],
+    // With what it is in: "120 mg/5 ml" and "120 mg/ml" are two products.
+    ["Syp Calpol 250 mg/5 ml TDS", "Syp Calpol 250 mg/5 ml"],
+    ["Calpol 120 mg per 5 ml", "Calpol 120 mg per 5 ml"],
+    ["Zorvix syrup 125 mg/5 ml BD", "Zorvix syrup 125 mg/5 ml"],
+    ["Budecort Respules 0.5 mg/2 ml", "Budecort Respules 0.5 mg/2 ml"],
+    ["Lantus 100 IU/ml 10 units HS", "Lantus 100 IU/ml"],
+    ["Asthalin 100 mcg/puff 2 puffs", "Asthalin 100 mcg/puff"],
+  ])("is kept: %s", (text, name) => expect(found(text)).toEqual([name]));
+
+  it.each([
+    // Dates and times.
+    ["took crocin 10/12/2026", "crocin"],
+    ["crocin 10/12", "crocin"],
+    ["Pan D 10/12/26", "Pan D"],
+    ["Telma AM 10/12", "Telma AM"],
+    ["Dolo 10.12.2026", "Dolo"],
+    ["Dolo 8.30", "Dolo"],
+    ["Amlong 5/12/2026", "Amlong"],
+    ["Amlong 5th day", "Amlong"],
+    ["Dolo tablet 10/12", "Dolo tablet"],
+    // How many, how often and how long.
+    ["took crocin 2 daily", "crocin"],
+    ["Dolo 1 od", "Dolo"],
+    ["Dolo 2 tablets", "Dolo"],
+    ["Amlong 5 tablets", "Amlong"],
+    ["Warfarin 1 tab OD", "Warfarin"],
+    ["Dolo tablets 10", "Dolo tablets"],
+    ["Dolo 1/2 tablet", "Dolo"],
+    ["Amlodipine 5 days", "Amlodipine"],
+    ["Amlodipine 5-6 months", "Amlodipine"],
+    ["Warfarin 1-0-0", "Warfarin"],
+    ["Glimepiride 1-0-1", "Glimepiride"],
+    ["Ondem 4 times", "Ondem"],
+    ["Salbutamol inhaler 2 puffs", "Salbutamol inhaler"],
+    ["Insulin injection 10 units", "Insulin injection"],
+    // Readings and results.
+    ["Telma 130/80", "Telma"],
+    ["on Telma-H 150/90 mmHg", "Telma-H"],
+    ["Digoxin 2.1 ng/ml", "Digoxin"],
+    ["Digoxin 2.1", "Digoxin"],
+    ["Dolo 650 mg/day", "Dolo 650 mg"],
+    ["paracetamol 15 mg/kg", "paracetamol 15 mg"],
+    ["Warfarin INR 2.5", "Warfarin"],
+    ["Amlong 5 or 10 daily", "Amlong"],
+  ])("is not taken from another number: %s", (text, name) => expect(found(text)).toEqual([name]));
+
+  it("is not the number of the next line of a list", () =>
+    expect(found("4. Amlong 5. Dolo 650 6. Pan 40")).toEqual(["Amlong", "Dolo 650", "Pan 40"]));
+});
+
+describe("what a pack says that the prescribed name does not", () => {
+  type Difference = ReturnType<typeof packDifference>;
+  it.each<[string, string, string | undefined, Difference]>([
+    // The names alone, whatever the brand.
+    ["Glycomet SR 500", "Obimet 500", "Metformin Hydrochloride Tablets 500 mg", "kind"],
+    ["Glycomet SR 500", "Obimet 500", undefined, "kind"],
+    ["Glycomet 500", "Glycomet SR 500", undefined, "kind"],
+    ["Glycomet 500", "Obimet SR 500", undefined, "kind"],
+    ["Ciplox eye drops", "Ciplox ear drops", undefined, "form"],
+    ["Ciplox eye drops", "Cifran ear drops", undefined, "form"],
+    ["Metoprolol tartrate 50 mg", "Metoprolol succinate 50 mg", undefined, "salt"],
+    // Strength and brand are told elsewhere.
+    ["Dolo 500", "Dolo 650", "Paracetamol Tablets IP 650 mg", null],
+    ["Crocin 500", "Calpol 500", "Paracetamol Tablets IP 500 mg", null],
+    // "Forte", "Plus" and "DS" are words of one brand: they do not compare with another.
+    ["Crocin DS", "Calpol", "Paracetamol Paediatric Oral Suspension IP 240 mg/5 ml", null],
+    ["Crocin DS", "Crocin", "Paracetamol Paediatric Oral Suspension IP 120 mg/5 ml", "kind"],
+  ])("compares the names: %s / %s + %s", (prescribed, name, composition, difference) => {
+    expect(packDifference(prescribed, { name, composition })).toBe(difference);
+  });
+
+  it.each<[string, string, string, Difference]>([
+    ["Paracetamol syrup", "Calpol", "Paracetamol Tablets IP 500 mg", "form"],
+    ["Paracetamol syrup", "Calpol", "Paracetamol Paediatric Oral Suspension IP 250 mg/5 ml", null],
+    ["Paracetamol tablet", "Calpol suspension", "Paracetamol Tablets IP 500 mg", "form"],
+    ["Ciprofloxacin ear drops", "Ciplox", "Ciprofloxacin Eye Drops IP 0.3% w/v", "form"],
+    ["Ciprofloxacin ear drops", "Ciplox drops", "Ciprofloxacin Eye Drops IP 0.3% w/v", "form"],
+    ["Ciprofloxacin ear drops", "Ciplox", "Ciprofloxacin Eye/Ear Drops IP 0.3% w/v", null],
+    ["Clotrimazole cream", "Candid", "Clotrimazole Gel 1% w/w", "form"],
+    // A tablet of 500 mg is not the eye drops; the number of a spray is in micrograms.
+    ["Ciplox 500", "Ciplox", "Ciprofloxacin Eye Drops IP 0.3% w/v", "form"],
+    ["Avamys 27.5", "Avamys 27.5", "Fluticasone Furoate Nasal Spray 27.5 mcg", null],
+    ["Fluticasone nasal spray", "Avamys 27.5", "Fluticasone Furoate Nasal Spray 27.5 mcg", null],
+    // What one unit is, and not what is inside it.
+    ["Omeprazole capsule", "Omez", "Each capsule contains: Omeprazole IP (as enteric coated granules) 20 mg", null],
+    ["Omeprazole capsule", "Omez", "Omeprazole Capsules IP 20 mg (as enteric coated granules)", null],
+    ["Omeprazole capsule", "Omez", "Each capsule contains: Omeprazole IP enteric coated granules 20 mg", null],
+    ["Omeprazole capsule", "Omez IV", "Each vial contains Omeprazole Sodium 40 mg as lyophilised powder", "form"],
+    // The words of other labels.
+    [
+      "Moxifloxacin eye drops",
+      "Moxicip",
+      "Moxifloxacin 5 mg, Benzalkonium chloride 0.01%, Water for injection q.s.",
+      null,
+    ],
+    ["Prednisolone eye drops", "Predmet", "Prednisolone Acetate Ophthalmic Suspension USP 1% w/v", null],
+    ["Prednisolone ear drops", "Predmet", "Prednisolone Acetate Ophthalmic Suspension USP 1% w/v", "form"],
+    ["Aciclovir eye ointment", "Zovirax", "Aciclovir Ophthalmic Ointment 3% w/w", null],
+    [
+      "Medroxyprogesterone inj",
+      "Depo-Provera",
+      "Medroxyprogesterone Acetate Injectable Suspension USP 150 mg/ml",
+      null,
+    ],
+    ["Medroxyprogesterone tablet", "Provera", "Medroxyprogesterone Acetate Suspension for Injection 150 mg/ml", "form"],
+    ["Budecort inhaler 200", "Budecort 200", "Budesonide Inhalation IP 200 mcg per puff", null],
+    ["Budesonide respules 0.5 mg", "Budecort", "Budesonide Nebuliser Suspension BP 0.5 mg/2 ml", null],
+    ["Mometasone nasal spray", "Nasonex", "Mometasone Furoate Aqueous Nasal Suspension 50 mcg", null],
+    // What is breathed in comes in capsules too.
+    [
+      "Foracort rotacaps",
+      "Foracort Rotacaps 200",
+      "Powder for Inhalation. Each capsule contains Budesonide 200 mcg",
+      null,
+    ],
+    ["Foracort rotacaps", "Foracort 200", "Powder for Inhalation. Each capsule contains Budesonide 200 mcg", null],
+    ["Budesonide capsule", "Foracort 200", "Powder for Inhalation. Each capsule contains Budesonide 200 mcg", "form"],
+    // The name of the pack fits, and its composition says another: the pack contradicts itself.
+    ["Paracetamol 500 mg tablet", "Paracetamol 500 mg tablet", "Paracetamol Oral Suspension 250 mg/5 ml", "form"],
+    ["Ciplox eye drops", "Ciplox eye drops", "Ciprofloxacin Ear Drops IP 0.3% w/v", "form"],
+    ["Clotrimazole cream", "Candid cream", "Clotrimazole Gel 1% w/w", "form"],
+    ["Omeprazole capsule", "Omez capsule", "Omeprazole IP (as enteric coated granules) 20 mg", null],
+    ["Omeprazole capsule", "Omez capsule", "Omeprazole gastro-resistant granules 20 mg", null],
+    ["Inj. Pantoprazole 40 mg", "Pan 40 injection", "Pantoprazole Sodium freeze-dried powder 40 mg", null],
+    ["Paracetamol drops", "Calpol drops", "Paracetamol Paediatric Oral Suspension IP 100 mg/ml", null],
+    // Drops for a child are sold as a suspension.
+    ["Paracetamol drops", "Calpol", "Paracetamol Paediatric Oral Suspension IP 100 mg/ml", null],
+    ["Paracetamol 500 mg", "Calpol", "Paracetamol 500 mg", null],
+  ])("takes the form from the composition: %s / %s + %s", (prescribed, name, composition, difference) => {
+    expect(packDifference(prescribed, { name, composition })).toBe(difference);
+  });
+
+  it.each<[string, string, string, Difference]>([
+    ["Metoprolol XR 50", "Metolar XR 50", "Metoprolol Succinate Tablets 50 mg", null],
+    ["Metoprolol XR 50", "Seloken 50", "Metoprolol Succinate Extended Release Tablets 50 mg", null],
+    ["Seloken 50", "Seloken 50", "Metoprolol Succinate Extended Release Tablets 50 mg", null],
+    ["Seloken XL 50", "Seloken 50", "Metoprolol Succinate Tablets 50 mg", "kind"],
+    ["Inj. Amphotericin B 50 mg", "Ambisome", "Liposomal Amphotericin B 50 mg", "kind"],
+    ["Inj. Amphotercin B 50 mg", "Ambisome", "Liposomal Amphotericin B 50 mg", "kind"],
+    ["Inj. Liposomal Amphotericin B 50 mg", "Ambisome", "Liposomal Amphotericin B 50 mg", null],
+    ["Inj. Liposomal Amphotericin B 50 mg", "Fungizone", "Amphotericin B 50 mg", "kind"],
+    ["Taxim-O 200", "Zifi 200", "Cefixime Dispersible Tablets 200 mg", null],
+    ["Taxim-O (Cefixime) 200", "Zifi 200", "Cefixime Dispersible Tablets 200 mg", null],
+    ["Cefixime 200", "Zifi 200", "Cefixime Dispersible Tablets 200 mg", "kind"],
+    ["Cefixime 200", "Zifi 200", "Cefixime Tablets IP 200 mg", null],
+    ["Metoprolol 50", "Metoprolol 50", "Metoprolol Succinate Extended Release Tablets 50 mg", "kind"],
+    ["Ondansetron 4 mg", "Emeset 4", "Ondansetron Orally Disintegrating Tablets IP 4 mg", "kind"],
+    ["Ondansetron MD 4 mg", "Emeset 4", "Ondansetron Orally Disintegrating Tablets IP 4 mg", null],
+    ["Vomistop 4", "Emeset 4", "Ondansetron Orally Disintegrating Tablets IP 4 mg", null],
+    // DSR is domperidone in slow release.
+    ["Pantoprazole DSR", "Pan D", "Pantoprazole 40 mg + Domperidone (sustained release) 30 mg", null],
+    ["Pan DSR", "Pantocid DSR", "Pantoprazole and Domperidone Prolonged-release Capsules IP", null],
+    // For children is a strength, which is compared elsewhere.
+    ["Paracetamol syrup", "Calpol", "Paracetamol Paediatric Oral Suspension IP 120 mg/5 ml", null],
+    // A name in no list of ours.
+    ["Zorvix 50", "Zorvix 50", "Zorvixamab Prolonged Release Tablets 50 mg", null],
+    ["Qeltrazine 50", "Zorvix 50", "Qeltrazine Prolonged Release Tablets 50 mg", "kind"],
+  ])("takes the kind from name and composition together: %s / %s + %s", (prescribed, name, composition, difference) => {
+    expect(packDifference(prescribed, { name, composition })).toBe(difference);
+  });
+
+  it.each<[string, string, string, Difference]>([
+    ["Metoprolol tartrate 50 mg", "Betaloc 50", "Metoprolol Succinate Tablets 50 mg", "salt"],
+    ["Metoprolol tartrate 50 mg", "Betaloc 50", "Metoprolol Tartrate Tablets IP 50 mg", null],
+    ["Metoprolol 50 mg", "Betaloc 50", "Metoprolol Tartrate Tablets IP 50 mg", null],
+    // The name of the pack fits, and its composition says another: the pack contradicts itself.
+    ["Metoprolol tartrate 50 mg", "Metoprolol tartrate 50 mg", "Metoprolol Succinate 50 mg", "salt"],
+    ["Metoprolol tartrate 50 mg", "Metoprolol tartrate 50 mg", "Metoprolol Tartrate Tablets IP 50 mg", null],
+    // What the amount is equal to is not what is in it.
+    ["Metoprolol tartrate 50 mg", "Starpress", "Metoprolol Succinate 47.5 mg eq. to Metoprolol Tartrate 50 mg", "salt"],
+    ["Amlodipine besylate 5 mg", "Amlong", "Amlodipine Besilate IP equivalent to Amlodipine 5 mg", null],
+    // Each ingredient with its own salt.
+    ["Amlodipine besylate + Losartan", "Losar A", "Losartan Potassium 50 mg + Amlodipine 5 mg", null],
+    ["Diclofenac sodium + Paracetamol", "Dynapar", "Paracetamol 325 mg, Diclofenac Potassium 50 mg", "salt"],
+    ["Diclofenac sodium + Paracetamol", "Dynapar", "Diclofenac Potassium 50 mg Paracetamol 325 mg", "salt"],
+    [
+      "Diclofenac potassium 50 mg",
+      "Voveran",
+      "Diclofenac Potassium 50 mg, Colour: Titanium Dioxide, Sodium benzoate",
+      null,
+    ],
+    ["Diclofenac potassium 50 mg", "Voveran", "Diclofenac Sodium 50 mg, Potassium sorbate q.s.", "salt"],
+  ])("takes the salt from the composition: %s / %s + %s", (prescribed, name, composition, difference) => {
+    expect(packDifference(prescribed, { name, composition })).toBe(difference);
+  });
+
+  it("finds without a composition what the names alone tell", () => {
+    const names = [
+      ...[
+        "Dolo 650",
+        "Dolo 500",
+        "Crocin DS",
+        "Crocin",
+        "Paracetamol syrup",
+        "Paracetamol 500 mg tablet",
+        "Calpol Plus",
+      ],
+      ...[
+        "Metoprolol tartrate 50 mg",
+        "Metoprolol succinate 50 mg",
+        "Seloken XL 50",
+        "Metoprolol + Amlodipine besylate",
+      ],
+      ...["Ciplox eye drops", "Ciplox 500", "Diclofenac gel", "Diclofenac potassium", "Pan DSR", "Pantoprazole SR"],
+      ...["Avamys 27.5", "Avamys nasal spray", "Zorvix", "Zorvix Forte", "Inj. Liposomal Amphotericin B"],
+    ];
+    for (const a of names)
+      for (const b of names) {
+        const known = productDifference(a, b);
+        const found = packDifference(a, { name: b });
+        expect(packDifference(a, { name: b, composition: " " })).toBe(found);
+        if (known !== "brand") expect([a, b, found]).toEqual([a, b, known === "strength" ? null : known]);
+      }
+  });
+});
+
+describe("the strength written in a name", () => {
+  it.each([
+    ["Cholecalciferol 60,000 IU", "60000 iu"],
+    ["Benzylpenicillin 10,00,000 units", "1000000 units"],
+    ["Heparin 5,000 IU/ml", "5000 iu/ml"],
+    ["Paracetamol 500 mg", "500 mg"],
+    ["Digoxin 0,125 mg", "0.125 mg"],
+    ["Digoxin 0,25 mg", "0.25 mg"],
+    ["Warfarin 2,5 mg", "2.5 mg"],
+  ])("%s: %s", (name, strength) => {
+    expect(strengthOf(name)).toBe(strength);
+  });
+  it("is one medicine whether the hour of a patch is written out or not", () => {
+    expect(sameMedicine("Fentanyl patch 25 mcg/hr", "Fentanyl patch 25 mcg/hour")).toBe(true);
+    expect(sameMedicine("Fentanyl patch 25 mcg/h", "Fentanyl patch 25 mcg/hour")).toBe(true);
   });
 });
 
@@ -105,6 +647,45 @@ describe("recognising the same medicine", () => {
       "Amoxicillin 500 mg capsule",
     );
   });
+});
+
+describe("what a tablet or capsule is covered with is no part of its name", () => {
+  // The box says "film coated tablets", the strip in it only "tablets".
+  it.each([
+    "Testora 250 mg film coated tablets",
+    "Testora 250 mg film-coated tablet",
+    "Testora 250 mg tablets (film coated)",
+    "Testora Film Coated Tablets IP 250 mg",
+    "Testora 250 mg F.C. tablets",
+    "Testora 250 mg sugar coated tablets",
+    "Testora 250 mg coated tablets",
+    "Testora 250 mg uncoated tablets",
+    "Testora 250 mg scored tablets",
+    "Testora 250 mg bilayered tablets",
+    "Testora 250 mg caplets",
+  ])("a tablet: %s", (name) => {
+    expect(compareMedicines("Testora 250 mg tablet", name)).toBe("SAME");
+    expect(productDifference("Testora 250 mg tablet", name)).toBeNull();
+  });
+
+  it.each(["Testora 250 mg hard gelatin capsules", "Testora 250 mg soft gelatin capsule", "Testora 250 mg softgels"])(
+    "a capsule: %s",
+    (name) => {
+      expect(compareMedicines("Testora 250 mg capsule", name)).toBe("SAME");
+      expect(productDifference("Testora 250 mg capsule", name)).toBeNull();
+      expect(productDifference("Testora 250 mg tablet", name)).toBe("form");
+    },
+  );
+
+  it.each(["Testora 250 mg enteric coated tablets", "Testora 250 mg gastro-resistant tablets"])(
+    "given off elsewhere, so still asked about: %s",
+    (name) => expect(compareMedicines("Testora 250 mg tablet", name)).toBe("SIMILAR"),
+  );
+
+  it.each(["Softovac powder", "Coatedin 5 mg", "Hardex 10 mg", "Scoredol 5 mg", "Testora sugar free syrup"])(
+    "leaves names that only begin like it: %s",
+    (name) => expect(medicineKey(name)).toContain(name.toLowerCase().split(" ")[0]),
+  );
 });
 
 describe("routes from dosage forms", () => {
@@ -285,6 +866,163 @@ describe("medicine identity and prescription shorthand", () => {
       { name: "Inj. Avil", dose: "1 amp", route: "IM", frequency: "stat" },
       { name: "T. Cetrizine 10mg", dose: "10mg", frequency: "HS" },
     ]);
+  });
+
+  it.each([
+    ["Tab Digoxin 0,125 mg once daily", "Tab Digoxin 0,125 mg", "0,125 mg"],
+    ["Tab Digoxin 0,25 mg OD", "Tab Digoxin 0,25 mg", "0,25 mg"],
+    ["Tab Digoxin .25 mg OD", "Tab Digoxin .25 mg", ".25 mg"],
+    ["Tab Warfarin 2,5 mg HS", "Tab Warfarin 2,5 mg", "2,5 mg"],
+    ["Tab Warfarin 2.5 mg HS", "Tab Warfarin 2.5 mg", "2.5 mg"],
+    ["Inj Heparin 5,000 IU SC", "Inj Heparin 5,000 IU", "5,000 IU"],
+    ["Inj Benzylpenicillin 10,00,000 units IM", "Inj Benzylpenicillin 10,00,000 units", "10,00,000 units"],
+    ["Inj Benzylpenicillin 1,200,000 units IM", "Inj Benzylpenicillin 1,200,000 units", "1,200,000 units"],
+    ["T. Dolo 650 1/2 tab BD", "T. Dolo 650", "1/2 tab"],
+    ["T. Dolo 650 1 1/2 tab BD", "T. Dolo 650", "1 1/2 tab"],
+    ["T. Dolo 650 \u00bd tab BD", "T. Dolo 650", "\u00bd tab"],
+    ["T. Dolo 650 1-2 tabs SOS", "T. Dolo 650", "1-2 tabs"],
+    ["Syp. Flutifer 5 to 10 ml BD", "Syp. Flutifer", "5 to 10 ml"],
+    ["Tab. Pan-40 mg OD", "Tab. Pan-40 mg", "40 mg"],
+    ["T. Dolo 650,2 tabs", "T. Dolo 650", undefined],
+    ["Tab. Pan 40,1 tab BD", "Tab. Pan 40", undefined],
+    ["Tab. Telma 40/12.5 mg OD", "Tab. Telma 40/12.5 mg", undefined],
+    ["Syp Calpol 250 mg/5 ml 7.5 ml TDS", "Syp Calpol 250 mg/5 ml", "7.5 ml"],
+    ["Tab. Metolar 25 mg 1-0-1", "Tab. Metolar 25 mg", "25 mg"],
+  ])("reads the whole amount of %s, never its last digits", (line, name, dose) => {
+    const [read] = prescriptionDetails(line);
+    expect(read?.dose).toBe(dose);
+    expect(findMedicineMentions(line).map((m) => m.name)).toEqual([name]);
+  });
+
+  // A part of an amount is another dose: half a tablet must never become two.
+  it.each([
+    ["T. Dolo 650 1 / 2 tablet BD", "1 / 2 tablet"],
+    ["T. Dolo 650 1/ 2 tablet BD", "1/ 2 tablet"],
+    ["T. Dolo 650 1 1 / 2 tablet BD", "1 1 / 2 tablet"],
+    ["T. Digoxin 1 / 4 tab OD", "1 / 4 tab"],
+    ["T. Digoxin 3 / 4 tab OD", "3 / 4 tab"],
+    ["T. Pan 40 1/2 tab OD", "1/2 tab"],
+    ["T. Amlodipine 5 mg 1/2 tab OD", "1/2 tab"],
+    ["T. Dolo 650 1 \u00bd tab BD", "1 \u00bd tab"],
+    ["T. Dolo 650 1 - 2 tabs SOS", "1 - 2 tabs"],
+    ["T. Dolo 650 1 or 2 tabs SOS", "1 or 2 tabs"],
+    ["T Dolo 650 0.5 - 1 tab SOS", "0.5 - 1 tab"],
+    ["Inj Insulin 10 - 12 units SC", "10 - 12 units"],
+    ["Inj Insulin 10-12 units SC", "10-12 units"],
+    ["Syp. Flutifer 7 1/2 ml BD", "7 1/2 ml"],
+    ["T. Dolo 650 mg 1 and 1/2 tab BD", "1 and 1/2 tab"],
+    ["T. Dolo 650 mg one and a half tab BD", "one and a half tab"],
+    ["T. Dolo 650 mg half tab BD", "half tab"],
+    ["T. Dolo 650 mg two tabs BD", "two tabs"],
+    ["T. Dolo 650 mg half to 1 tab SOS", "half to 1 tab"],
+    // A dash between the strength and the dose is no range.
+    ["T. Dolo 650 - 1 tab BD", "1 tab"],
+    ["T. Dolo 650 - 1/2 tab BD", "1/2 tab"],
+    ["T. Cetrizine 10 mg - 1 tab HS", "1 tab"],
+    ["T. Lasix 12.5 - 1 tab OD", "1 tab"],
+    ["T. Amlong 5 - 1 tab OD", "1 tab"],
+    ["Cap. Vitamin D3 60000 - 1 cap weekly", "1 cap"],
+    ["T. Wysolone 5 - 4 tabs OD", "4 tabs"],
+    ["Syp. Calpol 250 - 5 ml TDS", "5 ml"],
+    ["Inj. Mixtard 30 - 10 units SC BD", "10 units"],
+    ["Inj. Humalog Mix 25 - 12 units SC BD", "12 units"],
+    ["Syp. Flutifer 5 ml or 1 tsp OD", "5 ml"],
+    ["T. Dolo 650 mg - 1 - 2 tabs SOS", "1 - 2 tabs"],
+    ["T. Dolo 650 mg 1 tab - one tab BD", "1 tab"],
+    // How strong a syrup is, is not how much of it is given.
+    ["Syp Calpol 250 mg/5 ml 7.5 ml TDS", "7.5 ml"],
+    ["Syp Calpol 250 mg / 5 ml 7.5 ml TDS", "7.5 ml"],
+    ["Syp Calpol 250 mg per 5 ml 7.5 ml TDS", "7.5 ml"],
+    ["Syp Calpol 250/5 ml 7.5 ml TDS", "7.5 ml"],
+    ["T. Wysolone 10 mg 2-1-1 tab", "10 mg"],
+    // Nor is the strength of each part of a combination.
+    ["Tab. Telma 40/12.5 mg 1 tab OD", "1 tab"],
+    ["Tab. Telma 40 / 12.5 mg 1/2 tab OD", "1/2 tab"],
+    ["Tab. Telma 40/5 1/2 tab OD", "1/2 tab"],
+    ["Tab. Telma 40/5 1 tab OD", "1 tab"],
+    ["Tab. Telma 40/12.5 mg 1 1/2 tab OD", "1 1/2 tab"],
+    ["Tab. Telma 40 mg/12.5 mg 1 tab OD", "1 tab"],
+    ["Inj. Mixtard 30/70 20 units SC BD", "20 units"],
+    // The same amount in the morning and at night.
+    ["Inj. Insulin 10 units - 0 - 10 units SC", "10 units"],
+    ["T. Dolo 650 1 tab - 0 - 1 tab", "1 tab"],
+    ["T. Dolo 650 1 tab - 1 tab - 1 tab", "1 tab"],
+    // What it is mixed with, and the most that may be taken, are no dose.
+    ["Inj Vancomycin 1 gm in 100 ml NS over 1 hr BD", "1 gm"],
+    ["T. Dispirin 1 tab in 50 ml water OD", "1 tab"],
+    ["Tab Dolo 650mg SOS (max 3 tabs/day)", "650mg"],
+    ["Tab Dolo 650 mg SOS, upto 4 tabs/day", "650 mg"],
+    ["Tab Dolo 650 mg 1 tab SOS (maximum 4 tabs/day)", "1 tab"],
+  ])("reads the whole dose of %s", (line, dose) => {
+    expect(prescriptionDetails(line)[0]?.dose).toBe(dose);
+  });
+
+  it.each([
+    "T. Dolo 650 mg 12 and a half tab BD",
+    "T. Dolo 650 mg four to 2 tabs SOS",
+    "T. Dolo 650 mg 2 x 1 tab BD",
+    "Syp. Flutifer 10 1/2 ml BD",
+    // Half a tablet of 5 mg, or five and a half tablets.
+    "T. Amlodipine 5 1/2 tab OD",
+    "T. Amlodipine 5 1 / 2 tab OD",
+    "T. Glimepiride 1 1/2 tab OD",
+    "T. Dolo 650 mg 11/2 tab BD",
+    "Tab. Telma 40 / 12.5 mg OD",
+    "Tab. Telma 40 mg/12.5 mg OD",
+    "Tab Augmentin 500 / 125 mg BD",
+    "Tab Aldactone 25 / 50 mg OD",
+    "Syp Ibugesic 100 mg / 5 ml TDS",
+    "Syp Ibugesic 100 mg/5 ml TDS",
+    "Syp Calpol 15 mg/kg TDS",
+    // Another amount at another time of the day.
+    "Inj. Insulin 10 units - 0 - 8 units SC BD",
+    "Inj. Insulin 10 units - 8 units SC BD",
+    "Inj. Insulin 10 units - 4 - 10 units SC BD",
+    "Inj. Insulin 10 units - 10 units - 8 units SC BD",
+    "Inj. Insulin 10/12 units SC BD",
+    "Inj. Insulin 10 - 6 units SC BD",
+    "Inj. Insulin 30 - 10 units SC BD",
+    "Inj. Mixtard 12 - 8 units SC BD",
+    "T. Wysolone 40 - 20 mg OD",
+    "T. Wysolone 10 - 5 mg OD",
+    "T. Folitrax 10 - 6 tabs weekly BD",
+    "Syp. Flutifer 10 - 5 ml BD",
+    // Take it or do not: no dose either.
+    "T. Dolo 650 mg 1 tab or 0 tabs BD",
+    "T. Dolo 650 mg 1 tablet or 0 tablets BD",
+    "Inj. Insulin 10 units to 0 units SC BD",
+    "T. Zorvix 2 - 1 tab OD",
+    "T. Zorvix 5 mg 2 - 1 tabs OD",
+    "T. Wysolone 10 mg 5 - 1 tab OD",
+    "T. Dolo 650 mg 1-2 tabs - 1 tab BD",
+    "T. Dolo 650 mg 1 tab - 1/2 tab BD",
+    "T. Dolo 650 mg 1 tab or two tabs BD",
+    "T. Dolo 650 mg 2 tabs - 1 tab BD",
+    "T. Zorvix 5 mg to 10 mcg OD",
+    "T. Zorvix 5 mg - 5 mcg OD",
+    "Syp. Flutifer 5 ml or 1 sachet OD",
+    "Tab. Wysolone 5 mg to 10 mg OD",
+    "Syp. Flutifer 5 ml to 10 ml BD",
+  ])("gives no dose where it cannot be read whole: %s", (line) => {
+    const [read] = prescriptionDetails(line);
+    expect(read?.dose).toBeUndefined();
+    expect(read?.frequency).toBeDefined();
+  });
+
+  // How fast a patch or a drip gives it is how strong it is, not how much of it was given.
+  it.each([
+    ["Fentanyl patch 25 mcg/hour stat", undefined],
+    ["Fentanyl patch 25 mcg/hr stat", undefined],
+    ["Fentanyl patch 25 mcg per hour stat", undefined],
+    ["Fentanyl patch 25 mcg / h stat", undefined],
+    ["Fentanyl patch 25 mcg/hour 1 patch stat", undefined],
+    ["Inj. Noradrenaline 5 mcg/min IV stat", undefined],
+    ["Inj. Heparin 1000 units/hour IV 5000 units stat", "5000 units"],
+    ["T. Metformin 500 mg/day stat", "500 mg"],
+  ])("does not take the rate in %s for a dose", (line, dose) => {
+    const [read] = prescriptionDetails(line);
+    expect(read?.dose).toBe(dose);
+    expect(read?.frequency).toBe("stat");
   });
 
   it("accepts any medicine, listed or not, and keeps its name exactly as written", () => {

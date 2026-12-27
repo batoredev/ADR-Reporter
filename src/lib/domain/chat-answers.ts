@@ -1,11 +1,29 @@
 // Fixed rules for the reporter's answers in the assistant. What these rules can read in full is never sent to the AI:
 // it is exact, immediate, and cannot change a typed date or move a medicine to another part of the form.
-import { parseIndianDate, parsePackDate, monthYearOnly, resolveRelativeDate, type DateAnchors } from "./clinical-text";
-import { findMedicineMentions, normalizeRoute, sameMedicine } from "./medicines";
-import { FIELD_OPTIONS } from "./report-chat";
+import { closeFractions, WHOLE_AMOUNT } from "./amounts";
+import {
+  parseIndianDate,
+  parsePackDate,
+  monthYearOnly,
+  plainDateWords,
+  resolveRelativeDate,
+  type DateAnchors,
+} from "./clinical-text";
+import {
+  findMedicineMentions,
+  frequencyCode,
+  normalizeRoute,
+  NOT_NAMES,
+  sameMedicine,
+  slipDistance,
+} from "./medicines";
+import { isRecognised } from "./pack-groups";
+import { equivalentValues, FIELD_OPTIONS } from "./report-chat";
+import { onlyIllness } from "./short-forms";
 
+// Not the strength of a combination ("20/5/12.5 mg").
 const DATE =
-  "(?:\\d{4}-\\d{2}-\\d{2}|\\d{1,2}[/.-]\\d{1,2}[/.-](?:\\d{4}|\\d{2})|\\d{1,2}(?:st|nd|rd|th)?\\s+(?:of\\s+)?[a-z]{3,9}\\.?,?\\s+\\d{4})(?![\\d/])";
+  "(?:\\d{4}-\\d{2}-\\d{2}|\\d{1,2}[/.-]\\d{1,2}[/.-](?:\\d{4}|\\d{2})|\\d{1,2}(?:st|nd|rd|th)?\\s+(?:of\\s+)?[a-z]{3,9}\\.?,?\\s+\\d{4})(?![\\d/]|\\.\\d|\\s*(?:%|(?:mg|mcg|gm?|ml|iu|units?)\\b))";
 
 const readDate = (text: string) => parseIndianDate(text.replace(/\bof\s+/i, "").replace(/([a-z])\./gi, "$1"));
 
@@ -42,10 +60,22 @@ export function writtenDate(field: string, quote: string, value: string): string
 const DATE_WORD =
   /^(?:\d+|\d+(?:st|nd|rd|th|am|pm|hrs?|days?|d|weeks?|wks?)|on|in|at|of|the|a|an|and a half|this|it|is|was|about|around|approx\w*|roughly|nearly|almost|from|since|for|by|start(?:ed|ing)?|noticed|seen|began|developed|last|past|ago|back|few|couple|several|half|one|two|three|four|five|six|seven|eight|nine|ten|first|second|third|fourth|early|mid|middle|late|beginning|end|minutes?|mins?|hours?|hrs?|days?|weeks?|wks?|months?|years?|today|yest\w*day|yday|day|before|morning|afternoon|evening|night|noon|midnight|am|pm|o'?clock|(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)(?:uary|ruary|ch|il|ust|ember|tember|ober)?|(?:sun|mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?)(?:day)?)$/i;
 export const onlyDateWords = (text: string) =>
-  text
+  plainDateWords(text)
     .split(/[\s,.;:/()~-]+/)
     .filter(Boolean)
     .every((word) => DATE_WORD.test(word));
+
+const MONTH_NAMED = /[\s.,](?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/i;
+/** What to say when the words give a date that cannot be used: "31/02/2026", or "last mon". Null when nothing is wrong. */
+export function dateDoubt(text: string): string | null {
+  if (/\b(?:last|past)\s+mon\b/i.test(text)) return "Last Monday or last month? Type the date, or say which it was.";
+  if (/\b(?:since|from)\s+2day\b(?!\s*(?:ago|earlier|ba?ck|bk|before|b4)\b)/i.test(text))
+    return "Did it start today or 2 days ago? Type the date, or say which it was.";
+  const wrong = [...text.matchAll(new RegExp(`(?<![\\d/.])${DATE}`, "gi"))]
+    .map(([date]) => date)
+    .find((date) => (/^[\d/.-]+$/.test(date) || MONTH_NAMED.test(date)) && !readDate(date));
+  return wrong ? `“${wrong}” is not a date in the calendar. Type the date as day/month/year.` : null;
+}
 
 // How a date phrase begins, and a "since" that comes later in it: then the words before "since" are not the date.
 const DATE_START =
@@ -75,7 +105,7 @@ export function dateAtEnd(
 ): { at: number; date: string; approximate: boolean } | null {
   // The first place where everything that follows is the date.
   for (const gap of text.matchAll(/\s*,\s*|\s+/g)) {
-    const when = text.slice(gap.index + gap[0].length);
+    const when = plainDateWords(text.slice(gap.index + gap[0].length));
     // "Over back since yesterday", "at night since 3 days": the place or the time of day comes before the date.
     if (!onlyDateWords(when) || !DATE_START.test(when) || LATER_SINCE.test(when)) continue;
     // "for 2 weeks" says how long it has lasted: it began about 2 weeks ago.
@@ -148,7 +178,7 @@ export interface DetailReading {
 
 const COUNT_WORDS = "half|one|two|three|four|five|six|seven|eight|nine|ten|a|an|few|several|some|many";
 const DOSE = new RegExp(
-  `(?<![\\d/.-])(?:(?:\\d+/)?\\d+(?:\\.\\d+)?|half(?:\\s+an?)?|one|two|three)\\s*(?:mg|mcg|gm?|ml|units?|iu|tabs?|tablets?|caps?|capsules?|sprays?|puffs?|drops?|amp(?:oule)?s?|vials?|sachets?)\\b(?!\\s*/)`,
+  `${WHOLE_AMOUNT}\\s*(?:mg|mcg|gm?|ml|units?|iu|tabs?|tablets?|caps?|capsules?|sprays?|puffs?|drops?|amp(?:oule)?s?|vials?|sachets?)\\b(?!\\s*/)`,
   "i",
 );
 export const ROUTE =
@@ -228,7 +258,8 @@ export function medicineDetails(
     if (date) take("stopDate", stop, date.date, date.approximate);
   }
   take("frequency", rest.match(FREQUENCY));
-  take("dose", rest.match(DOSE));
+  const dose = rest.match(DOSE);
+  take("dose", dose, dose && closeFractions(dose[0]));
   const route = rest.match(ROUTE);
   take("route", route, route ? normalizeRoute(route[0]) : undefined);
   const reason = rest.match(REASON);
@@ -322,7 +353,11 @@ export function pressedLabel(field: string, content: string): string | null {
     if (content === "NOT_SERIOUS") return "Not serious";
     return FIELD_OPTIONS.seriousnessCriteria[content] ?? null;
   }
+  if (field === "died") return { YES: "Yes, the patient died", NO: "No, the patient did not die" }[content] ?? null;
+  if (field === "seriousCheck") return { SERIOUS: "Serious", NOT_SERIOUS: "Not serious" }[content] ?? null;
   if (field === "pair") return { SAME: "Same medicine", DIFFERENT: "Two different medicines" }[content] ?? null;
+  if (field === "taken") return content === "BOTH" ? "All of these were taken" : null;
+  if (field === "owner") return content === "NONE" ? "None of these" : null;
   if (field.startsWith("confirm") && content === "YES") return "Yes, that is right";
   // "YES" and "NO" can also be typed, and then answer only whether it was given again.
   if (field === "rechallenge" && /^(?:YES|NO)$/.test(content)) return null;
@@ -360,6 +395,13 @@ export function dayAnswered(
   const exact = parseIndianDate(text);
   if (exact) return { date: exact, approximate: false };
   if (!anchors) return null;
+  text = plainDateWords(text);
+  // "For 3 days": it began about 3 days ago.
+  if (field === "reactionStartDate")
+    text = text
+      .trim()
+      .replace(/^for\s+(?=\S+\s*[a-z]+\W*$)/i, "about ")
+      .replace(/^(about .*\w)\W*$/, "$1 ago");
   const ends = /^(?:reactionStopDate|stopDate|deathDate)$/.test(field);
   // "It started 2 days ago" does not say when it ended.
   if (ends && BEGAN.test(text.split(/\b(?:after|before|from|since|following|post)\b/i)[0])) return null;
@@ -445,9 +487,12 @@ export const madeNotExpiry = (quote: string) =>
 // The words around a typed name: "No, its Yees D", "the correct name is Yees D".
 const NAME_LEAD =
   /^(?:(?:no|nope|wrong|sorry|yes)(?![a-z-])[\s,.:;]*|(?:it|that|this)(?:\s+is|['’]?s)\s+|(?:the\s+)?(?:(?:correct|right|brand|medicine|drug|tablet|printed)\s+)*(?:name|spelling|brand|medicine|drug|tablet|capsule|syrup|injection|cream)(?:\s+is|['’]s)\s+)+/i;
-// Words of a sentence that gives no name: "not Yees D", "see the photo", "same as before", "both".
+// Words of a sentence that gives no name: "not Yees D", "see the photo", "same as before", "both", "it was stopped".
+// A date, but not the strength of a combination: "40/5/12.5", "50/12/5 mg".
+const DATE_IN_NAME =
+  /(?<![\d.])(?:(?:0?[1-9]|[12]\d|3[01])\s*[/.-]\s*(?:0?[1-9]|1[0-2])\s*[/.-]\s*(?:\d{4}|\d{2})|\d{4}-\d{1,2}-\d{1,2})(?!\d|\.\d|\s*(?:%|(?:mg|mcg|gm?|ml|iu|units?)\b))/i;
 const NOT_A_NAME =
-  /(?<![a-z-])(?:not|no|nor|none|never|but|or|either|both|all|any|same|see|check|look|ask|photo|image|picture|pic|clear|unclear|visible|readable|may\s*be|perhaps|think|guess|sure|which|these|them|before|above|below|given|taken|yesterday|today|other|another|first|second|last)(?![a-z-])|n['’]t\b|\?/i;
+  /(?<![a-z-])(?:not|no|nor|non|nil|none|never|but|or|either|both|all|any|same|see|check|look|ask|photo|image|picture|pic|clear|unclear|visible|readable|may\s*be|perhaps|think|guess|sure|which|these|them|before|above|below|given|taken|yesterday|today|other|another|first|second|last|was|were|is|are|has|had|have|been|stopped|started|continued|discontinued|withdrawn|took|takes|gave|since|until|because)(?![a-z-])|n['’]t\b|\?/i;
 // Forms and kinds of medicine: a name has something more.
 const KIND_ONLY =
   /^(?:the|an?|of|mg|mcg|ml|gm?|iu|tabs?|tablets?|caps?|capsules?|inj|injections?|syp|syrup|drops?|cream|gel|ointment|lotion|spray|inhaler|drip|iv|medicines?|drugs?|antibiotics?|painkillers?|steroids?|vaccines?)$/i;
@@ -459,27 +504,263 @@ export const onlyKind = (name: string) =>
     (word) => KIND_ONLY.test(word) || /^(?:none|these|them|some|any|other)$/i.test(word),
   );
 
+// Looks, packs, places, times and complaints: "the white tablet", "blue strip", "the one for fever".
+const DESCRIBING = new RegExp(
+  `^(?:${[
+    "white|yellow|pink|blue|green|orange|brown|black|gr[ae]y|purple|red|dark|light|colou?r(?:ed)?",
+    "small|large|big|little|tiny|long|short|round|oval|square|old|new|first|second|third|last|next|other|same",
+    "one|ones|two|three|this|that|these|those|which|for|from|with|and|or|in|on|at|to|by|after|before|when",
+    "i|we|he|she|they|it|his|her|their|my|our|patient|is|was|were|has|had|took|takes|taken|taking|used|gave|given|got|bought",
+    "strips?|packs?|packets?|box(?:es)?|bottles?|tubes?|foils?|sachets?|vials?|left|right|top|bottom|middle|side|photo|picture",
+    "fever|pain|ache|headache|cough|cold|infection|allergy|rash|itching|vomiting|diarrh?oea|acidity|gas|sugar|diabetes|bp",
+    "pressure|stomach|throat|ears?|eyes?|skin|heart|sleep(?:ing)?|doctor|hospital|chemist|pharmacy|shop",
+    "morning|evening|night|noon|daily|days?|weeks?|yesterday|today|once|twice",
+  ].join("|")})$`,
+  "i",
+);
+/** Words that only describe a medicine: its looks, its pack or what it was for. Nothing in them is a name. */
+export const describesOnly = (text: string) =>
+  (text.match(/\p{L}[\p{L}\p{M}\d]*/gu) ?? []).every((word) => KIND_ONLY.test(word) || DESCRIBING.test(word)) &&
+  // "5-FU" and "D3" are names.
+  !/\d-?[a-z]{2}\b/i.test(text.replace(/\d+\s*(?:mg|ml|mcg|gm?|iu)\b/gi, " "));
+
+// "The white tablet from the ward": words of a description, unless a medicine is named in it.
+const TELLING = /(?<![a-z-])(?:from|that|who|whose|his|her|my|our|their|some|bought|brought|kept|lying)(?![a-z-])/i;
+
 /** The medicine's name as typed, without the words around it, or null when the words give no name. */
 export function nameTyped(content: string): string | null {
   const name = content
     .trim()
     .replace(NAME_LEAD, "")
     .replace(/[\s.!]+$/, "");
-  if (NOT_A_NAME.test(name) || name.split(/\s+/).length > 8) return null;
-  return (name.match(/[a-z]{3,}/gi) ?? []).some((word) => !KIND_ONLY.test(word)) ? name : null;
+  if (NOT_A_NAME.test(name) || DATE_IN_NAME.test(name) || name.split(/\s+/).length > 8) return null;
+  if (onlyIllness(name)) return null;
+  const words = (name.match(/[a-z]{3,}/gi) ?? []).filter((word) => !KIND_ONLY.test(word));
+  return words.length && (!TELLING.test(name) || words.some(isRecognised)) ? name : null;
+}
+
+// How a medicine is introduced in a sentence: "also took celin", "was on celin".
+const TAKEN = String.raw`\b(?:took|takes?|taken|taking|given|gave|on|used?|using|started|prescribed|tab|cap|syp|inj)\b\.?\s+(?:(?:some|also|the|an?|only)\s+)*`;
+/**
+ * A medicine's name as the reporter typed it, when the AI gave another one: "Celecoxib" for "she also took celin" is
+ * "celin", and "Paracetamol" for "crocin" is "crocin". A slip or a short form of a listed name keeps the AI's spelling.
+ * Null when the words do not say which one is meant. `others`: the names read for the other medicines in the answer.
+ */
+export function nameInWords(content: string, name: string, others: string[] = []): string | null {
+  // In another script the name can only be the AI's.
+  if (/[^\u0000-\u024f\u2000-\u22ff]/.test(content)) return name;
+  const typed = [...new Set(content.toLowerCase().match(/[a-z][a-z-]{2,}/g) ?? [])];
+  const isWord = (word: string) => !KIND_ONLY.test(word) && !DESCRIBING.test(word) && !SUSPECT_FILLER.test(word);
+  const head = (name.toLowerCase().match(/[a-z][a-z-]{2,}/g) ?? []).find((word) => !KIND_ONLY.test(word));
+  if (
+    !head ||
+    typed.some(
+      (word) =>
+        word === head ||
+        word.startsWith(`${head}-`) ||
+        (isRecognised(head) &&
+          ((word.length > 3 && head.startsWith(word)) || (sameMedicine(word, head) && slipDistance(word, head) <= 2))),
+    )
+  )
+    return name;
+  const free = typed.filter(
+    (word) =>
+      isWord(word) && !others.some((o) => o !== name && (o.toLowerCase().includes(word) || sameMedicine(o, word))),
+  );
+  const found = free.filter((word) => isRecognised(word) || new RegExp(`${TAKEN}${word}(?![a-z-])`, "i").test(content));
+  if (found.length !== 1) return null;
+  const whole = findMedicineMentions(content).find((m) => m.quote.toLowerCase().includes(found[0]));
+  return whole?.name ?? content.match(new RegExp(`(?<![a-z-])${found[0]}(?![a-z-])`, "i"))![0];
+}
+
+// Its batch and dates, how often and how long: "amoxicillin 500 mg, 3 times a day", "amoxicillin batch NN10001". "OD" is
+// left alone, as it is also a kind of tablet.
+const AFTER_NAME = new RegExp(
+  String.raw`(?<![\p{L}\d])(?:${[
+    String.raw`(?:batch|lot|b\.?\s?no|exp|expiry|expires|expiring|mfg|mfd|mrp|manufactured|manufacturer)(?!\p{L})`,
+    String.raw`(?:once|twice|thrice|daily|bd|bid|tds|tid|qid|hs|sos|prn|stat)(?!\p{L})`,
+    String.raw`(?:\d+|one|two|three|four)\s*(?:times|x)\s*(?:a|per|\/|each|daily)`,
+    String.raw`(?:for|x)\s*(?:\d+|one|two|three|a)\s*(?:days?|weeks?|months?)`,
+    String.raw`at\s+(?:night|bedtime)|(?:in|every|each)\s+(?:the\s+)?(?:morning|evening|night|day|\d+\s*h)`,
+    String.raw`\d\s*-\s*\d\s*-\s*\d(?!\d)`,
+  ].join("|")}).*$`,
+  "isu",
+);
+/** The start of an answer that may name a medicine, and what it says after that of its batch or course. */
+export function nameAndRest(text: string): { name: string; rest: string } {
+  const at = text.search(AFTER_NAME);
+  const name = text.slice(0, Math.max(at, 0)).replace(/[\s,;:(–-]+$/, "");
+  return at > 0 && /\p{L}{2}/u.test(name) ? { name, rest: text.slice(at).trim() } : { name: text.trim(), rest: "" };
+}
+
+const NAME_NUMBER = String.raw`\d+(?:\.\d+)?\s*(?:mg|mcg|gm?|iu|%)?`;
+/** What can follow a name and still be of it: "M", "XR", "Forte", "0.2/500", "125 mg/5 ml", "tablet". */
+const NAME_TAIL = new RegExp(
+  String.raw`^(?:[\s-]+(?!(?:od|bd|hs|iv|im|sc|pm|qd|on|in|at|to)(?![a-z]))(?:[a-z]{1,2}\d?|plus|forte|gold|trio|duo))*` +
+    String.raw`(?:[\s(-]*${NAME_NUMBER}(?:\s*[/+]\s*(?:${NAME_NUMBER}|\d+\s*ml))*)?\s*\)?` +
+    String.raw`(?:\s*(?:tab(?:let)?|cap(?:sule)?|syp|syrup|inj(?:ection)?|cream|gel|ointment|drops|suspension))?[\s.]*$`,
+  "i",
+);
+/**
+ * The name as typed in full, when the AI gave only the start of it: "Zorvix M 0.2/500" for "Zorvix". An amount after the
+ * name ("Zorvix 1 tab") or any other word is not of it.
+ */
+export function nameInFull(content: string, name: string): string {
+  const start = nameAndRest(content.split(/[,;]|\bfor\b/i)[0]).name.replace(
+    /\s+(?:[1-4]|1\/2|½)\s*(?:tab(?:let)?|cap(?:sule)?)s?(?![a-z]).*$/i,
+    "",
+  );
+  const typed = nameTyped(suspectWords(start).replace(/^(?:tab|cap|syp|inj|t|c)(?:\.\s*|\s+)/i, ""));
+  if (!typed?.toLowerCase().startsWith(name.trim().toLowerCase()) || !content.includes(typed)) return name;
+  return NAME_TAIL.test(typed.slice(name.trim().length)) ? typed : name;
+}
+
+/**
+ * The name of a choice that has no strength, completed with the one typed after it: "Quenlor 10 mg tablet" for "Quenlor
+ * 10 mg", with "Quenlor tablet" to choose from. Null when nothing was added.
+ */
+export function strengthAdded(content: string, choice: string): string | null {
+  if (/\d/.test(choice)) return null;
+  const [, name, form] = choice.trim().match(/^(.*?)(\s+(?:tablets?|capsules?|syrup|injection|cream|gel|drops))?$/i)!;
+  const plain = (text: string) => text.replace(/-/g, " ");
+  const typed = nameInFull(plain(content), plain(name));
+  const tail = typed.slice(name.length);
+  if (!/\d/.test(tail)) return null;
+  return `${name}${tail}${form && !/[a-z]{3,}\s*$/i.test(tail) ? form : ""}`;
+}
+/** "It was Zorvix M 0.2/500": a name with its strength after words that alone give no name ("it was stopped"). */
+export function nameAfterWas(content: string): string | null {
+  const said = content.trim().match(/^(?:it|that|this)\s+was\s+(?:the\s+)?([a-z]{3,}.*)$/i)?.[1];
+  const first = said?.match(/^[a-z]+/i)![0].toLowerCase() ?? "";
+  if (!said || NOT_NAMES.has(first) || !/\d\s*(?:(?:mg|mcg|iu)(?![a-z])|%|\/\s*\d)/i.test(said)) return null;
+  return nameTyped(said);
+}
+
+/** Which of the choices shown "the first one" or "2nd" means, counted from 0; `kind` is what the choices are. */
+export function placeNamed(content: string, kind = "medicine"): number | null {
+  const place = content
+    .trim()
+    .match(
+      new RegExp(
+        String.raw`^(?:it(?:['’]?s| is| was)?\s+)?(?:the\s+)?(first|1st|second|2nd|third|3rd)(?:\s+(?:one|option|${kind}))?[\s.!]*$`,
+        "i",
+      ),
+    );
+  return place ? { f: 0, "1": 0, s: 1, "2": 1, t: 2, "3": 2 }[place[1][0].toLowerCase()]! : null;
+}
+
+const PACK_FILLER = /^(?:he|she|they|took|taken|used|one|pack|box|strip|bottle|with|mark(?:ed)?|says|saying|patient)$/i;
+/**
+ * Which of the packs offered a few words tell apart from the others: "500 mg", "the capsule", "it was the 500 one".
+ * Null when they fit several, or say anything that is not on one of them ("not the 500", "500 or 250").
+ */
+export function packSaid(content: string, labels: string[]): number | null {
+  const wordsOf = (text: string): string[] =>
+    text
+      .toLowerCase()
+      .replace(/(?<=\d)(?=[a-z])/g, " ")
+      .match(/[a-z]+|\d+(?:\.\d+)?/g) ?? [];
+  const said = wordsOf(suspectWords(content)).filter((word) => !PACK_FILLER.test(word));
+  const fitting = labels.flatMap((label, i) => (said.every((word) => wordsOf(label).includes(word)) ? [i] : []));
+  return said.length && fitting.length === 1 ? fitting[0] : null;
+}
+
+type Course = { dose?: string; frequency?: string };
+/**
+ * Which of two courses a typed answer means: "2 tabs BD", or the part that only one of them has ("twice daily").
+ * Null when it fits both or neither ("2 tab, once daily"), and is read in full.
+ */
+export function courseNamed(content: string, courses: Course[]): number | null {
+  const place = placeNamed(content);
+  if (place !== null) return place < courses.length ? place : null;
+  const words = content
+    .trim()
+    .replace(/[.!]+$/, "")
+    .replace(/^(?:(?:the )?patient|he|she|they|it was|was)\s+/i, "")
+    .replace(/^(?:was |is )?(?:took|taken|taking|takes)\s+/i, "")
+    .split(/[\s,]+/)
+    .filter(Boolean);
+  const amountOf = (text: string) =>
+    text.replace(/\b(?:one|two|three|four)\b/gi, (w) => String(["one", ...COUNTS].indexOf(w.toLowerCase()) + 1));
+  const fits = ({ dose, frequency }: Course) =>
+    words.some((_, i) => {
+      const [amount, often] = [words.slice(0, i).join(" "), words.slice(i).join(" ")];
+      return (
+        frequency &&
+        frequencyCode(often) === frequencyCode(frequency) &&
+        frequencyCode(often) &&
+        (!amount || (dose && equivalentValues("dose", dose, amountOf(amount))))
+      );
+    }) || Boolean(dose && words.length && equivalentValues("dose", dose, amountOf(words.join(" "))));
+  const meant = courses.flatMap((c, i) => (fits(c) ? [i] : []));
+  return meant.length === 1 ? meant[0] : null;
 }
 
 const SUSPECT_FILLER =
   /^(?:i|we|think|feel|so|do|does|did|suspect(?:ed|s)?|it|its|is|are|was|were|the|an?|due|to|because|of|caus(?:es?|ed|ing)|by|this|that|medicines?|drugs?|only|most(?:ly)?|likely|mainly|probably|reaction|rash|them|these)$/i;
 const COUNTS = ["two", "three", "four", "five"];
-const suspectWords = (text: string) =>
+/** An answer without the words around the name: "I think it was the amoxicillin 250 mg" is "amoxicillin 250 mg". */
+export const suspectWords = (text: string) =>
   text
     .split(/\s+/)
     .filter((word) => word && !SUSPECT_FILLER.test(word))
     .join(" ");
+const AMOUNT_SAID = /(?<![\d./])\d+(?:\.\d+)?\s*(?:ml|units?|iu)\b(?!\s*(?:\/|per\b))/gi;
+/** A name's words and numbers, without its form: "T. Celin 500" is "celin", "500". */
+const nameWords = (name: string) =>
+  (
+    name
+      .toLowerCase()
+      .replace(/^\s*[tc](?:\.|\s)\s*/, "")
+      .replace(/(?<=\d)(?=(?:mg|mcg|ml|gm?|iu)\b)/g, " ")
+      .match(/[a-z\d]+(?:\.\d+)?/g) ?? []
+  ).filter((word) => !KIND_ONLY.test(word));
+/**
+ * The medicines offered that a typed name could all mean: "telma" for "Telma 40" and "Telma H", "celip" for "Celin 500"
+ * and "Celib 100". Null when it fits one of them, or none.
+ */
+export function alikeOffered(content: string, offered: string[]): string[] | null {
+  const said = nameWords(suspectWords(content.replace(/\bnot\b/gi, " ")));
+  const names = offered.map((name) => ({ name, words: nameWords(name) }));
+  if (!said.length || names.some(({ words }) => words.join(" ") === said.join(" "))) return null;
+  const several = (found: typeof names) => (found.length > 1 ? found.map(({ name }) => name) : null);
+  const holding = names.filter(({ words }) => said.every((word) => words.includes(word)));
+  if (holding.length) return several(holding);
+  const [word] = said;
+  if (said.length > 1 || !/^[a-z]{4,}$/.test(word)) return null;
+  const begun = names.filter(({ words }) => words.some((w) => w.startsWith(word)));
+  if (begun.length) return several(begun);
+  // One slip away, and no other much closer: "celip" is as near to "Celib" as to "Celin".
+  const slips = names.map(({ words }) =>
+    Math.min(...words.map((w) => (/^[a-z]{4,}$/.test(w) ? slipDistance(word, w) : Infinity))),
+  );
+  const most = Math.min(word.length > 6 ? 2 : 1.3, Math.min(...slips) + 0.8);
+  return several(names.filter((_, i) => slips[i] <= most));
+}
+/**
+ * The medicines offered that a name in the reporter's words stands for, when the AI gave `name` for it. One: that one
+ * ("Telma" for "telma h"). Several: nobody said which ("Telma 40" for "telma"). None: nothing to put right.
+ */
+export function offeredInWords(content: string, name: string, offered: string[]): string[] {
+  const said = nameWords(content);
+  const inFull = (o: string) => nameWords(o).every((word) => said.includes(word));
+  if (offered.includes(name) && inFull(name)) return [];
+  // The same name in other letters: "telma h" is "Telma H".
+  const own = offered.filter((o) => nameWords(o).join(" ") === nameWords(name).join(" "));
+  if (own.length === 1 && inFull(own[0])) return own;
+  const like =
+    alikeOffered(name, offered) ??
+    said.map((word) => alikeOffered(word, offered)).find((several) => several?.includes(name)) ??
+    [];
+  const full = like.filter(inFull);
+  return full.length === 1 ? full : like;
+}
+
 /** The one medicine offered that these words name, and nothing else: "Cap Amox", "I think it is amoxicillin". */
 function oneOffered(part: string, offered: string[]): string | null {
-  const words = suspectWords(part);
+  // "Insulin 10 units" names the insulin: the amount taken is no part of the name.
+  const words = suspectWords(part.replace(AMOUNT_SAID, " ")) || suspectWords(part);
+  if (alikeOffered(part, offered)) return null;
   const same = offered.filter(
     (name) =>
       words &&
@@ -488,7 +769,22 @@ function oneOffered(part: string, offered: string[]): string | null {
         (word) => KIND_ONLY.test(word) || name.toLowerCase().includes(word.toLowerCase()) || sameMedicine(name, word),
       ),
   );
-  return same.length === 1 ? same[0] : null;
+  if (same.length === 1) return same[0];
+  // The start of a name: "Zorv" for "T. Zorvix 10", when no other one offered starts so.
+  const [start, ...more] = words.split(" ").filter((word) => !KIND_ONLY.test(word));
+  if (same.length || more.length || !/^[a-z]{4,}$/i.test(start ?? "")) return null;
+  // Of each name in it: "Calpol" of "Paracetamol (Calpol)", but not the "Extended" of a name with that word.
+  const begins = offered.filter((name) =>
+    name
+      .toLowerCase()
+      .split(/[+,(&/]|\band\b/)
+      .some((part) =>
+        (part.match(/[a-z]+/g) ?? [])
+          .find((word) => word.length > 3 && !KIND_ONLY.test(word))
+          ?.startsWith(start.toLowerCase()),
+      ),
+  );
+  return begins.length === 1 ? begins[0] : null;
 }
 
 /**
@@ -510,7 +806,8 @@ export function suspectsNamed(content: string, offered: string[]): string[] | nu
   if (/\bnot\s+(?:only|just)\b|\bnot\b(?:(?!\bbut\b)[^,;])*(?:\band\b|[&+])(?!\s*not\b)/i.test(text)) return null;
   const named = new Set<string>();
   for (const part of text.replace(/\bnot\b/gi, ", not").split(/[,;&+]|\bbut\b|\band\b/i)) {
-    if (!part.trim()) continue;
+    // "It is not cefixime, it is amoxicillin": the words before "not" say nothing yet.
+    if (!suspectWords(part)) continue;
     const denied = /^\s*not\b/i.test(part);
     const name = oneOffered(part.replace(/^\s*not\b/i, ""), offered);
     if (!name) return null;
@@ -554,6 +851,32 @@ export function suspectsDenied(content: string, offered: string[]): string[] | n
     }
   }
   return denied.size ? offered.filter((name) => denied.has(name)) : null;
+}
+
+/** The medicines offered of which the answer says that it was one, and not which: "either amoxicillin or ibuprofen". */
+export function eitherNamed(content: string, offered: string[]): string[] | null {
+  const text = content
+    .trim()
+    .replace(/[.!]+$/, "")
+    .replace(
+      /\b(?:either|maybe|perhaps|probably|possibly|(?:could|may|might|can)\s+(?:have\s+been|be)|one\s+of)\b/gi,
+      " ",
+    );
+  const parts = text.split(/\s+or\s+|\s*[,/]\s*(?:or\s+)?/i).filter((part) => part.trim());
+  if (parts.length < 2 || !/\bor\b|\//i.test(text) || /\bnot\b|n['’]t\b/i.test(text)) return null;
+  const names = new Set(parts.map((part) => oneOffered(part, offered)));
+  return names.has(null) || names.size < 2 ? null : offered.filter((name) => names.has(name));
+}
+
+const DOUBT =
+  /\b(?:may\s?be|perhaps|probably|possibly|might|not\s+(?:\w+\s+)?(?:sure|certain)|unsure|(?:i|we)\s+(?:think|guess|believe|suppose)|seems?\s+to)\b/i;
+/** Whether the reporter is not sure of what these words of the message say: "I think he recovered". */
+export function doubtedIn(message: string, quote: string): boolean {
+  // "He recovered, not sure when": the doubt stands beside what it is about, in one sentence.
+  const about = message.split(/(?<=[.;!?])\s+|\n+/).filter((part) => part.includes(quote.trim()));
+  return (about.length ? about : [quote]).some((part) =>
+    DOUBT.test(part.replace(/\bnot\s+sure\s+(?:when|why|how|who|where)\b/gi, " ")),
+  );
 }
 
 const DENIED = /(?<![a-z-])(?:not|no|never|except|other\s+than|anything\s+but)(?![a-z-])|n['’]t\b/i;

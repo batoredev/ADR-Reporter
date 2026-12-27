@@ -1,7 +1,7 @@
 import "server-only";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
-import type { Prisma } from "@/generated/prisma/client";
+import { Prisma } from "@/generated/prisma/client";
 import { PAGE_MESSAGES, unreadPagesMessage } from "@/lib/domain/page-messages";
 import { MAX_READ_ATTEMPTS, UPLOAD_LIMITS } from "@/lib/domain/report-chat";
 import { toolError } from "@/lib/api/tool-error";
@@ -195,7 +195,6 @@ export async function uploadPdfPage(
     Math.max(size.width, size.height) > IMAGE_LIMITS.maxSide
   )
     throw new WorkflowError("This prepared page is incomplete or damaged. Open the PDF again to prepare it.");
-  const hash = digest(bytes);
   return db.$transaction(
     async (tx) => {
       const { access } = await lockCase(user, caseId, tx);
@@ -205,21 +204,20 @@ export async function uploadPdfPage(
       });
       if (!doc || !Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > doc.pageCount)
         throw new WorkflowError("This document page was not found.", "NOT_FOUND");
-      const existing = await tx.documentPage.findUnique({
-        where: { documentId_pageNumber: { documentId, pageNumber } },
-      });
-      if (existing) {
-        if (existing.sha256 !== hash)
-          throw new WorkflowError("This page has already been prepared. Reload to use the saved page.", "CONFLICT");
-        return { saved: true };
-      }
+      // The first picture of a page is kept: another device draws the same page a little differently.
+      if (await tx.documentPage.count({ where: { documentId, pageNumber } })) return { saved: true };
       const stored = await saveFile("uploads", "jpg", bytes, tx);
       await tx.documentPage.create({
         data: { documentId, pageNumber, storageKey: stored.key, sha256: stored.sha256, sizeBytes: bytes.length },
       });
       await tx.documentExtractionJob.updateMany({
-        where: { documentId, pageNumber, status: "WAITING_PAGES" },
-        data: { status: "QUEUED", nextAttemptAt: new Date() },
+        where: {
+          documentId,
+          pageNumber,
+          // Another device could not open this PDF and gave its pages up; this one could.
+          OR: [{ status: "WAITING_PAGES" }, { status: "FAILED", errorMessage: PAGE_MESSAGES.NOT_OPENED }],
+        },
+        data: { status: "QUEUED", nextAttemptAt: new Date(), errorMessage: null },
       });
       return { saved: true };
     },
@@ -426,9 +424,14 @@ async function readNextPage(caseId?: string) {
         attempts: { gte: MAX_READ_ATTEMPTS },
       },
       data: { leaseUntil: null, leaseToken: null },
-      select: { id: true },
+      select: { id: true, caseId: true },
     });
-    if (notFilled.length) console.error("A read page could not be put into the report", notFilled);
+    if (notFilled.length) {
+      console.error("A read page could not be put into the report", notFilled);
+      // The report says so until it is filled. A filling at work now has this reading already.
+      await tx.$executeRaw`UPDATE "ReportChat" SET state=jsonb_set(state,'{unfilled}','0')
+        WHERE "caseId" IN (${Prisma.join(notFilled.map((j) => j.caseId))})`;
+    }
     const rows = await tx.$queryRaw<
       { id: string; status: string }[]
     >`SELECT j.id, j.status FROM "DocumentExtractionJob" j JOIN "AdrCase" c ON c.id=j."caseId"

@@ -1,9 +1,11 @@
 import "server-only";
 import { canReview } from "@/lib/domain/access";
+import { toFormValues } from "@/lib/domain/case-form";
 import { buildCaseSnapshot, type CaseSnapshot } from "@/lib/domain/snapshot";
 import type { CurrentUser } from "@/server/auth/current-user";
 import { db } from "@/server/db";
-import { documentsLeftOut, loadCase } from "./cases";
+import { contradictionsBeforeApproval, documentsLeftOut, loadCase } from "./cases";
+import { notesForReviewer } from "./report-summary";
 
 /** Everything the case page and the reviewer workspace show about one case. */
 export async function getCaseDetails(user: CurrentUser, caseId: string) {
@@ -114,6 +116,9 @@ export async function getCaseDetails(user: CurrentUser, caseId: string) {
     }),
   ]);
   const leftOut = await documentsLeftOut(db, caseId);
+  const contradictions = access.decide ? await contradictionsBeforeApproval(db, c, toFormValues(c)) : [];
+  const reviewNotes =
+    canReview(user) && user.id !== c.reporterId ? await notesForReviewer(db, caseId, toFormValues(c)) : [];
 
   const live = buildCaseSnapshot(c);
   const latest = versions.at(-1);
@@ -131,6 +136,10 @@ export async function getCaseDetails(user: CurrentUser, caseId: string) {
     comments,
     decisions,
     checklist,
+    /** What the assigned reviewer has to settle before approving, besides the checklist and open issues. */
+    contradictions,
+    /** What the app noted while reading the documents and answers, for a reviewer to check. The reporter saw it before. */
+    reviewNotes,
     escalations,
     submissions,
     // A photo left out as another patient's is shown only to the reporter who left it out.

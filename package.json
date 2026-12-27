@@ -34,6 +34,7 @@
     "ai:evaluate-pack-names": "tsx --conditions=react-server scripts/evaluate-pack-names.ts",
     "ai:evaluate-duplicates": "tsx --conditions=react-server scripts/evaluate-duplicates.ts",
     "ai:evaluate-chat-answers": "tsx --conditions=react-server scripts/evaluate-chat-answers.ts",
+    "ai:evaluate-collection": "tsx --conditions=react-server scripts/evaluate-collection.ts",
     "ai:trace-answers": "tsx scripts/trace-answers.ts",
     "ml:export-learning": "tsx --conditions=react-server scripts/export-learning-examples.ts",
     "chatbot:prepare": "node scripts/prepare-chatbot-deploy.mjs",

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ClipboardList, MessagesSquare, FileUp } from "lucide-react";
@@ -22,17 +22,21 @@ export function NewReportView() {
   const assistantReady = health.data?.features?.reportChat === true;
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Kept until a start is confirmed: pressed again after a lost reply, the same report opens. */
+  const requestId = useRef<string | null>(null);
   if (!allowed) return null;
 
   async function start(guided = false, documents = false) {
     setPending(true);
     setError(null);
-    const result = await actions.createDraft();
+    requestId.current ??= crypto.randomUUID();
+    const result = await actions.createDraft(requestId.current);
     if (!result.ok) {
       setError(result.error);
       setPending(false);
       return;
     }
+    requestId.current = null;
     router.push(
       documents ? pages.caseChat(result.data.id) : `${pages.caseEdit(result.data.id)}${guided ? "&mode=guided" : ""}`,
     );

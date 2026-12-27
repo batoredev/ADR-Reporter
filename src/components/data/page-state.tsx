@@ -23,7 +23,7 @@ export function PageLoading() {
   );
 }
 
-export function PageError({ error, retry }: { error: ApiError; retry?: () => void }) {
+export function PageError({ error, retry, loading }: { error: ApiError; retry?: () => void; loading?: boolean }) {
   const [Icon, title] =
     error.status === 404
       ? [SearchX, "Not found"]
@@ -37,8 +37,8 @@ export function PageError({ error, retry }: { error: ApiError; retry?: () => voi
       <p className="text-muted-foreground">{error.message}</p>
       <div className="flex justify-center gap-2">
         {retry && error.status !== 404 && error.status !== 403 ? (
-          <Button variant="outline" onClick={retry}>
-            Try again
+          <Button variant="outline" onClick={retry} disabled={loading}>
+            {loading ? "Trying again…" : "Try again"}
           </Button>
         ) : null}
         <Button asChild variant="outline">
@@ -57,7 +57,20 @@ export function Loaded<T>({
   state: ApiState<T> & { reload: () => void };
   children: (data: T) => ReactNode;
 }) {
-  if (state.error && state.data === undefined) return <PageError error={state.error} retry={state.reload} />;
+  if (state.error && state.data === undefined)
+    return <PageError error={state.error} retry={state.reload} loading={state.loading} />;
   if (state.data === undefined) return <PageLoading />;
-  return children(state.data);
+  return (
+    <>
+      {children(state.data)}
+      {state.error ? (
+        <p
+          role="status"
+          className="fixed inset-x-4 bottom-4 z-50 mx-auto w-fit rounded-md border bg-card px-4 py-2 text-sm shadow-md"
+        >
+          The latest changes could not be loaded. Trying again…
+        </p>
+      ) : null}
+    </>
+  );
 }

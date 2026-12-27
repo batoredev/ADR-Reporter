@@ -5,6 +5,8 @@
  * value both read is certain, a value they read one character apart is asked about, and a labelled value only the
  * engine read is filled in and flagged. The engine cannot read handwriting, so a value it lacks proves nothing.
  */
+import { plainAmounts } from "@/lib/domain/medicines";
+
 export interface TextLine {
   text: string;
   score: number;
@@ -351,9 +353,8 @@ export function unprintedWords(
 /** The strengths of a composition whose number the engine read nowhere on the pack: hidden by glare, or misread. */
 export function unprintedStrengths(composition: string, views: TextViews): string[] {
   const numbers = (text: string) =>
-    (text.replace(/(\d),(?=\d{3}(?!\d))/g, "$1").match(/\d{1,9}(?:[.,]\d{1,4})?/g) ?? []).map((n) =>
-      Number(n.replace(",", ".")),
-    );
+    // "0,125 mg" is 0.125 mg, and "2,800 IU" is 2800.
+    (plainAmounts(text).match(/\d{1,9}(?:[.,]\d{1,4})?/g) ?? []).map((n) => Number(n.replace(",", ".")));
   const printed = new Set(views.flat().flatMap((l) => numbers(l.text)));
   if (!printed.size) return [];
   return (composition.match(/\d[\d.,]{0,12}\s*(?:mg|mcg|µg|gm?|ml|i\.?u|%)/gi) ?? []).filter((s) =>

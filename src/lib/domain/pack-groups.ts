@@ -5,11 +5,14 @@
 import type { CaseFormValues } from "./case-form";
 import { BRAND_NAMES, GENERIC_NAMES, PHRASES } from "./drug-names";
 import {
+  bestMedicineName,
   compareMedicines,
   correctMedicineSpelling,
   differentProducts,
   medicineKey,
+  productDifference,
   slipDistance,
+  strengthDifference,
   strengthOf,
 } from "./medicines";
 import { SIMILAR_BRANDS } from "./similar-brands";
@@ -28,7 +31,10 @@ export interface MedicineReading {
   batch?: string;
   batchUncertain?: boolean;
   expiry?: string;
+  expiryUncertain?: boolean;
   manufacturer?: string;
+  /** The entry that the reporter said a pack without a name is of. */
+  saidOf?: string;
 }
 
 /** One pack, put together from all the photos of it. */
@@ -38,7 +44,13 @@ export interface MedicinePack {
   /** The other reading of the batch number, when two photos of the pack differ by one character. */
   alternative?: string;
   expiry?: string;
+  /** The other dates that photos of this one batch show: only the reporter can say which is printed on the pack. */
+  otherExpiries?: string[];
   manufacturer?: string;
+  /** Other companies that photos of this pack name: often its marketer, or else a maker that was misread. */
+  otherManufacturers?: string[];
+  /** What this pack is, when the photos show packs of several products of the medicine: "Dolo 500", "Dolo 650". */
+  product?: string;
   /** The photos that show this pack ("document id:page"). */
   photos: string[];
 }
@@ -49,6 +61,8 @@ export interface MedicineRecord {
   name: string;
   /** The reporter changed the name in the form: it is never rewritten. */
   edited?: boolean;
+  /** The name as the reporter typed it in the form, before a photo completed it. */
+  typed?: string;
   prescribed?: string;
   brand?: string;
   composition?: string;
@@ -102,10 +116,60 @@ export const sameExpiry = (a?: string, b?: string) => !a || !b || a.startsWith(b
 export const oneApart = (a: string, b: string) =>
   a.length === b.length && a.length >= 5 && [...a].filter((c, i) => c !== b[i]).length === 1;
 
+/** What many makers have in their name, and what is printed before it. */
+const MAKER_FILLERS = new Set(
+  (
+    "m s dr pvt private ltd limited llp inc co company corp corporation india in the and by for made mfd mfg mktd " +
+    "manufactured marketed pharma pharmaceutical pharmaceuticals pharmaceutics laboratories laboratory labs lab " +
+    "industries healthcare lifesciences sciences drugs"
+  ).split(" "),
+);
+const makerWords = (maker: string) =>
+  (
+    maker
+      .normalize("NFKC")
+      .toLowerCase()
+      .replace(/['\u2019]/g, "")
+      .match(/\p{L}+/gu) ?? []
+  ).filter((word) => !MAKER_FILLERS.has(word));
 /**
- * Photos with the same batch number show the same pack, whatever the names on them were read as ("Flutifer" on the box,
- * "Flutiler" on the strip). `join` pairs are one medicine, written [name, name to use]. Where both names are real
- * medicines, one photo was misread and nobody but the reporter knows which: those are in `ask`.
+ * Two makers that are not one written in two ways ("Cipla", "CIPLA LTD."; "Mfd. by Akums for Mankind Pharma" names
+ * Mankind too). A name that says nothing ("Pvt. Ltd.") contradicts nothing.
+ */
+function otherMaker(a: string, b: string) {
+  const same = (x: string, y: string) => x === y || (Math.min(x.length, y.length) >= 5 && slipDistance(x, y) <= 1);
+  const [few, many] = [makerWords(a), makerWords(b)].sort((x, y) => x.length - y.length);
+  return !few.every((x) => many.some((y) => same(x, y)));
+}
+/** The companies named on the photos of one pack, each once, the one most photos show first. */
+function companies(makers: string[]): string[] {
+  let groups: string[][] = [];
+  for (const maker of makers.filter((m) => makerWords(m).length)) {
+    const same = groups.filter((group) => group.some((name) => !otherMaker(name, maker)));
+    groups = [...groups.filter((group) => !same.includes(group)), [...same.flat(), maker]];
+  }
+  return groups.length ? groups.sort((a, b) => b.length - a.length).map(([name]) => name) : makers.slice(0, 1);
+}
+
+type Dated = { value: string; unsure: boolean; seen: number };
+/**
+ * The expiry dates on the photos of one pack, the one most photos show first. What was hard to read says nothing beside
+ * a clear date. After that, "2028-09" is said by "2028-09-05" too, but it never hides that two days in it differ.
+ */
+function expiries(dates: Dated[]): string[] {
+  const read = dates.filter((d) => !d.unsure || dates.every((o) => o.unsure));
+  const seen = (d: Dated) => read.reduce((sum, o) => sum + (d.value.startsWith(o.value) ? o.seen : 0), 0);
+  return read
+    .filter((d) => !read.some((o) => o !== d && o.value.startsWith(d.value)))
+    .sort((a, b) => seen(b) - seen(a))
+    .map((d) => d.value);
+}
+
+/**
+ * Photos with the same batch number most likely show the same pack, though the names on them were read differently
+ * ("Flutifer" on the box, "Flutiler" on the strip). `join` pairs are one medicine, written [name, name to use]: one
+ * name is a misreading of the other, or is what the other's pack says it contains. The batch number alone never makes
+ * two names one medicine: every other pair is in `ask`, and only the reporter can say.
  */
 export function joinByBatch(readings: Omit<MedicineReading, "key">[], prescribed: string[]) {
   const join: [string, string][] = [];
@@ -114,82 +178,304 @@ export function joinByBatch(readings: Omit<MedicineReading, "key">[], prescribed
   const onPrescription = (name: string) => prescribed.some((p) => ["SAME", "TYPO"].includes(compareMedicines(p, name)));
   const trust = (r: (typeof named)[number]) =>
     (onPrescription(r.name!) ? 4 : 0) + (isRecognised(r.name!) ? 2 : 0) + (r.uncertain ? 0 : 1);
+  const saysSame = (text: string, name: string) =>
+    ["SAME", "TYPO"].includes(compareMedicines(text, name)) && !differentProducts(text, name);
+  const oneMedicine = (a: (typeof named)[number], b: (typeof named)[number]) => {
+    if (isRecognised(a.name!) && isRecognised(b.name!)) return false;
+    if (
+      [
+        [a, b],
+        [b, a],
+      ].some(([x, y]) => x.composition && saysSame(x.composition, y.name!))
+    )
+      return true;
+    const makersDiffer = Boolean(a.manufacturer && b.manufacturer) && otherMaker(a.manufacturer!, b.manufacturer!);
+    // A name that was hard to read, and is none the app knows, says nothing against the clear one.
+    const misread = looksAlike(a.name!, b.name!) || [a, b].some((r) => r.uncertain && !isRecognised(r.name!));
+    return misread && !differentProducts(a.name!, b.name!) && !makersDiffer;
+  };
   named.forEach((a, i) => {
     for (const b of named.slice(i + 1)) {
       if (telling(a.batch) !== telling(b.batch) || !sameExpiry(a.expiry, b.expiry)) continue;
       if (a.documentId === b.documentId && a.page === b.page) continue;
       if (["SAME", "TYPO"].includes(compareMedicines(a.name!, b.name!))) continue;
-      if (isRecognised(a.name!) && isRecognised(b.name!)) ask.push([a.name!, b.name!]);
-      else join.push(trust(b) > trust(a) ? [a.name!, b.name!] : [b.name!, a.name!]);
+      if (oneMedicine(a, b)) join.push(trust(b) > trust(a) ? [a.name!, b.name!] : [b.name!, a.name!]);
+      else if (!ask.some((pair) => pair.includes(a.name!) && pair.includes(b.name!))) ask.push([a.name!, b.name!]);
     }
   });
   return { join, ask };
 }
 
-/** The packs of one medicine: the front, the back and the strip of one pack are one entry, two bought packs are two. */
+const printedName = (r: MedicineReading) => r.name ?? r.saidOf ?? "";
+/** "XR", "DS": what a name says of its kind. */
+const tellsKind = (name: string) => productDifference(name, "-") === "kind";
+/**
+ * Two photos whose names cannot both be printed on one pack: 250 mg and 500 mg, a tablet and a capsule. A strip read
+ * without the "XR" that the label confirms is still that pack.
+ */
+function twoProducts(a: MedicineReading, b: MedicineReading) {
+  const [x, y] = [printedName(a), printedName(b)];
+  const difference = productDifference(x, y);
+  if (difference !== "kind") return difference !== null;
+  const [told, ...both] = [a, b].filter((r) => tellsKind(printedName(r)));
+  if (both.length || !told.composition || !tellsKind(told.composition)) return true;
+  return strengthDifference(x, y);
+}
+/** The same name with a digit read differently: "260 mg", hard to read, beside a clear "250 mg". */
+function digitSlip(a: string, b: string) {
+  const [x, y] = [a, b].map((name): string[] => name.match(/\d+(?:\.\d+)?/g) ?? []);
+  const slips = x.map((n, i) => (n.length === y[i]?.length ? [...n].filter((c, at) => c !== y[i][at]).length : 2));
+  return x.length > 0 && x.length === y.length && slips.every((n) => n <= 1);
+}
+/** What a clear photo says, for a pack's name that was hard to read and is that but for a digit. */
+export function clearName(r: MedicineReading, readings: MedicineReading[]): string | undefined {
+  const says = (c: MedicineReading) =>
+    productDifference(printedName(r), c.name!) === "strength" && digitSlip(printedName(r), c.name!);
+  return r.pack && r.uncertain ? readings.find((c) => c.pack && c.name && !c.uncertain && says(c))?.name : undefined;
+}
+/**
+ * The product each photo shows, by number, when the packs of one medicine are of several products. A name that fits two
+ * of them ("Dolo") tells nothing, and neither does one that was hard to read and is a clear one with a digit changed.
+ * Empty when every photo may show the same product.
+ */
+function productsOf(readings: MedicineReading[]): Map<MedicineReading, number> {
+  const named = readings.filter((r) => r.pack && printedName(r));
+  const read = named.filter((r) => !clearName(r, named));
+  // Most photos of one medicine print the same few names: each of those is compared once, not each photo with each.
+  const printed = (r: MedicineReading) => JSON.stringify([printedName(r), r.composition]);
+  const names = [...new Map(read.map((r) => [printed(r), r])).values()];
+  const differing = names.filter((r) => names.some((o) => twoProducts(r, o)));
+  const fitsTwo = (r: MedicineReading) => {
+    const fitting = differing.filter((o) => !twoProducts(r, o));
+    return fitting.some((a) => fitting.some((b) => twoProducts(a, b)));
+  };
+  const products: MedicineReading[][] = [];
+  for (const r of differing.filter((r) => !fitsTwo(r))) {
+    const same = products.find((group) => !group.some((o) => twoProducts(r, o)));
+    if (same) same.push(r);
+    else products.push([r]);
+  }
+  if (products.length < 2) return new Map();
+  const product = new Map(products.flatMap((group, i) => group.map((r) => [printed(r), i] as const)));
+  return new Map(read.flatMap((r) => (product.has(printed(r)) ? [[r, product.get(printed(r))!] as const] : [])));
+}
+
+/**
+ * The packs of one medicine: the front, the back and the strip of one pack are one entry, two bought packs are two. So
+ * are photos of one batch number that name two products: only the reporter can say which of them was taken.
+ */
 export function groupPacks(readings: MedicineReading[]): MedicinePack[] {
-  type Draft = MedicinePack & { unsure?: boolean };
+  type Draft = MedicinePack & { unsure?: boolean; makers: string[]; dates: Dated[]; of?: number };
+  const products = productsOf(readings);
   const packs: Draft[] = [];
   const photo = (r: MedicineReading) => `${r.documentId}:${r.page}`;
+  const date = (pack: Draft, shown: Dated) => {
+    const same = pack.dates.find((d) => d.value === shown.value);
+    if (!same) return void pack.dates.push({ ...shown });
+    same.unsure &&= shown.unsure;
+    same.seen += shown.seen;
+  };
   const add = (pack: Draft, r: MedicineReading) => {
     pack.name ??= r.uncertain ? undefined : r.name;
-    pack.expiry ??= r.expiry;
-    pack.manufacturer ??= r.manufacturer;
+    pack.of ??= products.get(r);
+    if (r.expiry) date(pack, { value: r.expiry, unsure: Boolean(r.expiryUncertain), seen: 1 });
+    if (r.manufacturer) pack.makers.push(r.manufacturer);
     if (!pack.photos.includes(photo(r))) pack.photos.push(photo(r));
   };
   const start = (r: MedicineReading, batch?: string) => {
-    const pack: Draft = { batch, unsure: r.batchUncertain, photos: [] };
+    const pack: Draft = { batch, unsure: r.batchUncertain, makers: [], dates: [], photos: [] };
     add(pack, r);
     packs.push(pack);
   };
-  const shown = readings.filter((r) => r.pack && (r.batch || r.expiry || r.manufacturer));
-  for (const r of shown.filter((r) => r.batch)) {
-    const code = packCode(r.batch!);
-    const same = packs.find((p) => packCode(p.batch!) === code);
-    const pack =
-      same ??
-      packs.find((p) => oneApart(packCode(p.batch!), code) && p.expiry && r.expiry && sameExpiry(p.expiry, r.expiry));
-    if (!pack) {
+  const shown = readings.filter((r) => r.pack && (r.batch || r.expiry || r.manufacturer || products.has(r)));
+  const another = (p: Draft, r: MedicineReading) => p.of !== undefined && products.has(r) && p.of !== products.get(r);
+  const sameBatch = (p: { batch?: string }, r: MedicineReading) =>
+    Boolean(p.batch && r.batch) && packCode(p.batch!) === packCode(r.batch!);
+  // The back of either: its batch number is on photos of two products, and it does not say which it is.
+  const ofEither = (r: MedicineReading) =>
+    !products.has(r) && new Set(shown.flatMap((o) => (sameBatch(o, r) ? (products.get(o) ?? []) : []))).size > 1;
+  for (const r of shown.filter((r) => r.batch && !ofEither(r))) {
+    const same = packs.find((p) => sameBatch(p, r) && !another(p, r));
+    if (!same) {
       start(r, r.batch);
       continue;
     }
-    if (same) same.unsure &&= r.batchUncertain;
-    else if (pack.unsure && !r.batchUncertain) {
-      // The clear photo settles what the unclear one could not.
-      pack.batch = r.batch;
-      pack.unsure = false;
-      pack.alternative = undefined;
-    } else if (Boolean(pack.unsure) === Boolean(r.batchUncertain)) pack.alternative ??= r.batch;
-    add(pack, r);
+    same.unsure &&= r.batchUncertain;
+    add(same, r);
   }
-  for (const r of shown.filter((r) => !r.batch)) {
-    const fitting = packs.filter((p) => sameExpiry(p.expiry, r.expiry));
-    if (!fitting.length) start(r);
+  // Only now one character read two ways, so that the order of the photos changes nothing: the clear reading first, then
+  // the one most photos show. Three numbers in a row ("AX001", "AX002", "AX003") are three packs, not one misread twice:
+  // joined, one of them would be lost.
+  packs.sort((a, b) => Number(Boolean(a.unsure)) - Number(Boolean(b.unsure)) || b.photos.length - a.photos.length);
+  // Two makers are two packs: joined, the batch of one would stand beside the maker of the other.
+  const rivals = (a: Draft, b: Draft) =>
+    (a.of !== undefined && b.of !== undefined && a.of !== b.of) ||
+    (a.makers.length > 0 && b.makers.length > 0 && a.makers.every((x) => b.makers.every((y) => otherMaker(x, y))));
+  const near = (a: Draft, b: Draft) =>
+    a !== b &&
+    a.dates.some((x) => b.dates.some((y) => sameExpiry(x.value, y.value))) &&
+    !rivals(a, b) &&
+    [a.batch, a.alternative].some((batch) => batch && oneApart(packCode(batch), packCode(b.batch!)));
+  const alike = (a: Draft, b: Draft) => Boolean(a.unsure) === Boolean(b.unsure);
+  const single = shown.filter((r) => !r.batch);
+  const dated = (p: Draft, r: MedicineReading) => !p.dates.length || p.dates.some((d) => sameExpiry(d.value, r.expiry));
+  const fits = (p: Draft, r: MedicineReading) =>
+    dated(p, r) &&
+    !another(p, r) &&
+    !(
+      products.size &&
+      r.manufacturer &&
+      p.makers.length &&
+      p.makers.every((maker) => otherMaker(maker, r.manufacturer!))
+    );
+  const mayShow = (p: Draft, r: MedicineReading) =>
+    fits(p, r) &&
+    (!r.batch || [p.batch, p.alternative].some((batch) => batch && oneApart(packCode(batch), packCode(r.batch!))));
+  // A back that photos of two products fit is none of theirs until the reporter says so.
+  const ofTwo = (p: Draft) =>
+    p.of === undefined && new Set([...products].flatMap(([r, of]) => (mayShow(p, r) ? of : []))).size > 1;
+  const neighbours = new Map(packs.map((p) => [p, packs.filter((o) => alike(p, o) && near(p, o))]));
+  const unclear = packs.filter((p) => p.unsure);
+  for (let i = 1; i < packs.length; i++) {
+    const other = packs[i];
+    const fitting = packs.slice(0, i).filter((p) => near(p, other));
+    const clearer = fitting.filter((p) => !alike(p, other));
+    const [pack, ...more] = clearer.length ? clearer : fitting;
+    if (!pack || more.length) continue;
+    if (!clearer.length && [pack, other].some((p) => neighbours.get(p)!.length > 1)) continue;
+    if (clearer.length && unclear.some((o) => near(pack, o) && rivals(o, other))) continue;
+    if (ofTwo(pack) || ofTwo(other)) continue;
+    // A clear photo settles what an unclear one could not.
+    if (!clearer.length) pack.alternative = other.batch;
+    pack.name ??= other.name;
+    pack.of ??= other.of;
+    pack.makers.push(...other.makers);
+    for (const shownDate of other.dates) date(pack, shownDate);
+    pack.photos.push(...other.photos.filter((shownOn) => !pack.photos.includes(shownOn)));
+    packs.splice(i--, 1);
+  }
+  for (const r of shown.filter((r) => r.batch && ofEither(r))) {
+    const here = packs.filter((p) => sameBatch(p, r));
+    const byMaker = here.filter((p) => r.manufacturer && p.makers.some((maker) => !otherMaker(maker, r.manufacturer!)));
+    for (const pack of byMaker.length ? byMaker : here) add(pack, r);
+  }
+  const unclaimed = new Set(packs.filter(ofTwo));
+  const open = (p: Draft, r: MedicineReading) => fits(p, r) && !(products.has(r) && unclaimed.has(p));
+  // Two dates (or two makers) that could both be of this one pack: neither is, until the reporter says so.
+  const contested = (p: Draft, r: MedicineReading) =>
+    single.some(
+      (o) =>
+        ((!p.dates.length && r.expiry && o.expiry && !sameExpiry(o.expiry, r.expiry)) ||
+          (!p.makers.length && r.manufacturer && o.manufacturer && otherMaker(o.manufacturer, r.manufacturer))) &&
+        packs.every((q) => (q === p ? open(q, o) : !open(q, o) || q.photos.includes(photo(o)))),
+    );
+  const place = (r: MedicineReading, fitting: Draft[]) => {
+    const own = fitting.filter((p) => products.has(r) && p.of === products.get(r));
+    // A front that fits two backs is a pack of its own, or its product would be shown nowhere.
+    if (!fitting.length || (products.has(r) && !own.length && fitting.length > 1)) start(r);
     // An expiry that fits two packs, or a maker alone, says nothing new.
-    else if (fitting.length === 1) add(fitting[0], r);
+    else if (fitting.length === 1 || own.length === 1) add(own[0] ?? fitting[0], r);
+  };
+  if (!products.size)
+    for (const r of single)
+      place(
+        r,
+        packs.filter((p) => dated(p, r)),
+      );
+  // With two products the order of the photos must not decide whose a back is. The fronts that tell their product come
+  // first, then the backs, each time the photos that show most; those that show equally much are all judged before the
+  // first of them is placed.
+  const shows = (r: MedicineReading) => (products.has(r) ? 4 : 0) + (r.expiry ? 2 : 0) + (r.manufacturer ? 1 : 0);
+  for (let much = products.size ? 7 : 0; much > 0; much--) {
+    const judged = single
+      .filter((r) => shows(r) === much)
+      .map((r) => ({ r, fitting: packs.filter((p) => open(p, r) && !contested(p, r)) }));
+    const before = packs.length;
+    for (const { r, fitting } of judged)
+      place(r, fitting.length ? fitting : packs.slice(before).filter((p) => open(p, r)));
   }
-  return packs.map((p) => ({
-    ...(p.name ? { name: p.name } : {}),
-    ...(p.batch ? { batch: p.batch } : {}),
-    ...(p.alternative ? { alternative: p.alternative } : {}),
-    ...(p.expiry ? { expiry: p.expiry } : {}),
-    ...(p.manufacturer ? { manufacturer: p.manufacturer } : {}),
-    photos: p.photos,
-  }));
+  const productName = (of: number) => {
+    const names = [...products].flatMap(([r, i]) => (i === of ? [r] : []));
+    const clear = names.filter((r) => !r.uncertain);
+    return bestMedicineName((clear.length ? clear : names).map(printedName));
+  };
+  return packs.map((p) => {
+    const [expiry, ...otherExpiries] = expiries(p.dates);
+    const [manufacturer, ...otherManufacturers] = companies(p.makers);
+    return {
+      ...(p.name ? { name: p.name } : {}),
+      ...(p.batch ? { batch: p.batch } : {}),
+      ...(p.alternative ? { alternative: p.alternative } : {}),
+      ...(expiry ? { expiry } : {}),
+      ...(otherExpiries.length ? { otherExpiries } : {}),
+      ...(manufacturer ? { manufacturer } : {}),
+      ...(otherManufacturers.length ? { otherManufacturers } : {}),
+      ...(p.of !== undefined ? { product: productName(p.of) } : {}),
+      photos: p.photos,
+    };
+  });
 }
 
-/** The pack whose details the report holds or, before that, the one the photos say most about. */
-export function choosePack(packs: MedicinePack[], current: { batch: string; expiry: string }): MedicinePack | null {
-  if (current.batch || current.expiry)
-    return (
-      packs.find((p) =>
-        current.batch
-          ? Boolean(p.batch) && packCode(p.batch!) === packCode(current.batch)
-          : p.expiry === current.expiry,
-      ) ?? null
-    );
+/**
+ * The packs of the product that was named, when the photos show packs of several. The first name that tells which one
+ * decides; all the packs when none does. "Metformin 500" leaves open whether it was the XR, unless a pack says just that.
+ */
+export function packsNamed<T extends Pick<MedicinePack, "product">>(packs: T[], names: string[]): T[] {
+  const another = (product: string, name: string) => {
+    const difference = productDifference(product, name);
+    return difference === "kind" && !tellsKind(name) ? strengthDifference(product, name) : difference !== null;
+  };
+  const of = (name: string) => {
+    const exactly = packs.filter((p) => p.product && sameWording(p.product, name));
+    return exactly.length ? exactly : packs.filter((p) => p.product && !another(p.product, name));
+  };
+  return (
+    names
+      .filter((name) => name.trim())
+      .map(of)
+      .find((some) => some.length > 0 && some.length < packs.length) ?? packs
+  );
+}
+const showsExpiry = (p: MedicinePack) => [p.expiry, ...(p.otherExpiries ?? [])].filter((d) => d !== undefined);
+/**
+ * The packs that may still be the one taken after what the reporter said of it. One when that tells; a batch number
+ * that is on packs of two products does not.
+ */
+export function packsLeft(
+  packs: MedicinePack[],
+  said: { names: string[]; batch?: string; expiry?: string },
+): MedicinePack[] {
+  const named = packsNamed(packs, said.names);
+  if (!said.batch && !said.expiry) return named;
+  const fitting = named.filter(
+    (p) =>
+      (!said.batch || [p.batch, p.alternative].some((b) => b && packCode(b) === packCode(said.batch!))) &&
+      (!said.expiry || showsExpiry(p).some((d) => sameExpiry(d, said.expiry))),
+  );
+  return new Set(fitting.flatMap((p) => p.product ?? [])).size > 1 ? fitting : fitting.slice(0, 1);
+}
+/**
+ * The pack whose details the report holds or, before that, the one the photos say most about. When the packs are of
+ * several products, it is one of the first name that tells which. Of `packs`, which may be fewer than the photos show:
+ * then what the report holds can be the details of another one.
+ */
+export function choosePack(
+  packs: MedicinePack[],
+  current: { batch: string; expiry: string; names?: string[] },
+  all: MedicinePack[] = packs,
+): MedicinePack | null {
+  const inReport = (some: MedicinePack[]) =>
+    current.batch
+      ? some.find((p) => Boolean(p.batch) && packCode(p.batch!) === packCode(current.batch))
+      : (some.find((p) => showsExpiry(p).includes(current.expiry)) ??
+        some.find((p) => showsExpiry(p).some((d) => sameExpiry(d, current.expiry))));
+  const those = packsNamed(packs, current.names ?? []);
+  if (current.batch || current.expiry) {
+    const held = inReport(those);
+    if (held || those.length === all.length || !inReport(all)) return held ?? null;
+  }
   const told = (p: MedicinePack) => [p.batch, p.expiry, p.manufacturer, p.name].filter(Boolean).length;
-  return packs.reduce<MedicinePack | null>((best, p) => (!best || told(p) >= told(best) ? p : best), null);
+  return those.reduce<MedicinePack | null>((best, p) => (!best || told(p) >= told(best) ? p : best), null);
 }
 
 /**
@@ -211,8 +497,8 @@ export function brandOnPacks(
   const otherPacks = new Set(
     chosen
       ? groupPacks(readings)
-          .filter((p) => !p.photos.some((shown) => chosen.photos.includes(shown)))
           .flatMap((p) => p.photos)
+          .filter((shown) => !chosen.photos.includes(shown))
       : [],
   );
   const several =

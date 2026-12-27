@@ -271,16 +271,30 @@ function anchorFor(phrase: string, anchors: DateAnchors): { date: string; basis:
   return null;
 }
 
+// Day words as they are typed on a phone: "2 dys bck", "day b4 yest", "since mrng", "x 3 days".
+const TYPED_SHORT: [RegExp, string][] = [
+  [/\b(?:yest\w*day|yday|yest|yst(?:r?dy|day|rday)?|yesterdy)\b/gi, "yesterday"],
+  [/\b(?:tdy|tday|2day(?!\s*(?:ago|earlier|ba?ck|bk|before|b4)\b))\b/gi, "today"],
+  [/\b(?:mrn?g|mrning|morng)\b/gi, "morning"],
+  [/\b(?:evn?g|eveng)\b/gi, "evening"],
+  [/\b(?:nyt|nite)\b/gi, "night"],
+  [/(?<![a-z])dys\b/gi, "days"],
+  [/\b(?:bck|bk)\b/gi, "back"],
+  [/\bb4\b/gi, "before"],
+  [/\b(?:snce|sinc|snc)\b/gi, "since"],
+  [/(?<![\w.])[x×]\s*(?=\d{1,3}\s*(?:h|d|hrs?|hours?|days?|wks?|weeks?|mths?|months?)\b)/gi, "for "],
+];
+/** The day words of a text spelt out; everything else stays as it is. */
+export const plainDateWords = (text: string) =>
+  TYPED_SHORT.reduce((words, [short, full]) => words.replace(short, full), text);
+
 const PART_OF_DAY = "(?:morning|afternoon|evening|night|midnight|noon)";
 const AT = "(?:\\b(?:at|by)\\s+)?(?:\\b(?:around|about|approx\\w*)\\s+)?";
 /** The words that give the day. The time of day ("at around 5 pm", "in the evening") says nothing about the date. */
 function dayWords(text: string): { words: string; timeDropped: boolean } {
-  const plain = text
-    .toLowerCase()
+  const plain = plainDateWords(text.toLowerCase())
     .replace(/[‘’`]/g, "'")
     .replace(/[–—]/g, "-")
-    .replace(/\byest\w*day\b|\byday\b/g, "yesterday")
-    .replace(/\bb4\b/g, "before")
     .replace(/\blast (?:night|evening)\b/g, "yesterday")
     .replace(new RegExp(`\\byesterday ${PART_OF_DAY}\\b`, "g"), "yesterday")
     .replace(new RegExp(`\\b(?:today|this) ${PART_OF_DAY}\\b`, "g"), "today")
@@ -404,6 +418,8 @@ export function resolveRelativeDate(text: string, anchors: DateAnchors): Resolve
       `^( )${SHORT_WEEKDAY} $`,
     ))
   ) {
+    // "Last mon" may be last month.
+    if (m[2] === "mon" && /last|past|this/.test(m[1])) return null;
     const back = (dow - weekday(m[2]) + 7) % 7;
     // Said on the same weekday: "last Saturday" is a week ago, but "Saturday" alone could be today.
     if (!back && !/last|on|past/.test(m[1])) return null;

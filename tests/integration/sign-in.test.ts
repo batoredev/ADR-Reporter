@@ -72,7 +72,8 @@ describe.skipIf(!hasTestDb)("wrong passwords", () => {
     vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 16 * 60 * 1000 });
     login = await freshServer();
     expect(await outcome(login({ email, password: DEMO_PASSWORD }, address()))).toBe("signed in");
-  });
+    // Some forty password checks, each slow on purpose; the 15 minutes are a simulated clock.
+  }, 20_000);
 
   it("do not matter for demo accounts once demo mode is off: their password is public", async () => {
     vi.stubEnv("DEMO_MODE", "true");

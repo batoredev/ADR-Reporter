@@ -6,14 +6,22 @@ import { AGE_UNIT_LABELS } from "@/lib/domain/labels";
 import { formatForDisplay } from "@/lib/domain/partial-date";
 import {
   ATTENTION_KINDS,
+  NO_ROOM_NOTE,
+  TAKEN_NOTE,
+  WAITING_NOTE,
+  noRoomMessage,
+  type RowList,
   CASE_FIELDS,
   chatState,
   MED_FIELDS,
   TEST_FIELDS,
   displayValue,
+  writtenIn,
   type ChatNote,
   type ChatState,
 } from "@/lib/domain/report-chat";
+import { openContradictions } from "@/lib/domain/contradictions";
+import { sameWording } from "@/lib/domain/pack-groups";
 import { db } from "@/server/db";
 import { writeAudit } from "@/server/audit";
 import { PAGE_MESSAGES } from "@/lib/domain/page-messages";
@@ -86,7 +94,8 @@ export async function buildReportSummary(
   const notesFor = (path: string, current: string) =>
     state.notes.filter((n) => {
       if (n.key !== path) return false;
-      const keep = n.value === current || (n.kind === "INFERRED" && current === n.value);
+      // The unit taken for an age with none is about both: "6 YEARS".
+      const keep = n.value === current || (path === "age" && n.value === `${values.ageValue} ${values.ageUnit}`);
       if (keep) used.add(n);
       return keep;
     });
@@ -97,7 +106,9 @@ export async function buildReportSummary(
     rows.set(path, r);
     const notes = notesFor(path, r);
     if (!r && !notes.length) return null;
-    return { path, label, value: shown ?? displayValue(field, r), source: sourceOf(path, notes), notes };
+    // The age itself was read or typed, also when its unit was not.
+    const about = notes.filter((n) => n.value === r);
+    return { path, label, value: shown ?? displayValue(field, r), source: sourceOf(path, about), notes };
   };
   const keep = (list: (SummaryRow | null)[]) => list.filter((r): r is SummaryRow => r !== null);
 
@@ -215,21 +226,121 @@ export async function buildReportSummary(
   }
 
   // Notes about documents and medicine pairs are not tied to one field.
+  const medicines = [...values.suspectedMedicines, ...values.concomitantProducts];
+  /** What found no place in the form, and was not written elsewhere in it since. */
+  const missingFrom = (n: ChatNote) => {
+    // A test is no medicine, and an old allergy in the medical history does not say that it is taken now.
+    const tests = n.key === `${NO_ROOM_NOTE}investigations`;
+    const listed = tests ? values.investigations.map((t) => t.testName) : medicines.map((m) => m.name);
+    return n.value
+      .split("\n")
+      .filter((name) => !listed.some((l) => sameWording(l, name)) && !writtenIn(values.additionalInformation, name));
+  };
   const general = state.notes.filter(
     (n) =>
       !rows.has(n.key) &&
       (["HELD", "SIMILAR", "MERGED"].includes(n.kind) ||
-        /^(?:strength|placed|packs?|entry|form|product):/.test(n.key)) &&
+        /^(?:strength|placed|packs?|entry|form|product|typed|shared|taken):/.test(n.key)) &&
       // Settled in the form: only one suspected medicine is left.
-      (n.kind !== "UNDECIDED" || values.suspectedMedicines.filter((m) => m.name.trim()).length > 1),
+      (n.key.startsWith(NO_ROOM_NOTE)
+        ? missingFrom(n).length > 0
+        : n.key === WAITING_NOTE
+          ? // Until each of them is in the report, also when it was added in the form.
+            n.value.split("\n").some((name) => !medicines.some((m) => sameWording(m.name, name)))
+          : /^(?:shared|typed|taken):/.test(n.key)
+            ? // Until it, or one of the two, is taken out or renamed in the form.
+              n.value.split("\n").every((name) => medicines.some((m) => sameWording(m.name, name)))
+            : n.kind !== "UNDECIDED" || values.suspectedMedicines.filter((m) => m.name.trim()).length > 1),
   );
-  const current = [...used, ...general];
+  const unfilled: ChatNote[] =
+    state.unfilled === undefined
+      ? []
+      : [
+          {
+            key: "unfilled",
+            kind: "INVALID",
+            label: "Not in the report yet",
+            value: "",
+            message:
+              "Something from your last answer or photo is saved in the chat, but could not be added to the report. The app tries again when the chat is opened. If this stays, compare the report with the chat and add what is missing in the form.",
+          },
+        ];
+  const current = [
+    ...unfilled,
+    ...used,
+    ...general.map((n) =>
+      n.key.startsWith(NO_ROOM_NOTE)
+        ? { ...n, message: noRoomMessage(n.key.slice(NO_ROOM_NOTE.length) as RowList, missingFrom(n)) }
+        : n,
+    ),
+  ];
+  // The app's own description repeats what the report has, also what is still marked for a look.
+  const written = current.find((n) => n.key === "reactionDescription" && n.kind === "INFERRED");
+  if (written) {
+    const text = written.value.toLowerCase();
+    const unsure = sections
+      .flatMap((s) => s.rows)
+      .filter((r) => r.notes.some((n) => n.kind === "UNCLEAR") && text.includes(r.value.toLowerCase()))
+      .map((r) => r.label);
+    if (unsure.length)
+      current[current.indexOf(written)] = {
+        ...written,
+        message: `${written.message} It repeats what is marked to check: ${[...new Set(unsure)].join(", ")}.`,
+      };
+  }
   return {
     sections: sections.filter((s) => s.rows.length),
     attention: current.filter((n) => ATTENTION_KINDS.includes(n.kind)),
     info: current.filter((n) => !ATTENTION_KINDS.includes(n.kind)),
     autoFilled: provenance.length,
   };
+}
+
+/** What only the reporter can do, in the form or in the chat. */
+const FOR_THE_REPORTER = /\bin the form\b|\bSay which\b|\badd (?:a|another) (?:closer )?photo\b|\bType (?:its|the)\b/i;
+/** About death or seriousness: when these contradict each other, the reviewer has that in a list of its own. */
+const DEATH_AND_SERIOUSNESS = new Set(["outcome", "seriousAnswer", "seriousnessCriteria", "deathDate"]);
+
+/**
+ * What the reviewer should compare with the documents: the notes still open for these values, and which product was not
+ * taken where the prescription and the pack differ. Without what only the reporter can act on, and without anything of
+ * another patient's document. Only reads.
+ */
+export async function notesForReviewer(
+  client: Prisma.TransactionClient | typeof db,
+  caseId: string,
+  values: CaseFormValues,
+): Promise<{ label: string; message: string }[]> {
+  const chat = await client.reportChat.findUnique({ where: { caseId }, select: { state: true } });
+  if (!chat) return [];
+  const leftOut = await client.documentExtractionJob.findMany({
+    where: { caseId, status: "FAILED", errorMessage: PAGE_MESSAGES.SKIPPED },
+    select: { documentId: true },
+  });
+  try {
+    const state = chatState(chat.state);
+    const { attention, info } = await buildReportSummary(caseId, values, state, client);
+    const apart = openContradictions(values, state).length > 0;
+    return [...attention, ...info.filter((n) => n.key.startsWith(TAKEN_NOTE))]
+      .filter(
+        (n) =>
+          n.kind !== "HELD" &&
+          n.key !== "unfilled" &&
+          !leftOut.some((d) => d.documentId === n.documentId) &&
+          !(apart && DEATH_AND_SERIOUSNESS.has(n.key)),
+      )
+      .flatMap(({ label, message }) => {
+        const said = message
+          .split(/(?<=[.!?])\s+(?=[A-Z“"])/)
+          .filter((sentence) => !FOR_THE_REPORTER.test(sentence))
+          .join(" ");
+        return said ? [{ label, message: said }] : [];
+      });
+  } catch (error) {
+    // The page of the reviewer opens all the same, and says that something is missing.
+    console.error("The notes of the conversation could not be read", error);
+    return [{ label: "Notes", message: "The notes made while this report was filled in could not be read." }];
+  }
 }
 
 /** Preserve the single declaration separately from any reviewer's check against a document. */

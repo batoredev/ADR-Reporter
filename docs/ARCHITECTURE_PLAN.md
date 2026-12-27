@@ -259,6 +259,7 @@ Draft ──submit──▶ Submitted ──claim──▶ Under review ──ap
 - **Approve** requires:
   1. all six checklist items recorded for the current version, each Verified or Verified with exception with a reason
   2. no **Open** issues: each is Resolved, or Acknowledged as unavailable with a reason
+  3. no open contradiction about whether the patient died: only the reporter's answer settles it, never a reviewer's reason (decided 26 December 2026, until the hospital decides otherwise)
 
   Notes never block. Approval freezes the final version and PDF.
 - **Externally submitted / Acknowledged:** recorded by a coordinator. The app only records them; it never sends anything.

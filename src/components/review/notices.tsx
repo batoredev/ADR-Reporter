@@ -11,7 +11,7 @@ import type { unreadNotices } from "@/server/workflow/review-followup";
 
 export function ReviewNotices() {
   const { data, error, reload } = useApi<Awaited<ReturnType<typeof unreadNotices>>>("/notices");
-  if (error)
+  if (error && !data)
     return (
       <p role="alert">
         Could not load report updates.{" "}

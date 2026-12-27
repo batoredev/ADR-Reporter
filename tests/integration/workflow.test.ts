@@ -145,13 +145,14 @@ describe.skipIf(!hasTestDb)("review workflow (test database)", () => {
     }
   });
 
-  it("allows only one approval under concurrent requests and records each successful PDF access", async () => {
+  it("approves once under concurrent requests, tells each of them so, and records each successful PDF access", async () => {
     const { pharmacist, hod } = await users();
     const id = await submittedCase(pharmacist);
     await claimCase(hod, id);
     await verifyChecklist(hod, id);
-    const attempts = await Promise.allSettled(Array.from({ length: 8 }, () => approveCase(hod, id, 1)));
-    expect(attempts.filter((a) => a.status === "fulfilled")).toHaveLength(1);
+    const attempts = await Promise.all(Array.from({ length: 8 }, () => approveCase(hod, id, 1)));
+    expect(new Set(attempts.map((a) => a.versionNo))).toEqual(new Set([2]));
+    expect(await db.auditLog.count({ where: { caseId: id, action: "CASE_APPROVED" } })).toBe(1);
     expect(await db.caseVersion.count({ where: { caseId: id, reason: "APPROVED" } })).toBe(1);
     const version = await db.caseVersion.findFirstOrThrow({ where: { caseId: id, reason: "APPROVED" } });
     const response = await casePdf(hod, id, String(version.versionNo));

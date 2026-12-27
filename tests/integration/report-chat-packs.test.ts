@@ -1,18 +1,22 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import sharp from "sharp";
+import fieldMap from "../../docs/reference/adrrf-v1.4-field-map.json";
 import { db } from "@/server/db";
 import { emptyConcomitantProduct, emptySuspectedMedicine } from "@/lib/domain/case-form";
 import { chatExtractionSchema, type ChatExtraction } from "@/lib/domain/chat-extraction";
 import { chatState } from "@/lib/domain/report-chat";
+import type { CaseSnapshot } from "@/lib/domain/snapshot";
 import { toFormValues } from "@/lib/domain/case-form";
 import * as provider from "@/server/ai/provider";
-import { createDraft, loadCase, saveDraft } from "@/server/workflow/cases";
+import { generatePvpiPdf } from "@/server/pdf/pvpi-form";
+import { createDraft, loadCase, saveDraft, submitCase } from "@/server/workflow/cases";
 import { processChatJob, uploadChatBatch } from "@/server/workflow/chat-documents";
 import {
   getReportChat,
   sendReportChatMessage,
   skipChatDocument,
+  undoMedicinePair,
   type ReportChatView,
 } from "@/server/workflow/report-chat";
 import { form } from "../fixtures/form";
@@ -575,6 +579,110 @@ describe.skipIf(!hasTestDb)("report assistant: several photos of one medicine", 
     expect(view.question?.field).not.toBe("batchLot");
   }, 60_000);
 
+  it.each([
+    [
+      "two expiry dates on one batch",
+      ["pack", { name: "Moxikind CV 625", batchLot: "NND0361A", expiryDate: "2027-10" }],
+      ["pack", { name: "Moxikind CV 625", batchLot: "NND0361A", expiryDate: "2028-10" }],
+      /Expiry date: .* The report value was kept/,
+    ],
+    [
+      "two makers of one batch",
+      ["pack", { name: "Moxikind CV 625", batchLot: "NND0361A", manufacturer: "Mankind" }],
+      ["pack", { name: "Moxikind CV 625", batchLot: "NND0361A", manufacturer: "Cipla" }],
+      /Manufacturer: .* The report value was kept/,
+    ],
+    [
+      "two strengths on one batch",
+      ["pack", { name: "Dolo 650", batchLot: "DL123456" }],
+      ["pack", { name: "Dolo 500", batchLot: "DL123456" }],
+      /show 2 packs: Dolo (?:650|500), batch DL123456; Dolo (?:650|500), batch DL123456\./,
+    ],
+    [
+      "two batches with numbers in a row",
+      ["pack", { name: "Dolo 650", batchLot: "DL123456", expiryDate: "2027-10" }],
+      ["pack", { name: "Dolo 650", batchLot: "DL123457", expiryDate: "2027-10" }],
+      /Batch or lot: .* The report value was kept/,
+    ],
+    [
+      "strengths written with a separator",
+      ["prescription", { name: "Heparin 5,000 IU" }],
+      ["pack", { name: "Heparin 25,000 IU", batchLot: "HP445566" }],
+      /The prescription says "Heparin 5,000 IU", the pack "Heparin 25,000 IU"\. Check which one the patient took/,
+    ],
+  ] as [string, Photo, Photo, RegExp][])(
+    "tells the reporter about %s, whichever photo was added first",
+    async (_, one, two, told) => {
+      for (const order of [
+        [one, two],
+        [two, one],
+      ]) {
+        const { user, id } = await setup();
+        await show(user, id, ...order);
+        expect(
+          (await saved(id)).notes.filter((n) => n.kind === "CONFLICT").map((n) => `${n.label}: ${n.message}`),
+        ).toEqual(expect.arrayContaining([expect.stringMatching(told)]));
+      }
+    },
+    60_000,
+  );
+  it("tells the reporter about each of three batch numbers in a row, in every order of the photos", async () => {
+    const batches = ["AX00121", "AX00122", "AX00123"];
+    for (const [i, j, k] of [
+      [0, 1, 2],
+      [0, 2, 1],
+      [1, 0, 2],
+      [1, 2, 0],
+      [2, 0, 1],
+      [2, 1, 0],
+    ]) {
+      const { user, id } = await setup();
+      const pack = (n: number): Photo => [
+        "pack",
+        { name: "Paracetamol 500 mg tablet", batchLot: batches[n], expiryDate: "2027-10" },
+      ];
+      await show(user, id, ["prescription", { name: "Paracetamol 500 mg tablet" }], pack(i), pack(j), pack(k));
+      const { medicines: records, notes } = await saved(id);
+      const packs = Object.values(records).flatMap((r) => r.packs);
+      expect(packs.map((p) => p.batch).sort()).toEqual(batches);
+      expect(new Set(packs.flatMap((p) => p.photos)).size).toBe(3);
+      const told = notes.filter((n) => n.kind === "CONFLICT").map((n) => n.message);
+      for (const batch of batches) expect(told.join(" ")).toContain(batch);
+    }
+  }, 60_000);
+  it.each([
+    ["two expiry dates", { expiryDate: "2027-10" }, { expiryDate: "2028-10" }, "October 2028", "October 2027"],
+    ["two makers", { manufacturer: "Sava" }, { manufacturer: "Nimbus Pharma" }, "Nimbus Pharma", "Sava"],
+  ] as [string, Shown, Shown, string, string][])(
+    "tells the reporter about %s on packs with one batch number",
+    async (_, one, two, ...values) => {
+      for (const [first, second] of [
+        [one, two],
+        [two, one],
+      ]) {
+        const { user, id } = await setup();
+        const pack = (more: Shown): Photo => [
+          "pack",
+          { name: "Paracetamol 500 mg tablet", batchLot: "AX00121", ...more },
+        ];
+        await show(user, id, pack(first), pack(second));
+        const told = (await saved(id)).notes.filter((n) => n.kind === "CONFLICT").map((n) => n.message);
+        for (const value of values) expect(told.join(" ")).toContain(value);
+      }
+    },
+    60_000,
+  );
+  it("asks whether plain and liposomal amphotericin B are one medicine, whichever photo was added first", async () => {
+    const photos: Photo[] = [
+      ["prescription", { name: "Amphotericin B 50 mg" }],
+      ["pack", { name: "Liposomal Amphotericin B 50 mg", batchLot: "AM445566" }],
+    ];
+    for (const order of [photos, [...photos].reverse()]) {
+      const { user, id } = await setup();
+      expect((await show(user, id, ...order)).question?.kind).toBe("pair");
+    }
+  }, 60_000);
+
   it("merges two entries when the reporter says they are one medicine", async () => {
     const { user, id } = await setup(["Amoxicillin"]);
     let view = await show(user, id, ["prescription", { name: "Flutifer Nasal spray" }], ["pack", { name: "Flutiler" }]);
@@ -628,6 +736,31 @@ describe.skipIf(!hasTestDb)("report assistant: several photos of one medicine", 
     expect([m.batchLot, m.expiryDate, m.manufacturer]).toEqual(["GKH1585A", "2028-02", "Mankind"]);
     expect(view.question?.kind).not.toBe("pack");
     expect(view.summary.attention.filter((n) => /packs|Understood from/.test(n.message))).toEqual([]);
+  }, 60_000);
+
+  it("asks which pack was taken when two batch numbers differ in one character and the makers differ", async () => {
+    const name = "Paracetamol 650 mg tablet";
+    const cipla: Photo = ["pack", { name, batchLot: "AX4417", expiryDate: "2027-10", manufacturer: "Cipla" }];
+    const sun: Photo = ["pack", { name, batchLot: "AX4418", expiryDate: "2027-10", manufacturer: "Sun Pharma" }];
+    const makers: Record<string, string> = { AX4417: "Cipla", AX4418: "Sun Pharma" };
+    for (const order of [
+      [cipla, sun],
+      [sun, cipla],
+    ])
+      for (const taken of Object.keys(makers)) {
+        const { user, id } = await setup();
+        let view = await show(user, id, ["prescription", { name }], ...order);
+        const packs = Object.values((await saved(id)).medicines).flatMap((r) => r.packs);
+        expect(Object.fromEntries(packs.map((p) => [p.batch, p.manufacturer]))).toEqual(makers);
+        // Until it is answered, the report holds one pack's details, not a mixture.
+        const held = await suspect(user, id);
+        expect(held.manufacturer).toBe(makers[held.batchLot!]);
+        view = await upTo(user, id, view, "pack");
+        expect(Object.keys(view.question!.options!).sort()).toEqual(Object.keys(makers));
+        await say(user, id, view, taken);
+        const m = await suspect(user, id);
+        expect([m.batchLot, m.manufacturer]).toEqual([taken, makers[taken]]);
+      }
   }, 60_000);
 
   it.each([
@@ -689,19 +822,81 @@ describe.skipIf(!hasTestDb)("report assistant: several photos of one medicine", 
     expect([m.batchLot, m.expiryDate, m.manufacturer]).toEqual(["GKH1585A", "2028-02", null]);
   }, 60_000);
 
-  it("still asks which form was taken when the prescription names another form than the pack chosen", async () => {
-    const { user, id } = await setup();
-    let view = await show(
-      user,
-      id,
-      ["prescription", { name: "Diclofenac gel" }],
-      ["pack", { name: "Diclofenac gel", batchLot: "DG10001", expiryDate: "2027-08" }],
-      ["pack", { name: "Diclofenac 50 mg tablets", batchLot: "DT20002", expiryDate: "2028-01" }],
-    );
-    view = await upTo(user, id, view, "pack");
-    view = await say(user, id, view, "DT20002");
-    expect(view.summary.attention.filter((n) => /appears as/.test(n.message))).toHaveLength(1);
+  /** Answers which medicine is suspected, if that is asked, so that no medicine is still waiting for it. */
+  const suspecting = (user: User, id: string, view: ReportChatView, name: string) =>
+    view.question?.kind === "suspect" ? say(user, id, view, name) : view;
+
+  it("asks which was taken of a suppository and a tablet, and has only that one, or both", async () => {
+    const [prescribed, packed] = ["Paracetamol 250 mg suppository", "Paracetamol 250 mg tablet"];
+    const photos: Photo[] = [
+      ["prescription", { name: prescribed }],
+      ["pack", { name: packed, batchLot: "PC445566" }],
+    ];
+    for (const order of [photos, [...photos].reverse()])
+      for (const answer of [packed, prescribed, "BOTH"]) {
+        const { user, id } = await setup();
+        let view = await show(user, id, ...order);
+        expect(view.question?.kind).toBe("pair");
+        view = await say(user, id, view, answer);
+        view = await suspecting(user, id, view, prescribed);
+        expect((await medicines(user, id)).sort()).toEqual(answer === "BOTH" ? [prescribed, packed] : [answer]);
+        expect(view.summary.attention.filter((n) => /which (?:form|one) the patient took/.test(n.message))).toEqual([]);
+      }
   }, 60_000);
+
+  describe("a pack of the prescribed medicine and one of another form or kind", () => {
+    const photosOf = (prescribed: string, other: string): Photo[] => [
+      ["prescription", { name: prescribed }],
+      ["pack", { name: prescribed, batchLot: "OWN10001", expiryDate: "2027-08" }],
+      ["pack", { name: other, batchLot: "OTH20002", expiryDate: "2028-01" }],
+    ];
+    it("are told apart by the answer: the one that was taken has its own batch, the other pack is mentioned", async () => {
+      const { user, id } = await setup();
+      let view = await show(user, id, ...photosOf("Diclofenac gel", "Diclofenac 50 mg tablets"));
+      view = await upTo(user, id, view, "pair");
+      view = await say(user, id, view, "Diclofenac 50 mg tablets");
+      const { name, batchLot, route } = await suspect(user, id);
+      expect([name, batchLot, route]).toEqual(["Diclofenac 50 mg tablets", "OTH20002", "Oral"]);
+      expect(await medicines(user, id)).toHaveLength(1);
+      expect(view.summary.info.map((n) => n.message)).toContain(
+        'The prescription says "Diclofenac gel". The patient took "Diclofenac 50 mg tablets", so that is what the report has.',
+      );
+    }, 60_000);
+    const names = ["prescription", "its pack", "other pack"];
+    const orders = [
+      [0, 1, 2],
+      [0, 2, 1],
+      [1, 0, 2],
+      [1, 2, 0],
+      [2, 0, 1],
+      [2, 1, 0],
+    ];
+    it.each(
+      [
+        ["Diclofenac gel", "Diclofenac 50 mg tablets"],
+        ["Metformin 500 mg", "Metformin XR 500 mg"],
+      ].flatMap(([prescribed, other]) =>
+        orders.map((order) => [prescribed, other, order.map((n) => names[n]).join(", "), order] as const),
+      ),
+    )(
+      "are two medicines, %s with its own batch and %s, when the reporter says so (%s)",
+      async (prescribed, other, _, order) => {
+        const { user, id } = await setup();
+        const photos = photosOf(prescribed, other);
+        let view = await show(user, id, ...order.map((n) => photos[n]));
+        view = await upTo(user, id, view, "pair");
+        view = await say(user, id, view, "DIFFERENT");
+        const asked = view.question?.kind;
+        await suspecting(user, id, view, prescribed);
+        expect((await medicines(user, id)).sort()).toEqual([prescribed, other].sort());
+        const { c } = await loadCase(user, id);
+        expect(c.suspectedMedicines.find((m) => m.name === prescribed)?.batchLot).toBe("OWN10001");
+        // Which of the two is suspected is the reporter's to say, whichever photo came first.
+        expect(asked).toBe("suspect");
+      },
+      60_000,
+    );
+  });
 
   it("keeps the route of the chosen pack when the other pack shows no form", async () => {
     const { user, id } = await setup();
@@ -715,7 +910,7 @@ describe.skipIf(!hasTestDb)("report assistant: several photos of one medicine", 
     expect([m.name, m.batchLot, m.route]).toEqual(["Diclofenac gel", "DG10001", "Topical"]);
   }, 60_000);
 
-  it("asks for a look when the prescription and the pack are another type or salt of one medicine", async () => {
+  it("tells what the prescription says when the pack taken is another type or salt of the medicine", async () => {
     for (const [prescribed, packed] of [
       ["Metformin 500 mg", "Metformin XR 500 mg"],
       ["Metoprolol tartrate 50 mg", "Metoprolol succinate 50 mg"],
@@ -727,12 +922,11 @@ describe.skipIf(!hasTestDb)("report assistant: several photos of one medicine", 
         ["prescription", { name: prescribed }],
         ["pack", { name: packed, batchLot: "PK10001", expiryDate: "2027-08" }],
       );
-      // The pack is linked only once the reporter says they are one medicine (T-17).
       expect(view.question?.kind).toBe("pair");
-      view = await say(user, id, view, "SAME");
-      const notes = view.summary.attention.filter((n) => n.message.includes("The prescription says"));
+      view = await say(user, id, view, packed);
+      const notes = view.summary.info.filter((n) => n.message.includes("The prescription says"));
       expect(notes.map((n) => n.message)).toEqual([
-        expect.stringContaining(`The prescription says "${prescribed}", the pack "${packed}": another `),
+        `The prescription says "${prescribed}". The patient took "${packed}", so that is what the report has.`,
       ]);
     }
   }, 60_000);
@@ -959,17 +1153,118 @@ describe.skipIf(!hasTestDb)("report assistant: several photos of one medicine", 
   }, 60_000);
 
   // ISSUE-014: two entries the reporter typed are joined only when they are the same entry; a brand and its generic
-  // name stay two, told by the "listed twice" warning; the pack's batch is not guessed onto either, but shown to check.
+  // name stay two, told by the "listed twice" warning. The pack's batch goes to the entry with exactly its name.
   it("keeps a brand and its generic name typed into the draft as two entries, and says the medicine is listed twice", async () => {
     const { user, id } = await setup(["Crocin 500 mg", "Paracetamol 500 mg"]);
     await show(user, id, ["pack", { name: "Crocin 500 mg", batchLot: "PX22014" }]);
     const { c } = await loadCase(user, id);
     expect(c.suspectedMedicines.map((m) => [m.name, m.batchLot ?? ""])).toEqual([
-      ["Crocin 500 mg", ""],
+      ["Crocin 500 mg", "PX22014"],
       ["Paracetamol 500 mg", ""],
     ]);
     const view = await getReportChat(user, id);
     expect(view.completeness.warnings.some((w) => w.message.includes("is listed twice"))).toBe(true);
-    expect(JSON.stringify(view.summary)).toMatch(/PX22014.{1,4} from pack-\d+\.png, page 1 could not be used/);
   }, 60_000);
+
+  /** Submits the report, and gives the medicine rows of the submitted copy and of the printed form. */
+  async function submittedRows(user: User, id: string) {
+    const { c } = await loadCase(user, id);
+    await submitCase(user, id, { lockVersion: c.lockVersion, declaration: true });
+    const { snapshot } = await db.caseVersion.findFirstOrThrow({
+      where: { caseId: id },
+      orderBy: { versionNo: "desc" },
+    });
+    const copy = snapshot as unknown as CaseSnapshot;
+    const { filledFields } = await generatePvpiPdf(copy, {
+      mode: "draft",
+      caseNumber: c.caseNumber,
+      versionLabel: "v1",
+      generatedOn: "23/12/2026",
+      fictional: true,
+    });
+    const filled = filledFields as Record<string, string>;
+    return {
+      form: c.suspectedMedicines.map((m) => [m.name, m.manufacturer, m.batchLot, m.expiryDate]),
+      copy: copy.suspectedMedicines.map((m) => [m.name, m.manufacturer, m.batchLot, m.expiryDate]),
+      pdf: fieldMap.suspectedMedicines.rows
+        .map((r) => [r.name, r.manufacturer, r.batchLotNo, r.expiryDate].map((box) => filled[box] ?? ""))
+        .filter((r) => r.some(Boolean)),
+      all: Object.values(filled).join(" "),
+    };
+  }
+
+  it.each([
+    ["A7AEZ002", "2027-10", "Copmed", "GKH1585A", "Mankind"],
+    ["GKH1585A", "2028-02", "Mankind", "A7AEZ002", "Copmed"],
+  ])(
+    "prints the batch, expiry and maker of pack %s when that is the pack chosen",
+    async (batch, expiry, maker, otherBatch, otherMaker) => {
+      const name = "Moxikind CV 625";
+      const { user, id } = await setup();
+      let view = await show(
+        user,
+        id,
+        ["prescription", { name }],
+        ["pack", { name, batchLot: "A7AEZ002", expiryDate: "2027-10", manufacturer: "Copmed" }],
+        ["pack", { name, batchLot: "GKH1585A", expiryDate: "2028-02", manufacturer: "Mankind" }],
+      );
+      view = await upTo(user, id, view, "pack");
+      await say(user, id, view, batch);
+      const rows = await submittedRows(user, id);
+      expect(rows.form).toEqual([[name, maker, batch, expiry]]);
+      expect(rows.copy).toEqual(rows.form);
+      expect(rows.pdf).toHaveLength(1);
+      expect(rows.pdf[0].slice(0, 3)).toEqual([name, maker, batch]);
+      expect(rows.pdf[0][3]).toContain(expiry.slice(0, 4));
+      expect(rows.all).not.toContain(otherBatch);
+      expect(rows.all).not.toContain(otherMaker);
+    },
+    60_000,
+  );
+
+  it.each<[string, string[], string, string]>([
+    ["no other medicine", [], "Flutiler", "Flutifer Nasal spray"],
+    ["no other medicine", [], "Flutifer Nasal spray", "Flutiler"],
+    ["a suspected medicine already in the report", ["Amoxicillin 500 mg"], "Amoxicillin 500 mg", ""],
+  ])(
+    'leaves the report as if they had been called different when "same" is undone: %s %j, suspected %s',
+    async (_, already, suspected, other) => {
+      const packed = { name: "Flutiler", batchLot: "NND0361A", expiryDate: "2027-10", manufacturer: "Cipla" };
+      const story = async (undone: boolean) => {
+        const { user, id } = await setup(already);
+        let view = await show(user, id, ["prescription", { name: "Flutifer Nasal spray" }], ["pack", packed]);
+        expect(view.question?.kind).toBe("pair");
+        if (undone) {
+          view = await say(user, id, view, "SAME");
+          const { revision, lockVersion } = view;
+          await undoMedicinePair(user, id, { id: view.undoPair!.id, revision, lockVersion });
+          view = await getReportChat(user, id);
+        } else view = await say(user, id, view, "DIFFERENT");
+        const rows = async () => {
+          const { c } = await loadCase(user, id);
+          return [
+            c.suspectedMedicines.map((m) => [m.name, m.manufacturer, m.batchLot, m.expiryDate]),
+            c.concomitantProducts.map((m) => m.name),
+          ];
+        };
+        const first = {
+          rows: await rows(),
+          asked: view.question && [view.question.kind, view.question.text, view.question.options],
+          notes: view.summary.attention.map((n) => [n.kind, n.label, n.message]),
+        };
+        if (view.question?.kind === "suspect") await say(user, id, view, suspected);
+        return { first, rows: await rows(), printed: await submittedRows(user, id) };
+      };
+      const [different, undone] = [await story(false), await story(true)];
+      expect(undone.first).toEqual(different.first);
+      expect(undone.rows).toEqual(different.rows);
+      expect(undone.printed.pdf).toEqual(different.printed.pdf);
+      // The medicine that is suspected keeps what its own photo shows, and nothing from the other.
+      const own = suspected === "Flutiler" ? ["Cipla", "NND0361A", "2027-10"] : [null, null, null];
+      expect(undone.rows[0]).toEqual([[suspected, ...own]]);
+      expect(undone.rows[1]).toEqual(other ? [other] : ["Flutifer Nasal spray", "Flutiler"]);
+      expect(undone.printed.copy).toEqual(undone.printed.form);
+    },
+    60_000,
+  );
 });

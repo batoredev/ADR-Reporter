@@ -18,13 +18,38 @@ import {
   inferRoute,
   medicineKey,
   normalizeRoute,
+  plainAmounts,
+  productDifference,
   sameMedicine,
   tidyMedicineName,
   correctMedicineSpelling,
+  packDifference,
 } from "./medicines";
-import { isRecognised, type MedicinePair, type MedicineRecord } from "./pack-groups";
+import {
+  isRecognised,
+  packsLeft,
+  packsNamed,
+  sameExpiry,
+  type MedicinePack,
+  type MedicinePair,
+  type MedicineRecord,
+} from "./pack-groups";
 import { formatForDisplay, isValidPartialDate } from "./partial-date";
-import { parseIndianDate } from "./clinical-text";
+import { partOfAmount, plainFractions, unclearDose } from "./amounts";
+import { parseIndianDate, YEARS_FROM_AGE } from "./clinical-text";
+import {
+  dateOfSomethingElse,
+  doubtfullyDenied,
+  endSaid,
+  optionAt,
+  numberOfSomethingElse,
+  overstated,
+  sameInOtherWords,
+  STATED,
+  withoutDenied,
+  type Said,
+} from "./evidence";
+import { claimsAbout, criteriaIn, openContradictions, type Claim, type Contradiction } from "./contradictions";
 
 export const UPLOAD_LIMITS = {
   files: 20,
@@ -149,6 +174,10 @@ export interface ChatFact {
   alternative?: string;
   /** For a date given in words ("yesterday", "2 days after the prescription"): what it was counted from. */
   dateBasis?: string;
+  /** The date or maker of the pack the reporter chose, by its batch or its place: chosen with the pack, not told. */
+  withPack?: boolean;
+  /** Read from a pack, which prints a strength and not the dose that was taken. */
+  onPack?: boolean;
 }
 export const NOTE_KINDS = [
   "UNCLEAR",
@@ -174,6 +203,47 @@ export const ATTENTION_KINDS: NoteKind[] = [
   "UNDECIDED",
   "PRESUMED",
 ];
+
+/** Names the medicines that wait for the reporter to say which one is suspected: they are not in the report yet. */
+export const WAITING_NOTE = "placed:waiting";
+
+/** The answer that every product offered was taken. */
+export const BOTH_TAKEN = "BOTH";
+/** Names the product that was not taken, where the prescription and a pack differ and the reporter said which one was. */
+export const TAKEN_NOTE = "taken:";
+
+/**
+ * Two names that may be one medicine; or (with a source) the product that the prescription or the report names and a
+ * pack of another one: then `taken` is the key of the one the reporter said was taken.
+ */
+export interface ChatPair extends MedicinePair {
+  source?: "PRESCRIPTION" | "REPORT";
+  taken?: string;
+}
+
+/** How many of each the form has room for. */
+export const MAX_ROWS = { suspectedMedicines: MAX_SUSPECTED, concomitantProducts: 20, investigations: 20 } as const;
+export type RowList = keyof typeof MAX_ROWS;
+const ROW_NAMES: Record<RowList, string> = {
+  suspectedMedicines: "suspected medicines",
+  concomitantProducts: "other medicines",
+  investigations: "tests",
+};
+/** Names what was read or answered and found no place in the form: one note for each list that is full. */
+export const NO_ROOM_NOTE = "placed:full:";
+export function noRoomMessage(list: RowList, names: string[]) {
+  const several = names.length > 1;
+  const all = several ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0];
+  return `${all} ${several ? "are" : "is"} not in the report: the form has room for ${MAX_ROWS[list]} ${ROW_NAMES[list]}. Write ${several ? "them" : "it"} under "${CASE_FIELDS.additionalInformation}" in the form.`;
+}
+/** The form has no place left for another medicine or test of this kind. */
+export class NoRoomError extends Error {
+  constructor(readonly list: RowList) {
+    super(`The form has room for ${MAX_ROWS[list]} ${ROW_NAMES[list]}.`);
+  }
+}
+/** Failed tries to fill the report from what is recorded, after which it is left to the reporter. */
+export const FILL_TRIES = 5;
 
 /** Something the app decided while filling the report, shown at the final confirmation. */
 export interface ChatNote {
@@ -209,13 +279,43 @@ export interface ChatState {
   /** What the photos say about each medicine, one entry per medicine however many photos show it. */
   medicines: Record<string, MedicineRecord>;
   /** Names that may be one medicine, with the reporter's answer. The key is "one medicine's key|the other's". */
-  pairs: Record<string, MedicinePair>;
+  pairs: Record<string, ChatPair>;
   /**
    * Medicine rows the assistant added to the form. Any other row was typed by the reporter, and two of those are joined
    * only when they are the same entry twice.
    */
   made?: string[];
+  /**
+   * Set together with an answer that is recorded, and removed when the report is filled from it: the failed tries so
+   * far. While it is here, the report may lack something the reporter has said.
+   */
+  unfilled?: number;
+  /** A message with a detail of a medicine it does not name: the reporter says which one it is about. */
+  unnamed?: { id: string; text: string };
+  /** Packs on photos that show no name, by photo: what they show, and the medicine the reporter says it is. */
+  owners: Record<string, PackOwner>;
+  /**
+   * Where the details of a pack without a name were put, by photo. They are taken out again when it may be another
+   * medicine's (`taken`), and go to another one only when its batch or the reporter says so.
+   */
+  placed: Record<string, { key: string; rowId: string; taken?: boolean }>;
+  /** What the documents say about death and seriousness, in their own words. */
+  claims?: Claim[];
+  /** Those of them the reporter has settled, by saying what is right. */
+  settledClaims?: string[];
 }
+interface PackOwner {
+  shows: string;
+  /** A medicine's key, its name as the reporter typed it, or one of the two below. */
+  answer?: string;
+  /** What that medicine was called in the report then: "Dolo 500", when there is a Dolo 650 too. */
+  name?: string;
+}
+/** The pack is none of the medicines in the report; nobody knows which one it is. */
+export const NO_OWNER = "NONE";
+export const OWNER_UNKNOWN = "UNKNOWN";
+export const namedOwner = (answer: string | undefined) =>
+  answer && answer !== NO_OWNER && answer !== OWNER_UNKNOWN ? answer : null;
 const emptyState = (): ChatState => ({
   decisions: {},
   roles: {},
@@ -228,6 +328,8 @@ const emptyState = (): ChatState => ({
   undecided: [],
   medicines: {},
   pairs: {},
+  owners: {},
+  placed: {},
 });
 
 /** The question which medicine is suspected. */
@@ -282,12 +384,15 @@ export function chatState(raw: unknown): ChatState {
       skipOptional: z.boolean().catch(false).default(false),
       inferredSuspect: z.string().optional().catch(undefined),
       undecided: z.array(z.string()).catch([]).default([]),
+      unfilled: z.number().optional().catch(undefined),
+      unnamed: z.object({ id: z.string(), text: z.string() }).optional().catch(undefined),
       medicines: z
         .record(
           z.string(),
           z.object({
             name: z.string(),
             edited: z.boolean().optional(),
+            typed: z.string().optional(),
             prescribed: z.string().optional(),
             brand: z.string().optional(),
             composition: z.string().optional(),
@@ -298,7 +403,10 @@ export function chatState(raw: unknown): ChatState {
                 batch: z.string().optional(),
                 alternative: z.string().optional(),
                 expiry: z.string().optional(),
+                otherExpiries: z.array(z.string()).optional(),
                 manufacturer: z.string().optional(),
+                otherManufacturers: z.array(z.string()).optional(),
+                product: z.string().optional(),
                 photos: z.array(z.string()),
               }),
             ),
@@ -310,11 +418,45 @@ export function chatState(raw: unknown): ChatState {
       pairs: z
         .record(
           z.string(),
-          z.object({ a: z.string(), b: z.string(), answer: z.enum(["SAME", "DIFFERENT"]).optional().catch(undefined) }),
+          z.object({
+            a: z.string(),
+            b: z.string(),
+            answer: z.enum(["SAME", "DIFFERENT"]).optional().catch(undefined),
+            source: z.enum(["PRESCRIPTION", "REPORT"]).optional().catch(undefined),
+            taken: z.string().optional().catch(undefined),
+          }),
         )
         .catch({})
         .default({}),
+      owners: z
+        .record(
+          z.string(),
+          z.object({
+            shows: z.string(),
+            answer: z.string().optional().catch(undefined),
+            name: z.string().optional().catch(undefined),
+          }),
+        )
+        .catch({})
+        .default({}),
+      placed: z
+        .record(z.string(), z.object({ key: z.string(), rowId: z.string(), taken: z.boolean().optional() }))
+        .catch({})
+        .default({}),
       made: z.array(z.string()).catch([]).default([]),
+      claims: z
+        .array(
+          z.object({
+            id: z.string(),
+            field: z.string(),
+            value: z.string(),
+            quote: z.string(),
+            source: z.string(),
+          }),
+        )
+        .optional()
+        .catch(undefined),
+      settledClaims: z.array(z.string()).optional().catch(undefined),
     })
     .safeParse(raw ?? {});
   return parsed.success ? parsed.data : emptyState();
@@ -356,7 +498,10 @@ export function factKey(f: Pick<ChatFact, "entityKey" | "field">) {
 const FILLER_WORDS = new Set(["and", "with", "the", "of", "a", "an", "on", "in", "to", "had", "has", "have"]);
 /** Unless negated ("no liver problems", "not serious"). Only the cue itself is matched. */
 const unless = (negation: string, pattern: string) =>
-  new RegExp(`(?<=^(?!.*\\b(?:${negation})\\b).*)\\b(?:${pattern})`, "i");
+  Object.assign(new RegExp(`(?<=^(?!.*\\b(?:${negation})\\b).*)\\b(?:${pattern})`, "i"), {
+    /** The cue wherever it stands, also negated. */
+    anywhere: `\\b(?:${pattern})`,
+  });
 const NEGATED_FINDING = "no|not|denies|denied|without|normal|nil|none";
 /** Words that make a listed option clear in its source quote. */
 const ENUM_CUES: Record<string, RegExp> = {
@@ -372,11 +517,11 @@ const ENUM_CUES: Record<string, RegExp> = {
   "outcome:NOT_RECOVERED":
     /\b(?:not (?:yet )?(?:recovered|resolved|better|improved)|no improvement|persist\w*|wors\w*|ongoing|still)\b/i,
   "outcome:RECOVERED_WITH_SEQUELAE": /\b(?:sequel\w*|scar\w*|permanent|residual|lasting)\b/i,
-  "outcome:FATAL": /\b(?:died|death|fatal|expired|passed away)\b/i,
+  "outcome:FATAL": /\b(?:die[ds]?|death|fatal|expired|passed away)\b/i,
   "seriousAnswer:NO": /\b(?:not serious|non[- ]?serious|mild|minor|no)\b/i,
   "seriousAnswer:YES": unless(
     "not serious|non[- ]?serious|not life",
-    "serious|hospital\\w*|admitted|life[- ]threatening|death|died|disab\\w*|icu",
+    "serious|hospital\\w*|admitted|life[- ]threatening|death|died|dead|fatal|expired|passed away|disab\\w*|icu",
   ),
   "rechallenge:NOT_REINTRODUCED":
     /\b(?:not (?:given|restarted|re-?started|reintroduced|used|taken) again|not (?:reintroduced|re-?started|resumed)|never (?:given|restarted|used|taken) again|never (?:restarted|resumed)|no rechallenge|not re-?challenged)\b/i,
@@ -388,13 +533,37 @@ const ENUM_CUES: Record<string, RegExp> = {
   "historyFlags:ADDICTION": unless(NEGATED_FINDING, "addict\\w*|alcohol\\w*|smok\\w*|tobacco|drug abuse|substance"),
   "historyFlags:HEPATIC_DYSFUNCTION": unless(NEGATED_FINDING, "liver|hepat\\w*|cirrhosis|jaundice"),
   "historyFlags:RENAL_DYSFUNCTION": unless(NEGATED_FINDING, "kidney|renal|ckd|dialysis|nephr\\w*"),
-  "seriousnessCriteria:DEATH": /\b(?:died|death|fatal|expired|passed away)\b/i,
+  "seriousnessCriteria:DEATH": /\b(?:die[ds]?|death|fatal|expired|passed away)\b/i,
   "seriousnessCriteria:LIFE_THREATENING": unless("not", "life[- ]threatening"),
   "seriousnessCriteria:HOSPITALISATION": unless(NEGATED_FINDING, "hospital\\w*|admitted|admission|icu"),
   "seriousnessCriteria:DISABILITY": unless(NEGATED_FINDING, "disab\\w*|incapacit\\w*"),
   "seriousnessCriteria:CONGENITAL_ANOMALY": unless(NEGATED_FINDING, "congenital|birth defect"),
   "seriousnessCriteria:OTHER_MEDICALLY_IMPORTANT": /\b(?:medically important|important medical)\b/i,
 };
+
+const NEARLY =
+  /\b(?:almost|nearly|mostly|partly|partially)\s+(?:\w+\s+)?(?:gone|recovered|resolved|cleared|subsided|disappeared|healed|fine|well|normal|better)\b/i;
+/**
+ * The option the reporter's words give when the reading says another one: "he is a bit better" is Recovering, never
+ * Recovered. Null when the words fit the reading, no option, or several.
+ */
+export function optionInWords(field: string, value: string, quote: string): string | null {
+  if (!["outcome", "actionTaken"].includes(field) || !ENUM_CUES[`${field}:${value}`]) return null;
+  if (field === "outcome" && value === "RECOVERED" && NEARLY.test(quote)) return "RECOVERING";
+  return needsEvidenceCheck(field, value, quote) ? optionSaid(field, quote) : null;
+}
+/** The one option whose words the quote holds without taking them back. */
+function optionSaid(field: string, quote: string): string | null {
+  const fits = Object.keys(FIELD_OPTIONS[field]).filter((option) => {
+    const found = ENUM_CUES[`${field}:${option}`]?.exec(quote);
+    return (
+      found &&
+      !/(?:\b(?:not|never|no)|n['’]t)\s*(?:\w+\s+)?$/i.test(quote.slice(0, found.index)) &&
+      !optionDenied(`${field}:${option}`, quote)
+    );
+  });
+  return fits.length === 1 ? fits[0] : null;
+}
 
 // Words that change nothing in a short answer to each question. With any other word ("advised to stop", "almost
 // recovered", "came back to the clinic") the answer says something more, and is read in full.
@@ -471,9 +640,82 @@ function holdsWords(quote: string, value: string): boolean {
     return false;
   });
 }
+/**
+ * Whether a text names this very medicine: "Also took Clopidogrel." does; "Examplex Plus", "Examplex-D" and "Examplex
+ * 100" do not name "Examplex" or "Examplex 10".
+ */
+export function writtenIn(text: string, name: string): boolean {
+  const [all, own] = [text.toLowerCase(), name.trim().toLowerCase()];
+  for (let at = own ? all.indexOf(own) : -1; at >= 0; at = all.indexOf(own, at + 1)) {
+    const after = all.slice(at + own.length);
+    if (/[\p{L}\d]$/u.test(all.slice(0, at)) || /^(?:-?[\p{L}\d]|[.,]\d|\s+[a-z]\b)/u.test(after)) continue;
+    // "Metformin XR" and "Metformin sustained release" are other products than "Metformin".
+    const next = after.match(/^\s+[a-z]+(?:[\s-]+[a-z]+)?/)?.[0] ?? "";
+    if (!packDifference(own, { name: own + next, composition: "" })) return true;
+  }
+  return false;
+}
+/** A yes/no reading is clear only when the words say it. */
+const BOOLEAN_CUES: Record<string, RegExp> = {
+  "usedToTreatReaction:true":
+    /\b(?:treat(?:ed|ment)?|reliev\w*|to control|managed with|for (?:it|this|that|the (?:reaction|rash|itch\w*|symptoms?|swelling|allergy|hives|urticaria)))\b/i,
+  "ongoing:true": /\b(?:still|continu\w*|ongoing|daily|regularly|currently|every day|is on|remains on)\b/i,
+  "ongoing:false": /\b(?:stopped|discontinued|withdrawn|withheld|no longer|completed|finished)\b/i,
+  "reactionOngoing:true":
+    /\b(?:still|ongoing|persist\w*|continu\w*|not (?:yet )?(?:resolved|recovered|better|gone))\b/i,
+  "reactionOngoing:false": /\b(?:resolved|recovered|stopped|subsided|disappeared|gone|settled|cleared)\b/i,
+};
+/** What the quote says of an option it has the words for: "not stopped" and "stop if a rash appears" take it back. */
+function saidOfOption(key: string, quote: string): Said {
+  const cue: (RegExp & { anywhere?: string }) | undefined = ENUM_CUES[key] ?? BOOLEAN_CUES[key];
+  return cue ? optionAt(quote, new RegExp(cue.anywhere ?? cue.source), key.startsWith("actionTaken:")) : "YES";
+}
+const optionDenied = (key: string, quote: string) => saidOfOption(key, quote) === "NO";
+/**
+ * A value held to what its own quote says. "Fever" from "no fever" and Drug withdrawn from "not stopped" are left out
+ * (null), so that they stay missing and are asked; "Rash, fever" from "rash, no fever" keeps the rash.
+ */
+export function heldToQuote(field: string, value: string, quote: string): string | null {
+  if (!quote.trim()) return value;
+  if (STATED.has(field)) return withoutDenied(field, value, quote);
+  if (DATE_FIELDS.has(field)) return endSaid(field, quote) === "NO" ? null : value;
+  if (ARRAY_FIELDS.has(field)) {
+    const items = criteriaIn(value);
+    const kept = items.filter((item) => !optionDenied(`${field}:${item}`, quote));
+    return kept.length === items.length ? value : kept.length ? JSON.stringify(kept) : null;
+  }
+  if (!optionDenied(`${field}:${value}`, quote)) return value;
+  if (!BOOLEAN_FIELDS.has(field))
+    return field === "outcome" || field === "actionTaken" ? optionSaid(field, quote) : null;
+  const other = value === "true" ? "false" : "true";
+  return BOOLEAN_CUES[`${field}:${other}`]?.test(quote) && !optionDenied(`${field}:${other}`, quote) ? other : null;
+}
+/** Whether words leave a value open without denying it: "no fever and vomiting", "not recovered until 14/11". */
+export const leftOpen = (field: string, value: string, words: string): boolean =>
+  doubtfullyDenied(field, value, words) ||
+  endSaid(field, words) === "DOUBT" ||
+  (ARRAY_FIELDS.has(field) ? criteriaIn(value) : [value]).some((o) => saidOfOption(`${field}:${o}`, words) === "DOUBT");
 /** Conservative quote checks flag transformations; they never certify what an image says. */
 export function needsEvidenceCheck(field: string, value: string, quote: string): boolean {
   if (!quote.trim()) return true;
+  if (heldToQuote(field, value, quote) !== value || overstated(field, value, quote)) return true;
+  if (leftOpen(field, value, quote)) return true;
+  // Admission that was only advised, or refused.
+  if (
+    field === "seriousnessCriteria" &&
+    value.includes("HOSPITALISATION") &&
+    /\b(?:advi[sc]ed?|refus\w*|declin\w*|planned)\b/i.test(quote) &&
+    !/\b(?:admitted|hospitali[sz]ed)\b/i.test(quote)
+  )
+    return true;
+  if (dateOfSomethingElse(field, quote) || numberOfSomethingElse(field, value, quote)) return true;
+  if (field === "manufacturer" && /\bmarketed\b/i.test(quote) && !/\bm(?:fd|fg|fr|anufactur\w*)\b/i.test(quote))
+    return true;
+  if (field === "frequency" && frequencyCode(value) && frequencyCode(value) === frequencyCode(quote)) return false;
+  if (field === "dose") quote = plainFractions(quote);
+  // "14.10.26" is a date, not 14.1 and 26.
+  if (DATE_FIELDS.has(field)) quote = quote.replace(/(?<=\d)\.(?=\d)/g, "/");
+  if (field === "weightKg") quote = quote.replace(/(\d),(\d{1,2})(?!\d)/g, "$1.$2");
   const numbers = (text: string) => (text.match(/\d+(?:\.\d+)?/g) ?? []).map((n) => String(Number(n)));
   const known = new Set(numbers(quote));
   const months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
@@ -500,10 +742,11 @@ export function needsEvidenceCheck(field: string, value: string, quote: string):
     return numbers(value).some((n) => !known.has(n));
   }
   if (numbers(value).some((n) => !known.has(n))) return true;
+  if (field === "dose" && partOfAmount(value, quote)) return true;
   // A licence number, price or barcode read as the batch number.
   if (
     field === "batchLot" &&
-    /\b(?:lic|licen[cs]e|mrp|price|rs)\b|₹/i.test(quote) &&
+    /\b(?:lic|licen[cs]e|mrp|price|rs|[md]\.?\s*l\.?\s*no|regn?)\b|₹/i.test(quote) &&
     !/\b(?:batch|b\.?\s*no|lot)\b/i.test(quote)
   )
     return true;
@@ -512,7 +755,8 @@ export function needsEvidenceCheck(field: string, value: string, quote: string):
     text
       .toLowerCase()
       .replace(/\b(?:cap|caps|capsules)\b/g, "capsule")
-      .replace(/\b(?:tab|tabs|tablets)\b/g, "tablet");
+      .replace(/\b(?:tab|tabs|tablets)\b/g, "tablet")
+      .replace(/(?<=\d\s*)gms?\b/g, "g");
   if (field === "name") {
     const tokens = (text: string) =>
       (text.toLowerCase().match(/[a-z]+/g) ?? []).map(
@@ -545,6 +789,7 @@ export function needsEvidenceCheck(field: string, value: string, quote: string):
     return true;
   }
   if (holdsWords(canonical(quote), canonical(value))) return false;
+  if (STATED.has(field) && sameInOtherWords(value, quote)) return false;
   // Free text made of the reporter's own words ("nose bleeding and headache" as "nose bleeding, headache").
   if (!FIELD_OPTIONS[field] && !BOOLEAN_FIELDS.has(field)) {
     const words = (text: string) => (text.toLowerCase().match(/[a-z0-9]+/g) ?? []).filter((w) => !FILLER_WORDS.has(w));
@@ -555,36 +800,71 @@ export function needsEvidenceCheck(field: string, value: string, quote: string):
   // "nassal spary" clearly says Nasal.
   if (field === "route" && inferRoute([quote])?.route === normalizeRoute(value)) return false;
   if (BOOLEAN_FIELDS.has(field)) {
-    // A yes/no reading is clear only when the words say it.
-    const cues: Record<string, RegExp> = {
-      "usedToTreatReaction:true":
-        /\b(?:treat(?:ed|ment)?|reliev\w*|to control|managed with|for (?:it|this|that|the (?:reaction|rash|itch\w*|symptoms?|swelling|allergy|hives|urticaria)))\b/i,
-      "ongoing:true": /\b(?:still|continu\w*|ongoing|daily|regularly|currently|every day|is on|remains on)\b/i,
-      "ongoing:false": /\b(?:stopped|discontinued|withdrawn|withheld|no longer|completed|finished)\b/i,
-      "reactionOngoing:true":
-        /\b(?:still|ongoing|persist\w*|continu\w*|not (?:yet )?(?:resolved|recovered|better|gone))\b/i,
-      "reactionOngoing:false": /\b(?:resolved|recovered|stopped|subsided|disappeared|gone|settled|cleared)\b/i,
-    };
-    return !cues[`${field}:${value}`]?.test(quote);
+    return !BOOLEAN_CUES[`${field}:${value}`]?.test(quote);
   }
   if (field === "ageUnit") {
-    const patterns: Record<string, RegExp> = {
-      YEARS: /\b(?:y|yr|yrs|years?)\b/i,
-      MONTHS: /\b(?:mo|mos|months?)\b/i,
-      WEEKS: /\b(?:w|wk|wks|weeks?)\b/i,
-      DAYS: /\b(?:d|days?)\b/i,
-    };
-    return !patterns[value]?.test(quote.replace(/(\d)([a-z])/gi, "$1 $2"));
+    return !(Object.hasOwn(AGE_UNIT_WORDS, value) && AGE_UNIT_WORDS[value as AgeUnitName].test(quote));
   }
   if (field === "gender")
     return !(
       {
         MALE: /\b(?:m|male|man|boy|gentleman|mr|he|his|him)\b/i,
-        FEMALE: /\b(?:f|female|woman|girl|lady|mrs|ms|miss|she|her)\b/i,
+        FEMALE: /\b(?:f|fem|female|woman|girl|lady|mrs|ms|miss|she|her)\b/i,
         OTHER: /\bother\b/i,
       } as Record<string, RegExp>
     )[value]?.test(quote);
   return true;
+}
+type AgeUnitName = "YEARS" | "MONTHS" | "WEEKS" | "DAYS";
+/** The units of an age as they are written in English and in Indian languages, in their own script or in Latin letters. */
+export const AGE_UNIT_WORDS: Record<AgeUnitName, RegExp> = {
+  YEARS:
+    /(?<![a-z])(?:y|yo|y\/o|yrs?|years?|saal|varsh\w*|baras)(?![a-z])|साल|वर्ष|बरस|ವರ್ಷ|வயது|வருட|ஆண்டு|సంవత్స|ఏళ్ల|വയസ|വർഷ|বছর|વર્ષ|ਸਾਲ|سال/iu,
+  MONTHS:
+    /(?<![a-z])(?:mo|mos|mons?|mths?|months?|mahin\w*|maheen\w*)(?![a-z])|महीन|महिन|माह|मास|ತಿಂಗಳ|மாத|నెల|മാസ|মাস|મહિન|ਮਹੀਨ|مہین/iu,
+  WEEKS:
+    /(?<![a-z])(?:w|wks?|weeks?|haft[aey]\w*|saptah\w*)(?![a-z])|हफ़्त|हफ्त|सप्ताह|आठवड|ವಾರ|வார|వార|ആഴ്ച|সপ্তাহ|અઠવાડ|ਹਫ਼ਤ|ہفت/iu,
+  DAYS: /(?<![a-z])(?:d|days?|din|divas\w*)(?![a-z])|दिन|दिवस|ದಿನ|நாள்|நாட்க|రోజ|ദിവസ|দিন|દિવસ|ਦਿਨ|دن/iu,
+};
+/** A time, not an age: "for 6 days", "6 days ago", "10 days after starting". "6 months of age" is one. */
+const TIME_BEFORE = /(?:\b(?:for|since|last|past|after|within|in|x)|×)\s*$/i;
+const TIME_AFTER = /^\s*(?:ago|back|after|before|later|earlier|since|post|prior|into|from|of(?!\s+age))\b/i;
+/**
+ * The unit written straight after this age, whatever the AI made of it. Null when there is none or several, and when
+ * the number also stands without one: "She is 6, the rash came 6 days ago".
+ */
+export function ageUnitIn(text: string, age: string): AgeUnitName | null {
+  const digits = [0x966, 0x9e6, 0xa66, 0xae6, 0xbe6, 0xc66, 0xce6, 0xd66];
+  const plain = text.replace(/\p{Nd}/gu, (d) => {
+    const from = digits.find((start) => d.charCodeAt(0) >= start && d.charCodeAt(0) <= start + 9);
+    return from ? String(d.charCodeAt(0) - from) : d;
+  });
+  const units = new Set<AgeUnitName>();
+  for (const m of plain.matchAll(/(?<![\d.])(\d+(?:\.\d+)?)(?:[\s-]*([\p{L}\p{M}/]+))?/gu)) {
+    if (Number(m[1]) !== Number(age)) continue;
+    const word = m[2] ?? "";
+    const rest = plain.slice(m.index + m[0].length);
+    // "6m old": otherwise an "m" is a man.
+    const written = /^m$/i.test(word) && /^\s*old\b/i.test(rest) ? "months" : word;
+    const unit = (Object.keys(AGE_UNIT_WORDS) as AgeUnitName[]).find(
+      (u) => written.match(AGE_UNIT_WORDS[u])?.index === 0,
+    );
+    if (!unit) return null;
+    if (!TIME_BEFORE.test(plain.slice(0, m.index)) && !TIME_AFTER.test(rest)) units.add(unit);
+  }
+  return units.size === 1 ? [...units][0] : null;
+}
+/** The answer to "6 years or 6 months": "months", "6 years", "he is 6 months old". Null when it does not say one unit. */
+export function ageUnitAnswered(text: string): { age?: string; unit: AgeUnitName } | null {
+  const [age, ...others] = new Set(text.match(/\d+(?:\.\d+)?/g) ?? []);
+  if (others.length) return null;
+  if (age) {
+    const unit = ageUnitIn(text, age);
+    return unit && { age, unit };
+  }
+  if (/\b(?:not|or|maybe|perhaps|ago)\b|n['’]t\b|\?/i.test(text) || text.trim().split(/\s+/).length > 6) return null;
+  const said = (Object.keys(AGE_UNIT_WORDS) as AgeUnitName[]).filter((u) => AGE_UNIT_WORDS[u].test(text));
+  return said.length === 1 ? { unit: said[0] } : null;
 }
 /**
  * A medicine name as saved: exactly as written or read, any medicine, listed or not. Only misspelt dosage-form
@@ -596,6 +876,72 @@ export const medicineDisplayName = (name: string) => tidyMedicineName(name);
 export const LINE = "#line:";
 /** Joins a medicine key and a pack's name, for a pack of another type or salt than the prescription says. */
 export const PRODUCT = "#product:";
+/** Joins a medicine key and a row, for one of several entries of the report that are the same medicine by ingredient. */
+export const ENTRY = "#entry:";
+
+/** Words of a name that tell no medicine from another. */
+const NAME_FILLERS = new Set("mg tab tabs tablet tablets cap caps capsule capsules ip bp usp".split(" "));
+/**
+ * Of several entries of one medicine by ingredient, the one a name (with the composition printed beside it) stands
+ * for: the only one with that name, else the only one it does not contradict ("Taxim-O 400", composition cefixime 400
+ * mg, is the entry "Cefixime 400 mg" and not "Cefixime 200 mg"). Null when it could be several of them, or none.
+ */
+export function entryNamed<T extends { name: string }>(entries: T[], name: string, composition = ""): T | null {
+  const tokens = (text: string) =>
+    (
+      plainAmounts(text)
+        .toLowerCase()
+        .match(/\p{L}+|\d+(?:\.\d+)?/gu) ?? []
+    )
+      .filter((w) => !NAME_FILLERS.has(w))
+      .map((w) => (/^\d/.test(w) ? String(Number(w)) : w));
+  const whole = (text: string) => tokens(text).join(" ");
+  const words = (text: string) =>
+    tokens(text)
+      .filter((w) => !/^\d/.test(w))
+      .join(" ");
+  const fits = (entry: T) => productDifference(entry.name, `${name} ${composition}`.trim()) === null;
+  const named = entries.filter((e) => words(e.name) === words(name));
+  const exact = named.filter((e) => whole(e.name) === whole(name));
+  // The same brand in another strength or kind is no sign that the pack is one of the others: "Dolo 650" is not
+  // "Paracetamol 650 mg" while "Dolo 500" is in the report.
+  const [brand] = words(name).split(" ");
+  // A brand that only one of them has: "Ambisome" is "Ambisome (Liposomal Amphotericin B 50 mg)".
+  const holding = entries.filter((e) => ` ${whole(e.name)} `.includes(` ${whole(name)} `));
+  const others = entries.filter((e) => e !== holding[0]);
+  if (brand && !named.length && holding.length === 1)
+    if (!others.some((e) => `${words(e.name)} ${medicineKey(e.name)}`.includes(brand))) return holding[0];
+  if (!named.length && entries.some((e) => words(e.name).split(" ")[0] === brand && !fits(e))) return null;
+  const possible = (exact.length ? exact : named.length ? named : entries).filter(fits);
+  return possible.length === 1 ? possible[0] : null;
+}
+
+type NamedRow = { id?: string; name: string };
+/** The entries of the report that are this medicine by ingredient, itself included. */
+const alikeIn = (values: CaseFormValues, row: NamedRow): NamedRow[] =>
+  [...values.suspectedMedicines, ...values.concomitantProducts].filter(
+    (m) => m.name && entityKey("medicine", m.name) === entityKey("medicine", row.name),
+  );
+/** Whether a name stands for this entry, and not for another one of the same ingredient (two strengths, two forms). */
+export function namesEntry(values: CaseFormValues, row: NamedRow, name: string) {
+  const alike = alikeIn(values, row);
+  if (alike.length < 2) return sameMedicine(name, row.name);
+  return Boolean(row.id) && entryNamed(alike, name)?.id === row.id;
+}
+/**
+ * The key a question about this entry goes by: that of its medicine, or its own when the report has another entry of
+ * the same ingredient, so that an answer or a skip counts for one of them only.
+ */
+export function entryKeyOf(values: CaseFormValues, state: ChatState, row: NamedRow) {
+  const key = entityKey("medicine", row.name);
+  const linked = state.entities[key]?.rowId;
+  if (row.id && linked === row.id) return key;
+  const own = Object.keys(state.entities).find((k) => k.includes("#") && state.entities[k].rowId === row.id);
+  if (alikeIn(values, row).length > 1) return own ?? `${key}${ENTRY}${row.id}`;
+  // The only one left, while the medicine's key is still that of an entry since removed, or renamed to another
+  // medicine: what was answered or skipped for that one does not count for this one.
+  return (linked || state.roles[key] === "SKIP") && own?.startsWith(`${key}#`) ? own : key;
+}
 
 export function rowFor(
   values: CaseFormValues,
@@ -607,24 +953,52 @@ export function rowFor(
     const index = values[saved.list].findIndex((r) => r.id === saved.rowId);
     if (index >= 0) return { list: saved.list, index };
   }
+  // One of several entries of a medicine: its key says which row it is, or was before it moved to the other list.
+  const entryOf = fact.entityKey.split(ENTRY)[1];
+  if (entryOf)
+    for (const list of ["suspectedMedicines", "concomitantProducts"] as const) {
+      const index = values[list].findIndex((r) => r.id === entryOf || r.id?.endsWith(`:${fact.entityKey}`));
+      if (index >= 0) return { list, index };
+    }
   // A line of a prescription that shares its ingredient with another line, or a pack of another type or salt, has
-  // only the entry made for it.
-  if (fact.entityKey.includes(LINE) || fact.entityKey.includes(PRODUCT)) return null;
+  // only the entry made for it, and that entry is no other's.
+  const special = (key: string) => [LINE, PRODUCT, ENTRY].some((own) => key.includes(own));
+  if (special(fact.entityKey)) return null;
+  const taken = new Set(
+    Object.entries(state.entities).flatMap(([key, e]) =>
+      key.includes(LINE) || key.includes(PRODUCT) ? [e.rowId] : [],
+    ),
+  );
   for (const list of fact.entity === "medicine"
     ? (["suspectedMedicines", "concomitantProducts"] as const)
     : (["investigations"] as const)) {
     const index = values[list].findIndex(
-      (row) => entityKey(fact.entity, "name" in row ? row.name : row.testName) === fact.entityKey,
+      (row) =>
+        !taken.has(row.id ?? "") && entityKey(fact.entity, "name" in row ? row.name : row.testName) === fact.entityKey,
     );
     if (index >= 0) return { list, index };
   }
   // A one-letter spelling difference in a long medicine name ("cetrizine") is the same medicine.
   if (fact.entity === "medicine" && fact.entityName)
     for (const list of ["suspectedMedicines", "concomitantProducts"] as const) {
-      const index = values[list].findIndex((row) => row.name && sameMedicine(row.name, fact.entityName));
+      const index = values[list].findIndex(
+        (row) => row.name && !taken.has(row.id ?? "") && sameMedicine(row.name, fact.entityName),
+      );
       if (index >= 0) return { list, index };
     }
   return null;
+}
+
+/**
+ * Medicines that were among the others, and that the reporter has entered as suspected in the form since: their place
+ * now. The report form has more fields there (batch, expiry), which their packs may show.
+ */
+export function suspectedInForm(values: CaseFormValues, state: ChatState): { key: string; index: number }[] {
+  return Object.entries(state.entities).flatMap(([key, { rowId, list }]) => {
+    if (list !== "concomitantProducts" || values.concomitantProducts.some((r) => r.id === rowId)) return [];
+    const now = rowFor(values, state, { entity: "medicine", entityKey: key, entityName: "" });
+    return now?.list === "suspectedMedicines" ? [{ key, index: now.index }] : [];
+  });
 }
 
 /**
@@ -703,10 +1077,7 @@ export function putFact(values: CaseFormValues, state: ChatState, fact: ChatFact
         const role = state.roles[fact.entityKey];
         if (!role || role === "SKIP") throw new Error(`Choose how ${fact.entityName} belongs in this report.`);
         const list = role === "SUSPECTED" ? "suspectedMedicines" : "concomitantProducts";
-        if (values[list].length >= (list === "suspectedMedicines" ? MAX_SUSPECTED : 20))
-          throw new Error(
-            `A report can include at most ${list === "suspectedMedicines" ? `${MAX_SUSPECTED} suspected medicines` : "20 concomitant products"}.`,
-          );
+        if (values[list].length >= MAX_ROWS[list]) throw new NoRoomError(list);
         values[list].push({
           ...(list === "suspectedMedicines"
             ? emptySuspectedMedicine()
@@ -716,7 +1087,7 @@ export function putFact(values: CaseFormValues, state: ChatState, fact: ChatFact
         } as never);
         location = { list, index: values[list].length - 1 };
       } else {
-        if (values.investigations.length >= 20) throw new Error("A report can include at most 20 investigations.");
+        if (values.investigations.length >= MAX_ROWS.investigations) throw new NoRoomError("investigations");
         values.investigations.push({
           ...emptyInvestigation(),
           testName: fact.entityName,
@@ -731,6 +1102,13 @@ export function putFact(values: CaseFormValues, state: ChatState, fact: ChatFact
     if (!Object.hasOwn(row, fact.field)) throw new Error("This field does not apply to the selected row type.");
   }
   const parsedValue = parsedFactValue(fact.field, value, fact.approximate);
+  // Stopped after all: it is not still taken, and when it was stopped was not asked before.
+  if (fact.field === "actionTaken" && parsedValue === "DRUG_WITHDRAWN" && "ongoing" in row) {
+    const key = entryKeyOf(values, state, row as unknown as NamedRow);
+    if ((row.ongoing || MEDICINE_CONTINUED.has(String(row.actionTaken))) && !state.deferred.includes(stoppedLater(key)))
+      state.deferred.push(stoppedLater(key));
+    row.ongoing = false;
+  }
   // Keep the most informative name for the same medicine ("Amoxicillin 500 mg capsule" over "amoxicillin").
   row[fact.field] =
     fact.entity === "medicine" && fact.field === "name"
@@ -740,7 +1118,18 @@ export function putFact(values: CaseFormValues, state: ChatState, fact: ChatFact
         : parsedValue;
   if (fact.field === "stopDate" && (parsedValue as { value?: string }).value) row.ongoing = false;
   if (fact.field === "reactionStopDate" && (parsedValue as { value?: string }).value) row.reactionOngoing = false;
-  if (fact.field === "ongoing" && parsedValue === true) row.stopDate = { value: "", approx: false };
+  if (fact.field === "ongoing" && parsedValue === true) {
+    row.stopDate = { value: "", approx: false };
+    // "Sorry, it is still taken" after "stopped": it was not withdrawn either, so what was done is asked again.
+    if (row.actionTaken === "DRUG_WITHDRAWN") {
+      row.actionTaken = "";
+      const asked = `${entryKeyOf(values, state, row as unknown as NamedRow)}.actionTaken`;
+      state.deferred = state.deferred.filter((key) => key !== asked);
+      delete state.attempts[asked];
+    }
+  }
+  // Recovered after all: the reaction is not going on any more.
+  if (fact.field === "outcome" && ENDED_OUTCOMES.has(String(parsedValue))) row.reactionOngoing = false;
   if (fact.field === "reactionOngoing" && parsedValue === true) row.reactionStopDate = { value: "", approx: false };
   if (Array.isArray(row.unknownFields)) row.unknownFields = row.unknownFields.filter((f) => f !== fact.field);
   const parsed = caseFormSchema.safeParse(values);
@@ -797,10 +1186,11 @@ export interface ChatQuestion {
   optional?: boolean;
   /**
    * role: how a medicine belongs; suspect: which medicine is suspected; group: several optional fields at once;
-   * pair: whether two names are one medicine; pack: which of two packs was taken; confirm: whether hard-to-read print
-   * was read right.
+   * pair: whether two names are one medicine, or (field "taken") which of two products was taken; pack: which of two packs was taken; confirm: whether hard-to-read print
+   * was read right; which: which medicine the last answer was about; owner: which medicine a pack without a name is;
+   * course: which of two doses and frequencies was taken.
    */
-  kind?: "role" | "suspect" | "group" | "pair" | "pack" | "confirm";
+  kind?: "role" | "suspect" | "group" | "pair" | "pack" | "confirm" | "which" | "owner" | "course";
   /** The fields a group question covers. */
   fields?: string[];
   options?: Record<string, string>;
@@ -827,7 +1217,10 @@ export function unplacedMedicines(values: CaseFormValues, state: ChatState, fact
   for (const f of facts) {
     if (f.entity !== "medicine" || state.decisions[f.id] || seen.has(f.entityKey)) continue;
     if (state.roles[f.entityKey] || rowFor(values, state, f)) continue;
-    seen.set(f.entityKey, medicineDisplayName(f.entityName));
+    // The name on the prescription, also when its pack was photographed first.
+    const name = medicineDisplayName(f.entityName);
+    const prescribed = state.medicines[f.entityKey]?.prescribed;
+    seen.set(f.entityKey, prescribed && !name.toLowerCase().includes(prescribed.toLowerCase()) ? prescribed : name);
   }
   const open = [...seen.entries()].map(([key, plain]) => ({ key, name: plain, plain }));
   // Two lines of one prescription that give one name are told apart by what else each line says.
@@ -844,17 +1237,27 @@ export function unplacedMedicines(values: CaseFormValues, state: ChatState, fact
   return open;
 }
 
-/** Moves an existing medicine row to the list its new role needs, keeping the shared details. */
-export function moveMedicine(values: CaseFormValues, state: ChatState, key: string, name: string, role: MedicineRole) {
+/**
+ * Moves an existing medicine row to the list its new role needs, keeping the shared details. False when that list is
+ * full: the row stays where it is.
+ */
+export function moveMedicine(
+  values: CaseFormValues,
+  state: ChatState,
+  key: string,
+  name: string,
+  role: MedicineRole,
+): boolean {
   const location = rowFor(values, state, { entity: "medicine", entityKey: key, entityName: name });
-  if (!location || role === "SKIP") return;
+  if (!location || role === "SKIP") return true;
   const target = role === "SUSPECTED" ? "suspectedMedicines" : "concomitantProducts";
   if (location.list === target) {
     if (target === "concomitantProducts")
       values.concomitantProducts[location.index].usedToTreatReaction = role === "TREATMENT";
-    return;
+    return true;
   }
-  if (location.list === "investigations") return;
+  if (location.list === "investigations") return true;
+  if (values[target].length >= MAX_ROWS[target]) return false;
   const old = values[location.list][location.index] as Record<string, unknown> & { unknownFields: string[] };
   values[location.list].splice(location.index, 1);
   const base: Record<string, unknown> =
@@ -869,22 +1272,62 @@ export function moveMedicine(values: CaseFormValues, state: ChatState, key: stri
   const typed = typeof old.id === "string" && !old.id.startsWith("chat-new:") && !state.made?.includes(old.id);
   base.id = `${typed ? "chat-moved" : "chat-new"}:${key}`;
   (values[target] as unknown[]).push(base);
-  delete state.entities[key];
+  // The entry stays linked to what was read for it: a pack of another form must not become the prescribed medicine by
+  // its ingredient alone.
+  const moved = { rowId: base.id as string, list: target } as const;
+  for (const [k, entity] of Object.entries(state.entities))
+    if (old.id && entity.rowId === old.id) state.entities[k] = { ...moved };
+  state.entities[key] = { ...moved };
+  return true;
+}
+
+/** After a save, rows added or moved to the other list have new ids: what points to them follows. */
+export function relinkRows(
+  values: CaseFormValues,
+  state: ChatState,
+  ids: Record<"suspectedMedicines" | "concomitantProducts" | "investigations", string[]>,
+) {
+  for (const list of ["suspectedMedicines", "concomitantProducts", "investigations"] as const)
+    values[list].forEach((row, i) => {
+      if (!row.id || row.id === ids[list][i]) return;
+      for (const [key, entity] of Object.entries(state.entities))
+        if (entity.rowId === row.id) state.entities[key] = { rowId: ids[list][i], list };
+    });
+  // Rows the assistant added, so they are never taken for the reporter's own (see mergeDuplicateRows).
+  const kept = new Set([...ids.suspectedMedicines, ...ids.concomitantProducts]);
+  const added = (["suspectedMedicines", "concomitantProducts"] as const).flatMap((list) =>
+    values[list].flatMap((row, i) => (row.id?.startsWith("chat-new:") ? [ids[list][i]] : [])),
+  );
+  state.made = [...new Set([...(state.made ?? []).filter((id) => kept.has(id)), ...added])];
 }
 
 const UNKNOWN_ANSWER =
-  /^(?:(?:i|we)\s+)?(?:unknown|unk|not known|don'?t know|dont know|do not know|no idea|not sure|unsure|not certain|not clear|unclear|hard to say|can'?t tell|cannot tell|n\/?a|not available|not applicable|can'?t say|cannot say|can'?t remember|cannot remember|don'?t remember|not recorded|not mentioned|not documented|not given on the (?:document|prescription)|skip|pass|-+|\?+)(?:\s+(?:this|that|it))?[.!]*$/i;
+  /^(?:(?:i|we)\s+)?(?:unknown|unk|not known|(?:don'?t|dnt|do not) (?:know?|knw|no)|no idea|no clue|not aware|unkn?o?wn|not knw?o?wn|not sure|unsure|not certain|not clear|unclear|hard to say|can'?t tell|cannot tell|n\/?a|not available|not applicable|can'?t say|cannot say|can'?t remember|cannot remember|don'?t remember|not recorded|not mentioned|not documented|not given on the (?:document|prescription)|skip|pass|-+|\?+)(?:\s+(?:this|that|it))?[.!]*$/i;
 /** "Which one", "which of them it was", "which medicine caused it" after "don't know". */
 const WHICH_ONE =
   /\s+which\b(?:\s+(?:one|medicines?|drugs?|tablets?|of|them|these|those|the|two|three|it|this|that|is|was|did|exactly|caus(?:ed|es)|reaction|rash))*[.!]*$/i;
 /** True when an answer means "I do not know this" in any common phrasing. */
 export function isUnknownAnswer(text: string) {
-  return UNKNOWN_ANSWER.test(text.trim().toLowerCase().replace(WHICH_ONE, ""));
+  return UNKNOWN_ANSWER.test(text.trim().toLowerCase().replace(/[‘’`]/g, "'").replace(WHICH_ONE, ""));
+}
+/**
+ * An answer to one question that means "I do not know", also in letters: "dk", "idk", "nk". Where the patient's
+ * initials are asked for, those letters are initials.
+ */
+export const isUnknownReply = (text: string, field: string) =>
+  isUnknownAnswer(text) ||
+  (field !== "patient" &&
+    field !== "patientInitials" &&
+    /^(?:i\s?dk|dk|nk|d\/k|n\/k|dunno)[.!]*$/i.test(text.trim().replace(WHICH_ONE, "")));
+/** The weight in kilograms, when the words give it in pounds: "110" from "110 lbs" is 49.9. */
+export function kilograms(value: string, quote: string): string {
+  const said = quote.match(/(?<![\d.,])(\d{1,3}(?:\.\d+)?)\s*(?:lbs?|pounds?)\b/i);
+  return said && Number(said[1]) === Number(value) ? String(Math.round(Number(value) * 4.5359237) / 10) : value;
 }
 const ANY_OF_THEM =
   /^(?:(?:it\s+)?(?:can|could|may|might)\s+(?:have\s+been|be)\s+)?(?:(?:any|either)(?:\s+one)?|(?:any|either|one)\s+of\s+(?:them|these|those|the\s+(?:two|three)))[.!]*$/i;
 /** The answer to which medicine is suspected says that nobody knows: "not sure", "could be any of them". */
-export const suspectNotKnown = (text: string) => isUnknownAnswer(text) || ANY_OF_THEM.test(text.trim());
+export const suspectNotKnown = (text: string) => isUnknownReply(text, "name") || ANY_OF_THEM.test(text.trim());
 const NONE_ANSWER = /^(?:none|no|nil|nothing|not any)[.!]*$/i;
 /**
  * "None"/"no" answers that are real values for some fields (no history, no treatment). Words about one of them
@@ -932,7 +1375,7 @@ export function normalizeChatValue(field: string, value: string): string {
   if (options) {
     if (field === "gender") {
       if (/^(?:m|male|man|boy)$/i.test(v)) return "MALE";
-      if (/^(?:f|female|woman|girl|lady)$/i.test(v)) return "FEMALE";
+      if (/^(?:f|fem|female|woman|girl|lady)$/i.test(v)) return "FEMALE";
     }
     if (field === "ageUnit") {
       if (/^(?:y|yrs?|years?)$/i.test(v)) return "YEARS";
@@ -943,6 +1386,9 @@ export function normalizeChatValue(field: string, value: string): string {
     return match(v) ?? v;
   }
   if (field === "route") return normalizeRoute(v);
+  // "52,5 kg" is 52.5.
+  const kilos = field === "weightKg" && v.match(/^(\d{1,3})(?:[.,](\d{1,2}))?\s*(?:kgs?|kilos?|kilograms?)?\.?$/i);
+  if (kilos) return [kilos[1], kilos[2]].filter(Boolean).join(".");
   return v;
 }
 
@@ -962,7 +1408,9 @@ const canonicalText = (text: string) =>
     .toLowerCase()
     .replace(/\b(?:caps?|capsules)\b/g, "capsule")
     .replace(/\b(?:tabs?|tablets)\b/g, "tablet")
-    .replace(/\s+/g, "")
+    .replace(/\s+/g, " ")
+    // Two numbers stay two: "1 500 mg" is not "1500 mg".
+    .replace(/(?<!\d)\s+|\s+(?!\d)/g, "")
     .replace(/[.,;]+$/, "");
 /**
  * True when two values say the same thing in different words: "TDS" and "three
@@ -974,16 +1422,52 @@ export function equivalentValues(field: string, a: string, b: string): boolean {
   const x = a.trim(),
     y = b.trim();
   if (!x || !y) return false;
+  if (field === "dose" && /[½¼¾]/.test(a + b)) return equivalentValues(field, plainFractions(x), plainFractions(y));
   if (FIELD_OPTIONS[field] || BOOLEAN_FIELDS.has(field) || DATE_FIELDS.has(field) || ARRAY_FIELDS.has(field))
     return false;
   if (field === "name") return sameMedicine(x, y);
   if (field === "route") return normalizeRoute(x).toLowerCase() === normalizeRoute(y).toLowerCase();
   if (field === "frequency" && frequencyCode(x) && frequencyCode(x) === frequencyCode(y)) return true;
   if (canonicalText(x) === canonicalText(y)) return true;
+  // A code is one only when every character is, in order: "A-100" is not "100-A".
+  const code = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (field === "batchLot") return code(x) === code(y);
+  // Numbers are compared whole and in order: "0.5 mg" is not "5.0 mg", nor "1-0-1" "0-1-0".
+  const numbers = (text: string) => (plainAmounts(text).match(/\d+(?:\.\d+)?/g) ?? []).map(Number).join();
+  if (numbers(x) !== numbers(y)) return false;
+  // Each number keeps its unit: "10 mg/5 ml" is not "10 ml/5 mg".
+  const unit = (w: string) => (/^caps?(?:ules)?$/.test(w) ? "capsule" : /^tab(?:s|lets)?$/.test(w) ? "tablet" : w);
+  const measured = (text: string) =>
+    [
+      ...plainAmounts(text)
+        .toLowerCase()
+        .matchAll(/(\d+(?:\.\d+)?)\s*([a-z]+|%)/g),
+    ]
+      .map((m) => `${Number(m[1])} ${unit(m[2])}`)
+      .join();
+  if (measured(x) !== measured(y)) return false;
+  // How much and how often are read in order, with the signs between the numbers: "1 mg morning 2 mg night" is not
+  // "1 mg night 2 mg morning", nor "1/2 tablet" "1-2 tablets".
+  const inOrder = (text: string) =>
+    (
+      plainAmounts(text)
+        .toLowerCase()
+        .replace(/[–—]/g, "-")
+        .match(/[a-z]+|\d+(?:\.\d+)?|(?<=\d\s*)[-/x×:](?=\s*\d)|[+<>≤≥]/g) ?? []
+    )
+      .map((w) => (/^\d/.test(w) ? String(Number(w)) : unit(w)))
+      .filter((w) => !EQUIVALENT_FILLERS.has(w))
+      .join(" ");
+  if (field === "dose" || field === "frequency") return inOrder(x) !== "" && inOrder(x) === inOrder(y);
   // The same words apart from fillers: "for fever" and "fever", "Dx: Acute sinusitis" and "acute sinusitis".
   const meaningful = (text: string) =>
     new Set(
-      (text.toLowerCase().match(/[a-z0-9]+/g) ?? [])
+      (
+        plainAmounts(text)
+          .toLowerCase()
+          .match(/[a-z]+|\d+(?:\.\d+)?/g) ?? []
+      )
+        .map((w) => (/^\d/.test(w) ? String(Number(w)) : w))
         .map((w) => (/^caps?$/.test(w) ? "capsule" : /^tabs?$/.test(w) ? "tablet" : w))
         .filter((w) => !EQUIVALENT_FILLERS.has(w)),
     );
@@ -1101,6 +1585,9 @@ const ASKED_WHILE_READING = new Set([
 export const askedWhileReading = (question: ChatQuestion) =>
   question.entity === "case" && ASKED_WHILE_READING.has(question.field);
 
+export const ENDED_OUTCOMES = new Set(["RECOVERED", "RECOVERED_WITH_SEQUELAE"]);
+/** Kept with the questions already asked: the medicine was recorded as still taken before it was stopped. */
+const stoppedLater = (key: string) => `${key}.stoppedLater`;
 /** After these the medicine went on, so there is no stop date to ask for. */
 export const MEDICINE_CONTINUED = new Set(["DOSE_NOT_CHANGED", "DOSE_REDUCED", "DOSE_INCREASED"]);
 
@@ -1117,6 +1604,244 @@ export function nextQuestion(...args: Parameters<typeof openQuestions>): ChatQue
  * 4. optional details, grouped, unless the reporter chose to skip them.
  * Nothing already answered, inferred, marked unknown or deferred is asked again.
  */
+/**
+ * The question an answer was typed for, when a photo or another tab has filled it in the meantime: as it was asked, for
+ * these fields. Null when it is not one that can be answered late (which medicine is suspected, are two names one).
+ */
+export function lateQuestion(
+  key: string,
+  fields: string[],
+  values: CaseFormValues,
+  state: ChatState,
+  facts: ChatFact[],
+  hints: MedicineHint[] = [],
+): ChatQuestion | null {
+  const field = key.slice(key.lastIndexOf(".") + 1);
+  const owner = key.slice(0, -field.length - 1);
+  const asked = structuredClone(values);
+  const rows = [...asked.suspectedMedicines, ...asked.concomitantProducts].filter(
+    (row) => row.name && entryKeyOf(values, state, row) === owner,
+  );
+  if (owner !== entityKey("case", "") && rows.length !== 1) return null;
+  const target = (rows[0] ?? asked) as unknown as Record<string, unknown> & { unknownFields: string[] };
+  for (const name of fields.length ? fields : [field]) {
+    const value = target[name];
+    if (typeof value === "string") target[name] = "";
+    else if (value && typeof value === "object" && "value" in value) target[name] = { value: "", approx: false };
+    target.unknownFields = target.unknownFields.filter((f) => f !== name);
+  }
+  const before = { ...state, deferred: state.deferred.filter((d) => d !== key), skipOptional: false };
+  const question = openQuestions(asked, before, facts, undefined, hints).find((q) => q.key === key);
+  if (!question || (question.kind && question.kind !== "group")) return null;
+  return fields.length ? { ...question, fields: question.fields?.filter((f) => fields.includes(f)) } : question;
+}
+
+/** What the prescription says of this entry, and not of another strength of the same medicine. */
+export function hintFor(values: CaseFormValues, state: ChatState, hints: MedicineHint[], row: NamedRow) {
+  const key = entryKeyOf(values, state, row);
+  const instead = prescribedInstead(state, row)?.key;
+  return (
+    hints.find((h) => namesEntry(values, row, h.name)) ??
+    hints.find((h) => h.key === key) ??
+    hints.find((h) => h.key === instead)
+  );
+}
+
+/** The prescribed product in whose place the one of this entry was taken. */
+function prescribedInstead(state: ChatState, row: NamedRow): { key: string; name: string } | undefined {
+  for (const [pair, { a, source, taken }] of Object.entries(state.pairs)) {
+    const [key] = pair.split("|");
+    if (source === "PRESCRIPTION" && taken && taken !== key && row.id && state.entities[taken]?.rowId === row.id)
+      return { key, name: a };
+  }
+}
+/**
+ * "1 tablet, twice a day (as prescribed for Metformin 500 mg)": how the product was prescribed in whose place this one
+ * was taken. Offered as a button and never filled in unasked. An amount in mg is that of the other product.
+ */
+function asPrescribed(state: ChatState, facts: ChatFact[], row: NamedRow, missing: string[]) {
+  const other = prescribedInstead(state, row);
+  if (!other) return [];
+  const said = ["dose", "frequency"].flatMap((field) => {
+    if (!missing.includes(field)) return [];
+    const written = new Set(
+      facts
+        .filter((f) => f.entityKey === other.key && f.field === field && f.documentId && !f.onPack && !f.uncertain)
+        .map((f) => f.value.trim()),
+    );
+    const [only, ...more] = written;
+    return only && !more.length && !(field === "dose" && /\d\s*(?:mg|mcg|µg|μg|gm?|iu)\b/i.test(only)) ? [only] : [];
+  });
+  return said.length
+    ? [{ label: `${said.join(", ")} (as prescribed for ${other.name})`, text: said.join(" "), add: true }]
+    : [];
+}
+
+/**
+ * Another dose of this medicine in a prescription or summary, which was not used because the report had one: "10 mg"
+ * beside "5 mg". Not the strength printed on a pack, and not "1 tablet" beside "10 mg", which can be the same.
+ */
+function otherDose(values: CaseFormValues, state: ChatState, facts: ChatFact[], row: NamedRow & { dose: string }) {
+  const amount = (dose: string) => {
+    const [, number, unit] =
+      plainAmounts(plainFractions(dose))
+        .toLowerCase()
+        .match(/^\s*(\d+(?:\.\d+)?)\s*([a-zµμ]+)\.?\s*$/) ?? [];
+    return number ? { number: Number(number), unit: unit.replace(/^(tab|cap)\w*$/, "$1").replace(/s$/, "") } : null;
+  };
+  const own = amount(row.dose);
+  if (!own) return null;
+  return (
+    facts.find((f) => {
+      if (f.entity !== "medicine" || f.field !== "dose" || !f.documentId || f.onPack || f.uncertain) return false;
+      if (state.decisions[f.id] !== "SKIPPED") return false;
+      const place = rowFor(values, state, f);
+      if (!place || place.list === "investigations" || values[place.list][place.index] !== row) return false;
+      const read = amount(f.value);
+      return Boolean(read && read.unit === own.unit && read.number !== own.number);
+    }) ?? null
+  );
+}
+
+const documentPlace = (f: ChatFact) =>
+  `${f.documentName ?? "a document"}${f.sourcePage ? `, page ${f.sourcePage}` : ""}`;
+/**
+ * Another frequency of this medicine in a prescription or summary, with the dose that paper gives: "2 tab, twice daily"
+ * beside "1 tab, once daily". The two belong together: taking only one of them would tell what no paper says.
+ */
+function otherCourse(
+  values: CaseFormValues,
+  state: ChatState,
+  facts: ChatFact[],
+  row: NamedRow & { dose: string; frequency: string },
+) {
+  const own = frequencyCode(row.frequency);
+  const here = facts.filter((f) => {
+    if (f.entity !== "medicine" || !["dose", "frequency"].includes(f.field)) return false;
+    const place = rowFor(values, state, f);
+    return place && place.list !== "investigations" && values[place.list][place.index] === row;
+  });
+  // What the reporter has said is not asked again.
+  if (!own || here.some((f) => f.messageId)) return null;
+  const other = here.find((f) => {
+    const code = frequencyCode(f.value);
+    return f.field === "frequency" && f.documentId && !f.uncertain && code && code !== own;
+  });
+  if (!other || state.decisions[other.id] !== "SKIPPED") return null;
+  const dose = here.find(
+    (f) => f.field === "dose" && f.documentId === other.documentId && f.sourcePage === other.sourcePage && !f.uncertain,
+  );
+  const now = { ...(row.dose ? { dose: row.dose } : {}), frequency: row.frequency };
+  const fills = { ...(dose ? { dose: dose.value } : {}), frequency: other.value };
+  const told = (course: { dose?: string; frequency: string }) =>
+    [course.dose, course.frequency].filter(Boolean).join(", ");
+  return { own: told(now), other: told(fills), now, fills, place: documentPlace(other) };
+}
+
+/** Every expiry date that the photos of one pack show: more than one when a photo of its batch shows another. */
+export const expiriesOf = (p: { expiry?: string; otherExpiries?: string[] }): string[] =>
+  p.expiry ? [p.expiry, ...(p.otherExpiries ?? [])] : [];
+export const expiriesShown = (p: { expiry?: string; otherExpiries?: string[] }): string =>
+  p.expiry
+    ? `expiry ${expiriesOf(p)
+        .map((v) => displayValue("expiryDate", v))
+        .join(" or ")}`
+    : "";
+
+/**
+ * The choices of "Which one did the patient take?": how each pack is called, and what choosing it fills in. A pack is
+ * answered with its batch number, or with its name when the photos of two products show one batch.
+ */
+export function packChoices(packs: MedicinePack[]): Required<Pick<ChatQuestion, "options" | "fills">> {
+  const brands = new Set(packs.flatMap((p) => (p.name ? [medicineDisplayName(p.name).toLowerCase()] : [])));
+  const nameOf = (p: MedicinePack) => p.product ?? (brands.size > 1 ? p.name : undefined);
+  const labels = packs.map((p) =>
+    [nameOf(p) ? medicineDisplayName(nameOf(p)!) : "", p.batch ? `batch ${p.batch}` : "", expiriesShown(p)]
+      .filter(Boolean)
+      .join(", ")
+      .replace(/^./, (c) => c.toUpperCase()),
+  );
+  const tellApart = (keys: (string | undefined)[]): keys is string[] =>
+    keys.every(Boolean) && new Set(keys).size === keys.length;
+  const products = packs.map((p) => p.product && medicineDisplayName(p.product));
+  const keys = [packs.map((p) => p.batch ?? p.expiry), products].find(tellApart) ?? labels;
+  // The batch alone does not tell them apart: the answer has the name too.
+  const byBatch = tellApart(packs.map((p) => p.batch));
+  const fills = packs.map((p, i) =>
+    Object.fromEntries(
+      [
+        ["name", byBatch ? undefined : products[i]],
+        ["batchLot", p.batch],
+        ["expiryDate", p.expiry],
+        ["manufacturer", p.manufacturer],
+      ].filter((f): f is [string, string] => Boolean(f[1])),
+    ),
+  );
+  return {
+    options: Object.fromEntries(keys.map((key, i) => [key, labels[i]])),
+    fills: Object.fromEntries(keys.map((key, i) => [key, fills[i]])),
+  };
+}
+
+/** One question about what was written and every pack that does not match it. */
+export interface TakenChoice {
+  /** The open pairs that this question settles. */
+  pairs: string[];
+  /** The one written first, then the packs, each by a name of its own. */
+  offered: { key: string; name: string }[];
+}
+export function takenChoice(state: ChatState, pair: string): TakenChoice | null {
+  const source = state.pairs[pair]?.source;
+  if (!source) return null;
+  const [written] = pair.split("|");
+  const pairs = Object.keys(state.pairs).filter((key) => {
+    const other = state.pairs[key];
+    return !other.answer && other.source === source && key.split("|")[0] === written;
+  });
+  const offered = [
+    { key: written, name: state.pairs[pair].a },
+    ...pairs.map((key) => ({ key: key.slice(written.length + 1), name: state.pairs[key].b })),
+  ];
+  const alike = (name: string) => offered.filter((o) => o.name.toLowerCase() === name.toLowerCase()).length > 1;
+  return {
+    pairs,
+    offered: offered.map(({ key, name }, i) => {
+      const batch = state.medicines[key]?.packs[0]?.batch;
+      return {
+        key,
+        name: !alike(name) ? name : `${name} (${i && batch ? `batch ${batch}` : i ? `pack ${i}` : "as written"})`,
+      };
+    }),
+  };
+}
+/** "The prescription says "A", the pack "B". Which one did the patient take?" */
+function takenQuestion(state: ChatState, { pairs, offered }: TakenChoice): ChatQuestion {
+  const quoted = (names: { name: string }[]) =>
+    names.map(({ name }, i) => `${i ? (i === names.length - 1 ? " and " : ", ") : ""}"${name}"`).join("");
+  const [written, ...packs] = offered;
+  const pair = pairs.find((p) => !state.deferred.includes(`${p}.taken`)) ?? pairs[0];
+  const from = state.pairs[pair].source === "REPORT" ? "report" : "prescription";
+  // A pack of the one written was photographed too.
+  const shown = state.medicines[written.key]?.packs.length
+    ? `, and the photos show packs of ${quoted(offered)}`
+    : `, the pack${packs.length > 1 ? "s" : ""} ${quoted(packs)}`;
+  return {
+    key: `${pair}.taken`,
+    text: `The ${from} says "${written.name}"${shown}. Which one did the patient take?`,
+    entity: "medicine",
+    entityKey: pair,
+    entityName: written.name,
+    field: "taken",
+    kind: "pair",
+    check: true,
+    required: false,
+    options: {
+      ...Object.fromEntries(offered.map(({ name }) => [name, name])),
+      [BOTH_TAKEN]: packs.length > 1 ? "All of them" : "Both",
+    },
+  };
+}
+
 export function openQuestions(
   values: CaseFormValues,
   state: ChatState,
@@ -1166,6 +1891,31 @@ export function openQuestions(
   const group = (entity: EntityKind, name: string, field: string, text: string, fields: string[], extra = {}) =>
     ask(entity, name, field, text, { kind: "group", fields, options: undefined, ...extra });
 
+  // 0. "It was stopped on 25/11/2026", with several medicines in the report: one tap says which one.
+  const medicineNames = [...values.suspectedMedicines, ...values.concomitantProducts].flatMap(
+    (m) => m.name.trim() || [],
+  );
+  if (state.unnamed && medicineNames.length > 1) {
+    const { id, text } = state.unnamed;
+    questions.push(
+      ask(
+        "case",
+        "",
+        "which",
+        `Which medicine is this about: “${text.length > 90 ? `${text.slice(0, 88).trim()}…` : text}”?`,
+        {
+          key: `case.which.${id}`,
+          kind: "which",
+          options: Object.fromEntries([...new Set(medicineNames)].map((name) => [name, name])),
+        },
+      ),
+    );
+  }
+
+  // Two statements about death or seriousness that cannot both be true: before anything else, for it can be urgent.
+  const [apart] = openContradictions(values, state);
+  if (apart) questions.push(contradictionQuestion(apart, values, state));
+
   // 1. The patient, in one question ("R.K., 34, female").
   const patientMissing = [
     empty("patientInitials") ? "patientInitials" : "",
@@ -1201,9 +1951,20 @@ export function openQuestions(
   }
   if (patientMissing.length === 1 && patientMissing[0] === "gender" && !asked("case.patient"))
     questions.push(ask("case", "", "gender", "What is the patient's gender?"));
-  // Only an age under 2 needs its unit; older ages are taken as years.
-  if (values.ageValue && !values.ageUnit && Number(values.ageValue) < 2)
-    questions.push(ask("case", "", "ageUnit", "Is that age in years, months, weeks or days?", { required: true }));
+  // "6" can be six years or six months. From 18 on a number alone is in years.
+  const age = Number(values.ageValue);
+  if (values.ageValue && !values.ageUnit && age < YEARS_FROM_AGE)
+    questions.push(
+      ask(
+        "case",
+        "",
+        "ageUnit",
+        age < 2
+          ? "Is that age in years, months, weeks or days?"
+          : `Is the patient ${values.ageValue} years or ${values.ageValue} months old?`,
+        { required: true },
+      ),
+    );
 
   // 2. The reaction and when it started, in one question.
   if (empty("reactionTerms") && empty("reactionStartDate") && !asked("case.reaction"))
@@ -1236,8 +1997,14 @@ export function openQuestions(
 
   // 3a. Two spellings that may be one medicine. Asked before the suspected medicine, so the choice never shows one
   // medicine twice.
-  for (const [pair, { a, b, answer }] of Object.entries(state.pairs))
-    if (!answer)
+  const offeredTogether = new Set<string>();
+  for (const [pair, { a, b, answer }] of Object.entries(state.pairs)) {
+    if (answer || offeredTogether.has(pair)) continue;
+    const choice = takenChoice(state, pair);
+    if (choice) {
+      choice.pairs.forEach((p) => offeredTogether.add(p));
+      questions.push(takenQuestion(state, choice));
+    } else
       questions.push({
         key: `${pair}.pair`,
         text: `Are "${a}" and "${b}" the same medicine?`,
@@ -1250,6 +2017,7 @@ export function openQuestions(
         required: false,
         options: { SAME: "Same medicine", DIFFERENT: "Two different medicines" },
       });
+  }
 
   // 3. The suspected medicine: one question, with the medicines already named as buttons. A single medicine is
   // recorded as suspected without asking (see applyFacts); the question returns only when there is a real choice,
@@ -1307,15 +2075,89 @@ export function openQuestions(
     );
   if (values.seriousAnswer === "YES" && !values.seriousnessCriteria.length)
     questions.push(ask("case", "", "seriousnessCriteria", "Which of these applied?"));
-  if (values.seriousnessCriteria.includes("DEATH") && empty("deathDate"))
+  if (values.seriousnessCriteria.includes("DEATH") && empty("deathDate") && apart?.topic !== "died")
     questions.push(ask("case", "", "deathDate", "What was the date of death?"));
 
+  const askAbout = (m: NamedRow, question: ChatQuestion) => {
+    const key = entryKeyOf(values, state, m);
+    questions.push({ ...question, entityKey: key, key: `${key}.${question.field}` });
+  };
+  // Each suspected medicine brings three or four questions. When more than two were entered only because it is not known
+  // which one it was, they are not asked one by one: what is missing stays visible in the report.
+  const askedAbout = named(values.suspectedMedicines).filter(
+    (m) => state.undecided.length < 3 || !keysOf(m).some((key) => state.undecided.includes(key)),
+  );
+  const factsAbout = (m: NamedRow, field: string) => {
+    const key = entryKeyOf(values, state, m);
+    return facts.filter(
+      (f) =>
+        f.entity === "medicine" && f.field === field && (f.entityKey === key || namesEntry(values, m, f.entityName)),
+    );
+  };
+  // Photos of two packs of one medicine: only the reporter knows which one the patient took from.
+  type Suspected = CaseFormValues["suspectedMedicines"][number];
+  const packsToChoose = (m: Suspected) => {
+    const record = recordOf(state, m);
+    const held = (p: MedicinePack) =>
+      m.batchLot
+        ? [p.batch, p.alternative].includes(m.batchLot)
+        : !m.expiryDate.value || expiriesOf(p).some((d) => sameExpiry(d, m.expiryDate.value));
+    const answered = (field: string) =>
+      factsAbout(m, field)
+        .flatMap((f) => (f.messageId ? [f.value] : []))
+        .reverse();
+    // The product may be told already: by an answer, or by the name as the reporter typed it in the form.
+    const left = packsLeft(
+      (record?.packs ?? []).filter((p) => p.batch || p.expiry || p.product),
+      { names: answered("name"), batch: answered("batchLot")[0], expiry: answered("expiryDate")[0] },
+    );
+    const typed = packsNamed(left, [(record?.edited ? m.name : record?.typed) ?? ""]);
+    const packs = (typed.some(held) ? typed : left).slice(0, 5);
+    return packs.length > 1 && packs.some(held) ? packs : [];
+  };
+  const choosesPack = (m: Suspected) => packsToChoose(m).length > 1;
+  const namesProducts = (m: Suspected) => packsToChoose(m).some((p) => p.product);
+  const askWhichPack = (m: Suspected) => {
+    const packs = packsToChoose(m);
+    const { options, fills } = packChoices(packs);
+    askAbout(
+      m,
+      ask(
+        "medicine",
+        m.name,
+        "pack",
+        `${m.name}: the photos show ${packs.length} packs. Which one did the patient take?`,
+        { kind: "pack", check: true, fills, options },
+      ),
+    );
+  };
+  // Packs of two products ("Dolo 500", "Dolo 650"): the other questions call the medicine by its name.
+  for (const m of askedAbout) if (namesProducts(m)) askWhichPack(m);
+
+  // 4a. A pack photographed without its name, which nothing links to a medicine. Asked before the details, which it gives.
+  const inReport = [...named(values.suspectedMedicines), ...named(values.concomitantProducts)].map((m) => m.name);
+  if (!state.skipOptional)
+    for (const [pack, { shows, answer }] of Object.entries(state.owners)) {
+      if (answer) continue;
+      const names = [...new Set([...inReport, ...open])];
+      questions.push({
+        key: `${pack}.owner`,
+        text: `A pack photo shows ${shows}, but no medicine name. Which medicine is it? ${names.length ? "Choose it, type" : "Type"} its name, or add a photo of the side with the name.`,
+        entity: "medicine",
+        entityKey: pack,
+        entityName: "",
+        field: "owner",
+        kind: "owner",
+        check: true,
+        required: false,
+        options: names.length
+          ? { ...Object.fromEntries(names.map((name) => [name, name])), [NO_OWNER]: "None of these" }
+          : undefined,
+      });
+    }
+
   // 5. Each suspected medicine: what was done with it (one tap, and it settles whether there is a stop date), then
-  // its missing details in one question.
-  const names = [...values.suspectedMedicines, ...values.concomitantProducts]
-    .filter((row) => row.name)
-    .map((row) => entityKey("medicine", row.name));
-  const duplicate = new Set(names.filter((name, index) => names.indexOf(name) !== index));
+  // its missing details in one question. Two strengths of one medicine are two entries, each with its own questions.
   const detailWords: Record<string, string> = {
     dose: "dose",
     route: "route",
@@ -1329,15 +2171,11 @@ export function openQuestions(
     batchLot: "batch number",
     expiryDate: "expiry date",
   };
-  // Each suspected medicine brings three or four questions. When more than two were entered only because it is not known
-  // which one it was, they are not asked one by one: what is missing stays visible in the report.
-  const askedAbout = named(values.suspectedMedicines).filter(
-    (m) => state.undecided.length < 3 || !keysOf(m).some((key) => state.undecided.includes(key)),
-  );
   for (const m of askedAbout) {
-    if (duplicate.has(entityKey("medicine", m.name))) continue;
+    // An answer finds its entry by the name: not possible for two entries that no name tells apart.
+    if (!namesEntry(values, m, m.name)) continue;
     if (!m.actionTaken && !m.unknownFields.includes("actionTaken"))
-      questions.push(ask("medicine", m.name, "actionTaken", `What was done with ${m.name} after the reaction?`));
+      askAbout(m, ask("medicine", m.name, "actionTaken", `What was done with ${m.name} after the reaction?`));
     const missing = ["dose", "route", "frequency", "startDate", "stopDate", "indication"].filter(
       (field) =>
         !filledIn(m, field) &&
@@ -1345,7 +2183,7 @@ export function openQuestions(
         !(field === "stopDate" && (m.ongoing || MEDICINE_CONTINUED.has(m.actionTaken))),
     );
     // What the prescription already says, so the reporter can answer "same day" or "finished the course".
-    const hint = hints.find((h) => h.key === entityKey("medicine", m.name) || sameMedicine(h.name, m.name));
+    const hint = hintFor(values, state, hints, m);
     const context = [
       hint?.prescribed && missing.includes("startDate") ? `prescribed ${formatForDisplay(hint.prescribed)}` : "",
       hint?.duration && (missing.includes("stopDate") || missing.includes("startDate"))
@@ -1354,16 +2192,73 @@ export function openQuestions(
     ]
       .filter(Boolean)
       .join(" ");
+    const quick = [
+      ...asPrescribed(state, facts, m, missing),
+      ...(likelyDates(missing, hint?.prescribed, m.actionTaken) ?? []),
+    ];
     if (missing.length)
-      questions.push(
+      askAbout(
+        m,
         group(
           "medicine",
           m.name,
           "details",
           `${m.name}${context ? ` (${context})` : ""}: ${listOf(missing.map((f) => detailWords[f]))}?`,
           missing,
-          { quick: likelyDates(missing, hint?.prescribed, m.actionTaken) },
+          { quick: quick.length ? quick : undefined },
         ),
+      );
+    const key = entryKeyOf(values, state, m);
+    // "5", "1.000 mg" or "5 mg/ml" can mean two amounts: which one is asked once, and is never decided here.
+    const unclear = m.dose && !asked(`${key}.dose`) ? unclearDose(m.dose, m.name) : null;
+    if (unclear)
+      askAbout(
+        m,
+        ask("medicine", m.name, "dose", `${m.name}: ${unclear.text}`, {
+          check: true,
+          options: unclear.options.length ? Object.fromEntries(unclear.options.map((o) => [o, o])) : undefined,
+        }),
+      );
+    // Two papers with another dose and another frequency: one tap says which of them was followed.
+    const course = asked(`${key}.course`) || asked(`${key}.dose`) ? null : otherCourse(values, state, facts, m);
+    if (course)
+      askAbout(
+        m,
+        ask(
+          "medicine",
+          m.name,
+          "course",
+          `${m.name}: the report has “${course.own}”, but ${course.place} says “${course.other}”. Which was taken?`,
+          {
+            kind: "course",
+            check: true,
+            fields: Object.keys(course.fills),
+            options: { [course.own]: course.own, [course.other]: course.other },
+            fills: { [course.own]: course.now, [course.other]: course.fills },
+          },
+        ),
+      );
+    const other =
+      m.dose && !unclear && !course && !["dose", "course"].some((f) => asked(`${key}.${f}`))
+        ? otherDose(values, state, facts, m)
+        : null;
+    if (other)
+      askAbout(
+        m,
+        ask(
+          "medicine",
+          m.name,
+          "dose",
+          `${m.name}: the report has “${m.dose}”, but ${documentPlace(other)} says “${other.value}”. Which dose was taken?`,
+          { check: true, options: { [m.dose]: m.dose, [other.value]: other.value } },
+        ),
+      );
+    if (missing.includes("stopDate") && asked(`${key}.details`) && asked(stoppedLater(key)))
+      askAbout(
+        m,
+        ask("medicine", m.name, "stopDate", `When was ${m.name} stopped?`, {
+          quick: likelyDates(["stopDate"], undefined, m.actionTaken),
+        }),
       );
   }
 
@@ -1411,61 +2306,9 @@ export function openQuestions(
   // 7. Optional details, skipped together on request.
   for (const m of askedAbout) {
     const record = recordOf(state, m);
-    const key = entityKey("medicine", m.name);
-    const about = (field: string) =>
-      facts.filter(
-        (f) =>
-          f.entity === "medicine" && f.field === field && (f.entityKey === key || sameMedicine(f.entityName, m.name)),
-      );
-    const answered = (field: string) => about(field).some((f) => f.messageId);
-    // Photos of two packs of one medicine: only the reporter knows which one the patient took from.
-    const packs = (record?.packs ?? []).filter((p) => p.batch || p.expiry).slice(0, 5);
-    const held = (p: (typeof packs)[number]) =>
-      m.batchLot
-        ? [p.batch, p.alternative].includes(m.batchLot)
-        : !m.expiryDate.value || p.expiry === m.expiryDate.value;
-    const choosing = packs.length > 1 && packs.some(held) && !answered("batchLot") && !answered("expiryDate");
-    if (choosing) {
-      const brands = new Set(packs.flatMap((p) => (p.name ? [medicineDisplayName(p.name).toLowerCase()] : [])));
-      const fills = Object.fromEntries(
-        packs.map((p) => [
-          (p.batch ?? p.expiry)!,
-          Object.fromEntries(
-            [
-              ["batchLot", p.batch],
-              ["expiryDate", p.expiry],
-              ["manufacturer", p.manufacturer],
-            ].filter((f): f is [string, string] => Boolean(f[1])),
-          ),
-        ]),
-      );
-      questions.push(
-        ask(
-          "medicine",
-          m.name,
-          "pack",
-          `${m.name}: the photos show ${packs.length} packs. Which one did the patient take?`,
-          {
-            kind: "pack",
-            check: true,
-            fills,
-            options: Object.fromEntries(
-              packs.map((p) => [
-                (p.batch ?? p.expiry)!,
-                [
-                  brands.size > 1 && p.name ? medicineDisplayName(p.name) : "",
-                  p.batch ? `batch ${p.batch}` : "",
-                  p.expiry ? `expiry ${displayValue("expiryDate", p.expiry)}` : "",
-                ]
-                  .filter(Boolean)
-                  .join(", ")
-                  .replace(/^./, (c) => c.toUpperCase()),
-              ]),
-            ),
-          },
-        ),
-      );
-    }
+    const about = (field: string) => factsAbout(m, field);
+    const choosing = choosesPack(m);
+    if (choosing && !namesProducts(m)) askWhichPack(m);
     // Print that was hard to read and that no other photo shows clearly: one tap if it was read right, otherwise a
     // closer photo or the right value.
     const hard = (field: "batchLot" | "expiryDate") => {
@@ -1486,7 +2329,8 @@ export function openQuestions(
         (field) =>
           `${field === "batchLot" ? "batch number" : "expiry date"} ${displayValue(field, field === "batchLot" ? m.batchLot : m.expiryDate.value)}`,
       );
-      questions.push(
+      askAbout(
+        m,
         ask(
           "medicine",
           m.name,
@@ -1506,7 +2350,8 @@ export function openQuestions(
       !record?.edited &&
       (!record || record.name === m.name)
     )
-      questions.push(
+      askAbout(
+        m,
         ask(
           "medicine",
           m.name,
@@ -1525,15 +2370,55 @@ export function openQuestions(
         ),
       );
   }
+  // Photos of one batch with two expiry dates, or with two companies: only the pack tells which date is printed on it,
+  // and which of the two made it.
+  for (const m of askedAbout)
+    for (const field of ["expiryDate", "manufacturer"] as const) {
+      const value = field === "expiryDate" ? m.expiryDate.value : m.manufacturer;
+      const packs = recordOf(state, m)?.packs ?? [];
+      const pack = packs.find((p) => (m.batchLot ? [p.batch, p.alternative].includes(m.batchLot) : packs.length === 1));
+      const here = factsAbout(m, field);
+      // The answer to which pack was taken tells its batch, not which of its dates is right. A date entered in the form
+      // since is the reporter's, and the note on the photos is not about it.
+      const open =
+        !here.some((f) => f.messageId && !f.withPack) &&
+        (here.some((f) => f.withPack && f.value === value) ||
+          state.notes.some(
+            (n) => n.kind === "CONFLICT" && n.key === `suspectedMedicines.${m.id}.${field}` && n.value === value,
+          ));
+      if (!pack || !open) continue;
+      const shown =
+        field === "expiryDate"
+          ? expiriesOf(pack).sort()
+          : [pack.manufacturer ?? "", ...(pack.otherManufacturers ?? [])].filter(Boolean).sort();
+      // "Marketed by" is an unclear reading of the maker, and settled by a clear one.
+      const clear = shown.filter((v) =>
+        here.some((f) => f.documentId && !f.uncertain && equivalentValues(field, f.value, v)),
+      );
+      const read = (clear.length ? clear : shown).slice(0, 5);
+      if (read.length < 2) continue;
+      const photos = `${m.name}: the photos of ${pack.batch ? `batch ${pack.batch}` : "the pack"}`;
+      askAbout(
+        m,
+        ask(
+          "medicine",
+          m.name,
+          field,
+          field === "expiryDate"
+            ? `${photos} show ${read.length} expiry dates. Which is printed on it?`
+            : `${photos} name ${read.length} companies. Which one made it? Look for “Mfd. by” on the pack.`,
+          {
+            check: true,
+            fills: Object.fromEntries(read.map((v) => [v, { [field]: v }])),
+            options: Object.fromEntries(read.map((v) => [v, displayValue(field, v)])),
+          },
+        ),
+      );
+    }
   // Print two readings disagree on ("NND0361A" or "HND0361A"): one tap settles what only the pack can tell.
   for (const m of askedAbout)
     for (const field of ["batchLot", "expiryDate"] as const) {
-      const here = facts.filter(
-        (f) =>
-          f.entity === "medicine" &&
-          f.field === field &&
-          (f.entityKey === entityKey("medicine", m.name) || sameMedicine(f.entityName, m.name)),
-      );
+      const here = factsAbout(m, field);
       const value = field === "batchLot" ? m.batchLot : m.expiryDate.value;
       // One reading of one photo, or two photos of one pack.
       const pack = recordOf(state, m)?.packs.find(
@@ -1546,8 +2431,10 @@ export function openQuestions(
       const settled = here.some(
         (f) => f.messageId || (!pack && !f.uncertain && equivalentValues(field, f.value, value)),
       );
-      if (!alternative || settled) continue;
-      questions.push(
+      // Asked above, with every date that the photos show.
+      if (!alternative || settled || questions.some((q) => q.entityName === m.name && q.field === field)) continue;
+      askAbout(
+        m,
         ask(
           "medicine",
           m.name,
@@ -1572,7 +2459,8 @@ export function openQuestions(
       );
     for (const m of askedAbout) {
       if (!m.rechallenge && ["DRUG_WITHDRAWN", "DOSE_REDUCED"].includes(m.actionTaken))
-        questions.push(
+        askAbout(
+          m,
           ask(
             "medicine",
             m.name,
@@ -1593,7 +2481,8 @@ export function openQuestions(
         (field) => !filledIn(m, field) && !m.unknownFields.includes(field),
       );
       if (pack.length)
-        questions.push(
+        askAbout(
+          m,
           group(
             "medicine",
             m.name,
@@ -1605,12 +2494,147 @@ export function openQuestions(
         );
     }
   }
-  return questions.filter((question) => !state.deferred.includes(question.key));
+  const left = questions.filter((question) => !state.deferred.includes(question.key) || isContradiction(question));
+  // A mandatory question that two answers did not settle waits until the others are done; the optional ones come last.
+  // Two statements that cannot both be true stay to be settled, after everything else when nobody could say.
+  const place = (q: ChatQuestion) =>
+    isContradiction(q) && (state.deferred.includes(q.key) || unsettled(state, q))
+      ? 3
+      : q.optional
+        ? 2
+        : unsettled(state, q)
+          ? 1
+          : 0;
+  return left.sort((a, b) => place(a) - place(b));
+}
+/** A mandatory question answered twice with nothing usable. */
+export const unsettled = (state: ChatState, question: ChatQuestion) =>
+  question.required && (state.attempts[question.key] ?? 0) >= 2;
+
+/** Which of two statements about death or seriousness is right. */
+export const isContradiction = (question: Pick<ChatQuestion, "entity" | "field">) =>
+  question.entity === "case" && (question.field === "died" || question.field === "seriousCheck");
+/** One tap says which statement is right, and fills in what follows from it. */
+function contradictionQuestion(apart: Contradiction, values: CaseFormValues, state: ChatState): ChatQuestion {
+  const claimed = claimsAbout(apart.topic, state.claims ?? []).flatMap((c) =>
+    c.field === "seriousnessCriteria" ? criteriaIn(c.value) : [],
+  );
+  const criteria = [...new Set<string>([...values.seriousnessCriteria, ...claimed])].filter((c) =>
+    Object.hasOwn(FIELD_OPTIONS.seriousnessCriteria, c),
+  );
+  if (apart.topic === "died")
+    return ask("case", "", "died", `${apart.message} Did the patient die?`, {
+      required: true,
+      check: true,
+      options: { YES: "Yes, the patient died", NO: "No, the patient did not die" },
+      fills: {
+        YES: {
+          outcome: "FATAL",
+          seriousAnswer: "YES",
+          seriousnessCriteria: JSON.stringify([...new Set([...values.seriousnessCriteria, "DEATH"])]),
+        },
+        NO: {},
+      },
+    });
+  const reasons = criteria.filter((c) => c !== "DEATH");
+  return ask("case", "", "seriousCheck", `${apart.message} Which is right?`, {
+    required: true,
+    check: true,
+    options: {
+      SERIOUS: reasons.length
+        ? `Serious: ${reasons.map((c) => FIELD_OPTIONS.seriousnessCriteria[c]).join(", ")}`
+        : "Serious",
+      NOT_SERIOUS: "Not serious",
+    },
+    fills: {
+      SERIOUS: {
+        seriousAnswer: "YES",
+        ...(reasons.length ? { seriousnessCriteria: JSON.stringify(reasons) } : {}),
+      },
+      NOT_SERIOUS: { seriousAnswer: "NO" },
+    },
+  });
+}
+
+/**
+ * The reporter has said which statement is right. What the documents say is kept, and opens the question no more; what
+ * the answer rules out leaves the report.
+ */
+export function settleContradiction(values: CaseFormValues, state: ChatState, question: ChatQuestion, answer: string) {
+  const topic = question.field as Contradiction["topic"];
+  state.settledClaims = [
+    ...new Set([...(state.settledClaims ?? []), ...claimsAbout(topic, state.claims ?? []).map((c) => c.id)]),
+  ];
+  const askAgain = (...fields: string[]) => {
+    const keys = new Set([question.key, ...fields.map((f) => `${entityKey("case", "")}.${f}`)]);
+    state.deferred = state.deferred.filter((key) => !keys.has(key));
+    for (const key of keys) delete state.attempts[key];
+  };
+  askAgain();
+  if (topic === "seriousCheck") {
+    if (answer === "NOT_SERIOUS") values.seriousnessCriteria = [];
+    return;
+  }
+  if (answer !== "NO") return;
+  if (values.outcome === "FATAL") {
+    values.outcome = "";
+    askAgain("outcome");
+  }
+  values.deathDate = { value: "", approx: false };
+  if (values.seriousnessCriteria.includes("DEATH")) {
+    values.seriousnessCriteria = values.seriousnessCriteria.filter((c) => c !== "DEATH");
+    // Death was the only reason given: whether it was serious is open again.
+    if (!values.seriousnessCriteria.length && values.seriousAnswer === "YES") {
+      values.seriousAnswer = "";
+      askAgain("seriousness", "seriousnessCriteria");
+    }
+  }
+}
+
+/** Leaves a question that no answer settled: not asked again, and nothing is said to be unknown, for nobody said so. */
+export function leaveQuestion(state: ChatState, question: ChatQuestion) {
+  const parts =
+    question.kind === "group"
+      ? (question.fields ?? []).map((f) => `${question.entityKey}.${f}`)
+      : question.field === "taken"
+        ? (takenChoice(state, question.entityKey)?.pairs ?? []).map((pair) => `${pair}.taken`)
+        : [];
+  for (const key of [question.key, ...parts]) if (!state.deferred.includes(key)) state.deferred.push(key);
 }
 
 /** Records "not known" for a question: never asked again, and marked Unknown on the form where the form allows it. */
 export function deferQuestion(values: CaseFormValues, state: ChatState, question: ChatQuestion) {
+  if (question.field === "taken") return leaveQuestion(state, question);
   if (!state.deferred.includes(question.key)) state.deferred.push(question.key);
+  if (question.kind === "owner") {
+    if (state.owners[question.entityKey]) state.owners[question.entityKey].answer = OWNER_UNKNOWN;
+    return;
+  }
+  // Nobody knows which of the packs was taken: the batch and expiry of one of them would be a guess.
+  if (question.kind === "pack") {
+    const r = rowFor(values, state, question);
+    if (r?.list !== "suspectedMedicines") return;
+    const row = values.suspectedMedicines[r.index];
+    // What all of them show is true of the one that was taken.
+    const differs = (field: string) =>
+      new Set(Object.values(question.fills ?? {}).map((f) => (f[field] ?? "").toLowerCase())).size > 1;
+    if (differs("batchLot")) row.batchLot = "";
+    if (differs("expiryDate")) row.expiryDate = { value: "", approx: false };
+    if (differs("manufacturer")) row.manufacturer = "";
+    for (const field of ["batchLot", "expiryDate", "manufacturer"])
+      if (differs(field) && !row.unknownFields.includes(field)) row.unknownFields.push(field);
+    return;
+  }
+  // Photos of one pack disagree on its date or maker, and nobody knows which is right: either would be a guess.
+  if (question.fills && (question.field === "expiryDate" || question.field === "manufacturer")) {
+    const r = rowFor(values, state, question);
+    if (r?.list !== "suspectedMedicines") return;
+    const row = values.suspectedMedicines[r.index];
+    if (question.field === "expiryDate") row.expiryDate = { value: "", approx: false };
+    else row.manufacturer = "";
+    if (!row.unknownFields.includes(question.field)) row.unknownFields.push(question.field);
+    return;
+  }
   // The value in the report stays, marked for a look.
   if (question.check) return;
   if (question.kind === "role") {

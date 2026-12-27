@@ -4,6 +4,12 @@
  */
 const SECONDS = 60;
 
+/** The PDF itself is at fault (damaged, locked, or a page that cannot be drawn), not the connection. */
+export class PdfNotReadable extends Error {}
+class TooSlow extends PdfNotReadable {}
+/** The PDF reader itself did not load. An old browser never loads it, so waiting longer does not help. */
+export class PdfReaderNotLoaded extends Error {}
+
 /** Counts only the seconds in which the page is in view: browsers draw nothing in a tab in the background. */
 function withinTime<T>(work: Promise<T>, message: string): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -11,13 +17,28 @@ function withinTime<T>(work: Promise<T>, message: string): Promise<T> {
     const timer = setInterval(() => {
       if (document.visibilityState === "hidden" || --left > 0) return;
       clearInterval(timer);
-      reject(new Error(message));
+      reject(new TooSlow(message));
     }, 1000);
     work.then(resolve, reject).finally(() => clearInterval(timer));
   });
 }
 
-/** Render every page locally; originals and page numbers remain the report's source of record. */
+/** Opens or draws; what goes wrong then is the PDF's fault, unless the PDF reader itself could not be loaded. */
+async function reading<T>(work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "";
+    if (/fake worker/i.test(message)) throw new PdfReaderNotLoaded(message);
+    if (error instanceof PdfNotReadable) throw error;
+    throw new PdfNotReadable(message);
+  }
+}
+
+/**
+ * Render every page locally; originals and page numbers remain the report's source of record. A page that cannot be
+ * drawn does not keep the others from being saved: it is reported when they are done.
+ */
 export async function preparePdfPages(
   blob: Blob,
   pageNumbers: number[],
@@ -39,10 +60,9 @@ export async function preparePdfPages(
     wasmUrl: "/pdfjs/wasm/",
   });
   try {
-    const pdf = await withinTime(task.promise, "It takes too long to open.");
-    for (const pageNumber of pageNumbers) {
+    const pdf = await reading(() => withinTime(task.promise, "It takes too long to open."));
+    const draw = async (pageNumber: number) => {
       if (pageNumber < 1 || pageNumber > pdf.numPages) throw new Error("A saved page number does not match this PDF.");
-      progress(`Preparing page ${pageNumber} of ${pdf.numPages}…`);
       const tooSlow = `Page ${pageNumber} takes too long to draw.`;
       const page = await withinTime(pdf.getPage(pageNumber), tooSlow);
       const base = page.getViewport({ scale: 1 });
@@ -61,8 +81,23 @@ export async function preparePdfPages(
       page.cleanup();
       if (!image || image.size > 2 * 1024 * 1024)
         throw new Error("This page could not be prepared clearly. Upload a clear photo of it instead.");
-      await save(pageNumber, new File([image], `page-${pageNumber}.jpg`, { type: "image/jpeg" }));
+      return new File([image], `page-${pageNumber}.jpg`, { type: "image/jpeg" });
+    };
+    let undrawn: PdfNotReadable | undefined;
+    for (const pageNumber of pageNumbers) {
+      progress(`Preparing page ${pageNumber} of ${pdf.numPages}…`);
+      let file: File;
+      try {
+        file = await reading(() => draw(pageNumber));
+      } catch (error) {
+        // After a page that takes for ever the PDF reader may be stuck, so the other pages are not tried.
+        if (!(error instanceof PdfNotReadable) || error instanceof TooSlow) throw error;
+        undrawn ??= error;
+        continue;
+      }
+      await save(pageNumber, file);
     }
+    if (undrawn) throw undrawn;
   } finally {
     // A stuck PDF reader never confirms that it has stopped, so it is ended after two seconds in any case.
     await Promise.race([task.destroy().catch(() => undefined), new Promise((done) => setTimeout(done, 2000))]);

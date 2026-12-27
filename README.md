@@ -47,6 +47,8 @@ Release the website and API together. The review checklist, return and approval 
 4. **Institutional review.** Submitted reports enter a shared queue, potentially serious ones first. A reviewer takes
    one up; two reviewers can never hold the same case. The reviewer works through a six-item checklist and raises issues
    on specific fields. An item can be marked as verified with an exception when information is genuinely unavailable.
+   When it is not settled whether the patient died (a document says so and the report does not, or the report contradicts
+   itself), the report cannot be approved, with or without a written reason: the reporter has to say which is right.
    The reviewer then approves, or returns the report to the reporter. A returned report comes back to the same reviewer
    with the changed fields highlighted. Cases can be released to the pool or reassigned.
    The assigned reviewer can place a hold with a reason and deadline and request an independent second opinion.
@@ -224,7 +226,7 @@ only setting in the repository is the public API address in `.env.production`.
 
 Hosted PDF uploads require the [private PDF inspection service](deploy/pdf-inspector/README.md) and the backend secrets `PDF_INSPECTOR_URL` and `PDF_INSPECTOR_TOKEN`. Until the service passes its staging checks, use the manual form or JPG and PNG uploads. The local Node API starts its own parser for each file.
 
-1. **Database:** run the SQL files in `supabase/migrations/` in the SQL Editor, in order, 001 to 008 (see
+1. **Database:** run the SQL files in `supabase/migrations/` in the SQL Editor, in order, 001 to 009 (see
    [`supabase/README.md`](supabase/README.md)). A project that already has 001–006 needs only 007 (report assistant
    tables), 008 (its background worker) and 009 (restricted learning schema). Save the worker secret
    returned by 008 for step 4. Rebuild the Edge bundle with `npm run build:api` from the reviewed source.

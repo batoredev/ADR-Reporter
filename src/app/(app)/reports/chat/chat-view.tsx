@@ -16,7 +16,7 @@ import { inputClass } from "@/components/report-form/fields";
 import { actions } from "@/lib/api/actions";
 import { ApiError, apiFile } from "@/lib/api/client";
 import { toolError } from "@/lib/api/tool-error";
-import { preparePdfPages } from "@/lib/api/prepare-pdf";
+import { PdfNotReadable, PdfReaderNotLoaded, preparePdfPages } from "@/lib/api/prepare-pdf";
 import { prepareFile, uploadBatches } from "@/lib/api/prepare-photo";
 import { canReport } from "@/lib/domain/access";
 import { PAGE_MESSAGES } from "@/lib/domain/page-messages";
@@ -41,6 +41,8 @@ function ChatSession({ id }: { id: string }) {
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [text, setText] = useState("");
+  /** The question on screen when typing began: a photo read meanwhile may bring up another one. */
+  const [answering, setAnswering] = useState<{ key: string; text: string; fields?: string[] } | null>(null);
   const [screen, setScreen] = useState("conversation");
   const [sideTab, setSideTab] = useState("details");
   const [preparing, setPreparing] = useState<string | null>(null);
@@ -55,7 +57,19 @@ function ChatSession({ id }: { id: string }) {
   const mounted = useRef(false),
     reading = useRef(false),
     preparation = useRef(false);
-  const messageAttempt = useRef<{ content: string; requestId: string; questionKey: string | null } | null>(null);
+  /** What is shown: how new it is, and which request it came with. */
+  const newest = useRef({ revision: -1, lockVersion: -1, asked: 0 });
+  const requests = useRef(0);
+  /** When the news still on its way was asked for; 0 when none is. */
+  const newsAskedAt = useRef(0);
+  /** PDFs whose pages did not get through: they are tried again later, a few times. */
+  const postponed = useRef(new Map<string, { rounds: number; until: number }>());
+  const messageAttempt = useRef<{
+    content: string;
+    requestId: string;
+    questionKey: string | null;
+    questionFields?: string[];
+  } | null>(null);
   /** An upload that is sent again keeps its identifier, so files that did arrive are not added twice. */
   const uploadIds = useRef(new Map<string, string>());
   const fileInput = useRef<HTMLInputElement>(null);
@@ -66,12 +80,23 @@ function ChatSession({ id }: { id: string }) {
     const panel = historyPanel.current;
     if (panel) panel.scrollTop = panel.scrollHeight;
   }, [lastMessageId]);
+  /** On a slow line replies overtake each other: one that is older than what is shown is left out. */
+  const show = useCallback((view: ReportChatView, order: number) => {
+    const { revision, lockVersion, asked } = newest.current;
+    if (view.revision < revision || view.lockVersion < lockVersion) return;
+    if (view.revision === revision && view.lockVersion === lockVersion && order < asked) return;
+    newest.current = { revision: view.revision, lockVersion: view.lockVersion, asked: order };
+    setData(view);
+  }, []);
   const refresh = useCallback(async () => {
+    const order = ++requests.current;
+    const since = (newsAskedAt.current = Date.now());
     const result = await actions.chat(id);
+    if (newsAskedAt.current === since) newsAskedAt.current = 0;
     if (!mounted.current) return;
     setUpdateError(result.ok ? null : toolError(result.error));
-    if (result.ok) setData(result.data);
-  }, [id]);
+    if (result.ok) show(result.data, order);
+  }, [id, show]);
   useEffect(() => {
     mounted.current = true;
     initialized.current = false;
@@ -87,7 +112,8 @@ function ChatSession({ id }: { id: string }) {
       await refresh();
     })();
     const timer = setInterval(() => {
-      if (initialized.current) void refresh();
+      // On a slow line the news asked for last comes first, unless it takes more than 20 seconds.
+      if (initialized.current && Date.now() - newsAskedAt.current > 20_000) void refresh();
     }, 4000);
     return () => {
       mounted.current = false;
@@ -100,7 +126,8 @@ function ChatSession({ id }: { id: string }) {
     const due = data.jobs.filter(
       (j) =>
         (j.status === "QUEUED" && new Date(j.nextAttemptAt) <= new Date()) ||
-        (j.status === "RUNNING" && j.leaseUntil && new Date(j.leaseUntil) < new Date()),
+        // Read, but the server stopped before the report was filled from it: that is finished, too.
+        (["RUNNING", "SUCCEEDED"].includes(j.status) && j.leaseUntil && new Date(j.leaseUntil) < new Date()),
     ).length;
     if (!due) return;
     reading.current = true;
@@ -124,6 +151,7 @@ function ChatSession({ id }: { id: string }) {
       (d) =>
         d.mimeType === "application/pdf" &&
         !preparationErrors[d.id] &&
+        (postponed.current.get(d.id)?.until ?? 0) <= Date.now() &&
         data.jobs.some((j) => j.documentId === d.id && j.status === "WAITING_PAGES"),
     );
     if (!doc) return;
@@ -138,11 +166,16 @@ function ChatSession({ id }: { id: string }) {
           source.blob,
           pagesToPrepare,
           async (pageNumber, file) => {
-            if (!mounted.current) throw new Error("Preparation paused. Reopen this report to continue.");
             const form = new FormData();
             form.set("file", file);
-            const result = await actions.chatPage(id, doc.id, pageNumber, form);
-            if (!result.ok) throw new Error(result.error);
+            for (const wait of [1000, 3000, 0]) {
+              if (!mounted.current) throw new Error("Preparation paused. Reopen this report to continue.");
+              const result = await actions.chatPage(id, doc.id, pageNumber, form);
+              if (result.ok) return void postponed.current.delete(doc.id);
+              if (!wait) throw result.unanswered ? new Error(result.error) : new PdfNotReadable(result.error);
+              if (mounted.current) setPreparing(`${doc.name}: Page ${pageNumber} was not sent. Trying again…`);
+              await new Promise((done) => setTimeout(done, wait));
+            }
           },
           (message) => {
             if (mounted.current) setPreparing(`${doc.name}: ${message}`);
@@ -150,6 +183,15 @@ function ChatSession({ id }: { id: string }) {
         );
       } catch (error) {
         if (!mounted.current) return;
+        // The connection failed, not the PDF: what is missing is sent later. The questions do not wait for ever.
+        const refused = error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 429;
+        const rounds = (postponed.current.get(doc.id)?.rounds ?? 0) + 1;
+        const noReader = error instanceof PdfReaderNotLoaded;
+        if (!(error instanceof PdfNotReadable) && !refused && rounds < (noReader ? 2 : 4)) {
+          postponed.current.set(doc.id, { rounds, until: Date.now() + (noReader ? 3000 : 5000 * 2 ** rounds) });
+          return;
+        }
+        postponed.current.delete(doc.id);
         // The report goes on without this PDF: its pages are given up and the conversation says what to do instead.
         if ((await actions.chatPdfNotPrepared(id, doc.id)).ok) return;
         const reason = error instanceof Error && error.message ? ` (${error.message})` : "";
@@ -220,7 +262,16 @@ function ChatSession({ id }: { id: string }) {
     setError(null);
     await sendFiles(unsent);
   }
-  async function send(content: string, retry?: { requestId: string; questionKey: string | null }) {
+  function type(next: string) {
+    const shown = data?.question;
+    if (!text.trim()) setAnswering(shown ? { key: shown.key, text: shown.text, fields: shown.fields } : null);
+    setText(next);
+  }
+  /** `typed`: the words come from the answer box, so they answer the question shown when typing began. */
+  async function send(
+    content: string,
+    { typed = false, retry }: { typed?: boolean; retry?: { requestId: string; questionKey: string | null } } = {},
+  ) {
     if (!data || !content.trim()) return;
     if (
       data.pairDetails &&
@@ -232,21 +283,26 @@ function ChatSession({ id }: { id: string }) {
       )
     )
       return;
+    const shown = typed ? answering : (data.question ?? null);
+    const asked = { questionKey: shown?.key ?? null, questionFields: shown?.fields };
+    const failed = messageAttempt.current;
+    // The same words for another question are a new answer, not another try of the one that failed.
     const attempt = retry
       ? { ...retry, content }
-      : messageAttempt.current?.content === content
-        ? messageAttempt.current
-        : { content, requestId: crypto.randomUUID(), questionKey: data.question?.key ?? null };
+      : failed?.content === content && failed.questionKey === asked.questionKey
+        ? failed
+        : { content, requestId: crypto.randomUUID(), ...asked };
     messageAttempt.current = attempt;
     setBusy("message");
     setError(null);
+    const order = ++requests.current;
     const result = await actions.chatMessage(id, {
       ...attempt,
       revision: data.revision,
       lockVersion: data.lockVersion,
     });
     if (result.ok) {
-      setData(result.data);
+      show(result.data, order);
       setText("");
       messageAttempt.current = null;
       if (result.data.summary.attention.length) setSideTab("details");
@@ -262,8 +318,9 @@ function ChatSession({ id }: { id: string }) {
   ) {
     setBusy(name);
     setError(null);
+    const order = ++requests.current;
     const result = await call();
-    if (result.ok) setData(result.data);
+    if (result.ok) show(result.data, order);
     else {
       setError(toolError(result.error));
       await refresh();
@@ -503,7 +560,9 @@ function ChatSession({ id }: { id: string }) {
                       disabled={disabled}
                       onClick={() =>
                         message.requestId &&
-                        void send(message.content, { requestId: message.requestId, questionKey: message.questionKey })
+                        void send(message.content, {
+                          retry: { requestId: message.requestId, questionKey: message.questionKey },
+                        })
                       }
                     >
                       Retry message
@@ -518,8 +577,10 @@ function ChatSession({ id }: { id: string }) {
               {data.undoPair && (
                 <div className="space-y-2 rounded-md border p-3 text-sm">
                   <p className="break-words">
-                    You marked “{data.undoPair.a}” and “{data.undoPair.b}” as one medicine. You can undo this before
-                    your next change.
+                    {data.undoPair.taken
+                      ? `You said that the patient took “${data.undoPair.taken}”.`
+                      : `You marked “${data.undoPair.a}” and “${data.undoPair.b}” as one medicine.`}{" "}
+                    You can undo this before your next change.
                   </p>
                   <Button
                     type="button"
@@ -536,7 +597,7 @@ function ChatSession({ id }: { id: string }) {
                       )
                     }
                   >
-                    Undo medicine merge
+                    {data.undoPair.taken ? "Undo this choice" : "Undo medicine merge"}
                   </Button>
                 </div>
               )}
@@ -600,9 +661,7 @@ function ChatSession({ id }: { id: string }) {
                           disabled={disabled || Boolean(answer.add && text.includes(answer.text))}
                           onClick={() =>
                             answer.add
-                              ? setText((t) =>
-                                  t.trim() ? `${t.trim().replace(/,$/, "")}, ${answer.text}` : answer.text,
-                                )
+                              ? type(text.trim() ? `${text.trim().replace(/,$/, "")}, ${answer.text}` : answer.text)
                               : void send(answer.text)
                           }
                         >
@@ -667,7 +726,7 @@ function ChatSession({ id }: { id: string }) {
                 className="space-y-3"
                 onSubmit={(e) => {
                   e.preventDefault();
-                  void send(text);
+                  void send(text, { typed: true });
                 }}
               >
                 <label htmlFor="chat-answer" className="block text-sm font-medium">
@@ -679,10 +738,25 @@ function ChatSession({ id }: { id: string }) {
                   rows={3}
                   maxLength={4000}
                   value={text}
-                  onChange={(e) => setText(e.target.value)}
+                  onChange={(e) => type(e.target.value)}
                   placeholder="Type anything about the case…"
                   disabled={disabled}
                 />
+                {text.trim() && answering && data.question && answering.key !== data.question.key ? (
+                  <p className="text-sm text-muted-foreground">
+                    This answer is for the earlier question: “{answering.text}”{" "}
+                    <button
+                      type="button"
+                      className="font-medium text-foreground underline underline-offset-2"
+                      onClick={() => {
+                        const { key, text: asks, fields } = data.question!;
+                        setAnswering({ key, text: asks, fields });
+                      }}
+                    >
+                      Answer the question above instead
+                    </button>
+                  </p>
+                ) : null}
                 <Button type="submit" disabled={disabled || !text.trim()}>
                   {busy === "message" ? <Loader2 className="animate-spin" aria-hidden /> : <Send aria-hidden />}Send
                   answer
