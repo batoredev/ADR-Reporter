@@ -208,6 +208,10 @@ describe.skipIf(!hasTestDb)("a death that is not told beyond doubt", () => {
       "Patient died on dd/mm/yyyy",
       "The following is just an example. The patient died.",
       "Patient passed away from our care",
+      "patient expire yesterday",
+      "Body handed over to relatives",
+      "Patient mar gaya",
+      "मरीज की मृत्यु हो गई",
     ])("and is asked about: %s", async (words) => {
       const { user, id, view } = await asking("outcome");
       const after = await say(user, id, view, words, reading(words));
@@ -226,6 +230,62 @@ describe.skipIf(!hasTestDb)("a death that is not told beyond doubt", () => {
         expect(await stops(user, id)).toEqual([]);
       },
     );
+  });
+
+  describe("in simple English or another language, without a reading", () => {
+    it.each([
+      "patient expire yesterday",
+      "Body handed over to relatives",
+      "Uski saans band ho gayi",
+      "Dawai se expire ho gaya",
+      "Uske pita ki maut ho gayi dawa lene ke baad",
+      "His father died after taking this medicine",
+      "Patient mar gaya",
+      "मरीज की मृत्यु हो गई",
+      "ರೋಗಿ ತೀರಿಕೊಂಡರು",
+      "രോഗി മരിച്ചു",
+      "நோயாளி இறந்தார்",
+      "రోగి చనిపోయాడు",
+    ])("is asked about once, and the approval waits: %s", async (words) => {
+      const { user, id, view } = await asking("outcome");
+      const open = await say(user, id, view, words);
+      expect(open.question?.field).toBe("died");
+      expect(await urgent(id)).toBe(true);
+      expect((await stops(user, id)).join()).toContain(words);
+      expect(await about(user, id)).toEqual({ outcome: "", ...NOTHING });
+      let next = await say(user, id, open, "NO");
+      expect(await stops(user, id)).toEqual([]);
+      const asked: string[] = [];
+      for (let n = 0; n < 40 && next.question; n++) {
+        asked.push(next.question.field ?? next.question.kind ?? "");
+        next = await say(user, id, next, "Not known");
+      }
+      expect(asked.length).toBeGreaterThan(2);
+      expect(asked).not.toContain("died");
+      expect(await stops(user, id)).toEqual([]);
+    });
+    it("is recorded when the button says so", async () => {
+      const { user, id, view } = await asking("outcome");
+      await say(user, id, await say(user, id, view, "Patient mar gaya"), "YES");
+      expect(await about(user, id)).toMatchObject({ outcome: "FATAL", criteria: ["DEATH"] });
+      expect(await stops(user, id)).toEqual([]);
+    });
+    it.each([
+      "Maut ka dar lag raha tha",
+      "Dawai expire ho gayi thi",
+      "Strip khatam ho gayi",
+      "Patient ke pita ki maut heart attack se hui thi",
+      "मौत का डर लग रहा था",
+      "ಸಾವಿನ ಭಯ ಇತ್ತು",
+      "മരണഭയം ഉണ്ടായിരുന്നു",
+      "மரண பயம் இருந்தது",
+      "మరణ భయం",
+    ])("is not asked about when nobody died: %s", async (words) => {
+      const { user, id, view } = await asking("outcome");
+      const after = await say(user, id, view, words);
+      expect(after.question?.field).not.toBe("died");
+      expect(await stops(user, id)).toEqual([]);
+    });
   });
 
   // "Expired" beside a medicine is not the medicine's expiry: once these were passed over, even when read rightly.
@@ -443,6 +503,41 @@ describe.skipIf(!hasTestDb)("a death that is not told beyond doubt", () => {
       expect(await stops(user, id)).toHaveLength(1);
       await say(user, id, view, "No, the patient did not die");
       expect(await stops(user, id)).toEqual([]);
+    },
+  );
+  // The print of a form, an example and a day that never was say nothing, even when the reading takes them for a death.
+  const NOBODY_WROTE = [
+    "Cause of death: enter disease here",
+    "Cause of death: select illness",
+    "Death due to shock (Y/N)",
+    "Date of death: 99/99/9999",
+    "Date of death: 31/02/2025",
+    "Patient died on give date",
+    "Here is the sample statement. The patient died.",
+  ];
+  it.each(NOBODY_WROTE)("is asked about, and not filled in, when a form was not: %s", async (words) => {
+    const { user, id } = await start({ outcome: "", seriousAnswer: "" });
+    const view = await doc(user, id, [["outcome", "FATAL", words]]);
+    expect(await about(user, id)).toEqual({ outcome: "", ...NOTHING });
+    expect(view.question?.field).toBe("died");
+    expect(await stops(user, id)).toHaveLength(1);
+  });
+  it.each(NOBODY_WROTE)("is asked about, and not filled in, when it was typed: %s", async (words) => {
+    const { user, id, view } = await asking("seriousness");
+    const now = await say(user, id, view, words, FATAL(words));
+    expect(await about(user, id)).toEqual({ outcome: "RECOVERING", ...NOTHING });
+    expect(now.question?.field).toBe("died");
+    expect(await stops(user, id)).toHaveLength(1);
+    const again = await say(user, id, now, words, FATAL(words));
+    expect((await about(user, id)).outcome).toBe("RECOVERING");
+    expect(again.question?.field).toBe("died");
+  });
+  it.each(["Cause of death: septic shock", "Date of death: 22/10/2026"])(
+    "is filled in from a form that somebody filled in: %s",
+    async (words) => {
+      const { user, id } = await start({ outcome: "", seriousAnswer: "" });
+      await doc(user, id, [["outcome", "FATAL", words]]);
+      expect((await about(user, id)).outcome).toBe("FATAL");
     },
   );
   it("of somebody else in a paper says nothing about the patient", async () => {
