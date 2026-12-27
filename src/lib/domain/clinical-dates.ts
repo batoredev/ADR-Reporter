@@ -38,7 +38,7 @@ const tidy = (text: string) =>
     .replace(/\.$/, "");
 
 /** The most recent such day that is not in the future: "28 Dec" said on 19 December is last year's. */
-function latestDay(day: number, month: number, today: string): string | null {
+export function latestDay(day: number, month: number, today: string): string | null {
   const year = Number(today.slice(0, 4));
   for (const y of [year, year - 1]) {
     const iso = `${y}-${pad(month)}-${pad(day)}`;

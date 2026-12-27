@@ -1,6 +1,7 @@
 // Fixed rules for the reporter's answers in the assistant. What these rules can read in full is never sent to the AI:
 // it is exact, immediate, and cannot change a typed date or move a medicine to another part of the form.
 import { closeFractions, WHOLE_AMOUNT } from "./amounts";
+import { latestDay } from "./clinical-dates";
 import {
   parseIndianDate,
   parsePackDate,
@@ -75,6 +76,29 @@ export function dateDoubt(text: string): string | null {
     .map(([date]) => date)
     .find((date) => (/^[\d/.-]+$/.test(date) || MONTH_NAMED.test(date)) && !readDate(date));
   return wrong ? `“${wrong}” is not a date in the calendar. Type the date as day/month/year.` : null;
+}
+
+const HALF_A_YEAR = 183;
+const DAY_WITHOUT_YEAR =
+  /(?<![\d/.-])(\d{1,2})(?:[/.-](\d{1,2})(?![/.-]?\d|\s+20\d\d\b(?!\s*h))|(?:st|nd|rd|th)?(?:\s+of)?[\s.-]*((?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*)\b(?![\s.,-]*\d{4}))|\b((?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*)\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?![\s,]*\d{4}|[:.]\d)/gi;
+const MONTH_NAMES = "jan feb mar apr may jun jul aug sep oct nov dec".split(" ");
+/**
+ * "Died on 28/12", typed on 27 December, would be a death a year ago. A report comes sooner than that, so the day is
+ * more likely a slip, and the year is asked for: whatever else stands beside the day, and only for the day itself.
+ * `today` is the day in India. Null when each day has its year, or is one of the last half year.
+ */
+export function yearDoubt(words: string, today: string): { date: string; ask: string } | null {
+  for (const [said, day, number, name, first, second] of words.matchAll(DAY_WITHOUT_YEAR)) {
+    const month = number ? Number(number) : MONTH_NAMES.indexOf((name ?? first).slice(0, 3).toLowerCase()) + 1;
+    const date = latestDay(Number(day ?? second), month, today);
+    if (!date || (Date.parse(today) - Date.parse(date)) / 86_400_000 < HALF_A_YEAR) continue;
+    if (datesWritten(words).includes(date)) continue;
+    return {
+      date,
+      ask: `“${said.trim()}” would be a day in ${date.slice(0, 4)}. Type the date of death with its year.`,
+    };
+  }
+  return null;
 }
 
 // How a date phrase begins, and a "since" that comes later in it: then the words before "since" are not the date.

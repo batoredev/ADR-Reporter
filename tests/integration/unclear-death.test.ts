@@ -178,13 +178,26 @@ describe.skipIf(!hasTestDb)("a death that is not told beyond doubt", () => {
       "Patient expired on 22/10/2026",
       "He passed away yesterday",
       "death due to anaphylaxis",
-      "Took one dose in the evening, developed a rash and swelling of the face, went into shock and died the next day",
-      "After the second dose she collapsed. She was given adrenaline but she died in the ICU.",
+      "The patient died in the ICU.",
     ])(`is recorded when it is told, at the question about the ${field}: %s`, async (words) => {
       const { user, id, view } = await asking(field);
       const after = await say(user, id, view, words, FATAL(words));
       expect(await about(user, id)).toMatchObject({ outcome: "FATAL", criteria: ["DEATH"] });
       expect(after.question?.field).not.toBe("died");
+      expect(await stops(user, id)).toEqual([]);
+    });
+    it.each([
+      "Took one dose in the evening, developed a rash and swelling of the face, went into shock and died the next day",
+      "After the second dose she collapsed. She was given adrenaline but she died in the ICU.",
+    ])(`is asked about once when a story tells it, at the question about the ${field}: %s`, async (words) => {
+      const { user, id, view, before } = await asking(field);
+      const after = await say(user, id, view, words, FATAL(words));
+      expect(await about(user, id)).toEqual({ outcome: before, ...NOTHING });
+      expect(after.question?.field).toBe("died");
+      expect(await urgent(id)).toBe(true);
+      const now = await say(user, id, after, "YES");
+      expect(await about(user, id)).toMatchObject({ outcome: "FATAL", criteria: ["DEATH"] });
+      expect(now.question?.field).not.toBe("died");
       expect(await stops(user, id)).toEqual([]);
     });
   }
@@ -297,13 +310,6 @@ describe.skipIf(!hasTestDb)("a death that is not told beyond doubt", () => {
       "Patient expired after taking tablets",
       "Patient expired due to injection",
       "He expired after 2 tablets of the drug",
-    ])("is recorded: %s", async (words) => {
-      const { user, id, view } = await asking("outcome");
-      await say(user, id, view, words, reading(words));
-      expect(await about(user, id)).toMatchObject({ outcome: "FATAL", criteria: ["DEATH"] });
-      expect(await stops(user, id)).toEqual([]);
-    });
-    it.each([
       "Patient on this medicine expired",
       "The patient given this injection expired",
       "Found dead by her husband",
@@ -321,7 +327,8 @@ describe.skipIf(!hasTestDb)("a death that is not told beyond doubt", () => {
     });
   });
   it.each([
-    ["Patient expired after taking tablets", "FATAL"],
+    ["Patient expired in the ICU", "FATAL"],
+    ["Patient expired after taking tablets", ""],
     ["Patient on this medicine expired", ""],
   ])("is not lost from a paper: %s", async (words, outcome) => {
     const { user, id } = await start({ outcome: "", seriousAnswer: "" });
@@ -400,7 +407,7 @@ describe.skipIf(!hasTestDb)("a death that is not told beyond doubt", () => {
   });
   it.each([
     ["Patient expired on 22/10/2026", "2026-10-22"],
-    ["He took one dose, went into shock and died on 23/10/2026", "2026-10-23"],
+    ["The patient died in the ICU on 23/10/2026 at 5 pm", "2026-10-23"],
     ["he died", ""],
     ["FATAL", ""],
   ])("fills all that follows from it, also when the AI reads nothing: %s", async (words, date) => {
@@ -482,9 +489,20 @@ describe.skipIf(!hasTestDb)("a death that is not told beyond doubt", () => {
     const { user, id, view } = await asking("seriousness");
     let now = await say(user, id, view, "Maybe he died");
     now = await say(user, id, now, "Not known");
-    const words = "The ward called: the patient expired on 22/10/2026";
+    const words = "The patient expired on 22/10/2026";
     await say(user, id, now, words, FATAL(words));
     expect((await about(user, id)).outcome).toBe("FATAL");
+    expect(await stops(user, id)).toEqual([]);
+  });
+  it("is asked about again when the reporter, who did not know, then tells a story of it", async () => {
+    const { user, id, view } = await asking("seriousness");
+    let now = await say(user, id, view, "Maybe he died");
+    now = await say(user, id, now, "Not known");
+    const words = "She collapsed and died on 22/10/2026";
+    now = await say(user, id, now, words, FATAL(words));
+    expect(now.question?.field).toBe("died");
+    now = await say(user, id, now, "YES");
+    expect(await about(user, id)).toEqual({ outcome: "FATAL", criteria: ["DEATH"], date: "" });
     expect(await stops(user, id)).toEqual([]);
   });
 
@@ -513,6 +531,12 @@ describe.skipIf(!hasTestDb)("a death that is not told beyond doubt", () => {
     "Date of death: 99/99/9999",
     "Date of death: 31/02/2025",
     "Patient died on give date",
+    "Patient died of embarrassment",
+    "Outcome: fatal (0/1)",
+    "Outcome: a. fatal",
+    "Simulated patient. The patient died.",
+    "Patient died of shock in the simulation",
+    "The patient died on the screen in the training video",
     "Here is the sample statement. The patient died.",
   ];
   it.each(NOBODY_WROTE)("is asked about, and not filled in, when a form was not: %s", async (words) => {
@@ -540,6 +564,185 @@ describe.skipIf(!hasTestDb)("a death that is not told beyond doubt", () => {
       expect((await about(user, id)).outcome).toBe("FATAL");
     },
   );
+  describe("on a day without a year", () => {
+    const inDays = (days: number) => {
+      const day = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
+      return { words: `${day.getUTCDate()}/${day.getUTCMonth() + 1}`, iso: day.toISOString().slice(0, 10) };
+    };
+    const dayOfDeath = async (user: User, id: string) => (await values(user, id)).deathDate.value;
+    it("is filled in when it was a short time ago", async () => {
+      const { user, id, view } = await asking("seriousness");
+      const day = inDays(-20);
+      await say(user, id, view, `The patient died on ${day.words}`);
+      expect((await about(user, id)).outcome).toBe("FATAL");
+      expect(await dayOfDeath(user, id)).toBe(day.iso);
+    });
+    it("is not put a year back: the year is asked for, and then taken", async () => {
+      const { user, id, view } = await asking("seriousness");
+      const day = inDays(5);
+      const now = await say(user, id, view, `The patient died on ${day.words}`);
+      expect((await about(user, id)).outcome).toBe("FATAL");
+      expect(await dayOfDeath(user, id)).toBe("");
+      expect(reply(now)).toContain(`“${day.words}” would be a day in`);
+      expect(now.question?.field).toBe("deathDate");
+      let again = now;
+      for (const words of ["", " at 1000 hrs", " after treatment", " after 1000 mg", ", after the first injection"]) {
+        again = await say(user, id, again, `${day.words}${words}`);
+        expect([words, await dayOfDeath(user, id)]).toEqual([words, ""]);
+        expect([words, reply(again)]).toEqual([
+          words,
+          expect.stringContaining("Type the date of death with its year."),
+        ]);
+        expect(again.question?.field).toBe("deathDate");
+      }
+      const past = inDays(-3).iso;
+      await say(user, id, again, past.split("-").reverse().join("/"));
+      expect(await dayOfDeath(user, id)).toBe(past);
+    });
+  });
+  describe("in a story, with a day", () => {
+    const iso = (n: number) => new Date(Date.now() + (5.5 - 24 * n) * 3600_000).toISOString().slice(0, 10);
+    const written = (n: number) => iso(n).split("-").reverse().join("/");
+    const YES_NO = ["Yes, the patient died", "No, the patient did not die"];
+    it("asks whether the patient died, and then for the day", async () => {
+      const { user, id, view } = await asking("seriousness");
+      const words = `She collapsed and died in the ICU on ${written(3)} at 4 am`;
+      const asked = await say(user, id, view, words, FATAL(words));
+      expect(await about(user, id)).toEqual({ outcome: "RECOVERING", ...NOTHING });
+      expect(asked.question?.text).toContain(words);
+      expect(Object.values(asked.question!.options!)).toEqual(YES_NO);
+      const yes = await say(user, id, asked, "YES");
+      expect(await about(user, id)).toEqual({ outcome: "FATAL", criteria: ["DEATH"], date: "" });
+      expect(yes.question?.field).toBe("deathDate");
+      const now = await say(user, id, yes, written(3));
+      expect(await about(user, id)).toEqual({ outcome: "FATAL", criteria: ["DEATH"], date: iso(3) });
+      expect(["died", "deathDate", "seriousness", "outcome"]).not.toContain(now.question?.field);
+      expect(await stops(user, id)).toEqual([]);
+    });
+    it("does not leave the reaction as ongoing, which only “Recovering” had said", async () => {
+      const { user, id, view } = await asking("seriousness");
+      const asked = await say(user, id, view, `She collapsed and died on ${written(3)}`);
+      expect((await values(user, id)).reactionOngoing).toBe(true);
+      const now = await say(user, id, asked, "YES");
+      expect((await values(user, id)).reactionOngoing).toBe(false);
+      expect(JSON.stringify(now.summary)).not.toContain("recorded as ongoing");
+    });
+    it.each([
+      "The drug then expired on 14/12/2026.",
+      "The drug later expired on 14/12/2026.",
+      "The drug, expired on 14/12/2026.",
+      "Drug was in the ward and expired on 14/12/2026.",
+      "Drug was in ICU and expired on 14/12/2026.",
+      "The drug was in the ICU, expired on 14/12/2026.",
+      "A drug then expired on 14/12/2026.",
+      "The patient had a rash and the drug then expired on 14/12/2026.",
+      "She collapsed and the drug later expired on 14/12/2026.",
+      "The patient developed a rash and the drug, expired on 14/12/2026.",
+      "The patient had fever and the drug suddenly expired on 14/12/2026.",
+      "The drug in my ward then expired on 14/12/2026.",
+    ])("the expiry of a drug never becomes the day: %s", async (words) => {
+      const { user, id, view } = await asking("seriousness");
+      const asked = await say(user, id, view, words, FATAL(words));
+      expect(await about(user, id)).toEqual({ outcome: "RECOVERING", ...NOTHING });
+      if (asked.question?.field !== "died") return;
+      expect(Object.values(asked.question.options!)).toEqual(YES_NO);
+      await say(user, id, asked, "YES");
+      expect((await about(user, id)).date).toBe("");
+    });
+    it.each([
+      "Patient is no more this morning.",
+      "Our patient is no more ever since the second dose.",
+      "He is no more at present.",
+      "The patient is no more this afternoon.",
+      "She is no more on this earth.",
+      "He is no more post injection.",
+      "Patient's no more after the second dose.",
+    ])("“no more” is asked about without a reading too: %s", async (words) => {
+      const { user, id, view } = await asking("outcome");
+      const asked = await say(user, id, view, words);
+      expect(await about(user, id)).toEqual({ outcome: "", ...NOTHING });
+      expect(asked.question?.field).toBe("died");
+      expect(await stops(user, id)).not.toEqual([]);
+    });
+  });
+  it("in the future is not a date of death: it is asked for again", async () => {
+    const { user, id, view } = await asking("outcome");
+    const asked = await say(user, id, view, "The patient died");
+    expect(asked.question?.field).toBe("deathDate");
+    const later = new Date(Date.now() + 5.5 * 3600_000 + 24 * 3600_000).toISOString().slice(0, 10);
+    const day = later.split("-").reverse().join("/");
+    const again = await say(user, id, asked, day, [update("", "deathDate", later, day)]);
+    expect(await about(user, id)).toEqual({ outcome: "FATAL", criteria: ["DEATH"], date: "" });
+    expect(reply(again)).toContain("is still to come. Type the date of death again.");
+    expect(again.question?.field).toBe("deathDate");
+    const today = new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10);
+    await say(user, id, again, today.split("-").reverse().join("/"));
+    expect((await about(user, id)).date).toBe(today);
+  });
+  describe("in papers, with dates", () => {
+    const STORY = "She collapsed in the ward and died.";
+    const YES_NO = ["Yes, the patient died", "No, the patient did not die"];
+    const DAY = (iso: string, quote = `Date of death: ${iso.split("-").reverse().join("/")}`): Case => [
+      "deathDate",
+      iso,
+      quote,
+    ];
+    const DIED: Case = ["outcome", "FATAL", STORY];
+    it.each<[string, Case[]]>([
+      ["one plain day", [DIED, DAY("2026-12-14")]],
+      ["two days", [DIED, DAY("2026-12-14"), DAY("2026-12-15")]],
+      ["two days the other way round", [DIED, DAY("2026-12-15"), DAY("2026-12-14")]],
+      ["two days before the story", [DAY("2026-12-14"), DAY("2026-12-15"), DIED]],
+      ["the day of admission", [DIED, DAY("2026-12-14", "Admission date: 14/12/2026")]],
+      ["one day or another", [DIED, DAY("2026-12-14", "Death date: 14/12/2026 or 15/12/2026")]],
+      ["another day in the story", [["outcome", "FATAL", "She collapsed and died on 14/12/2026"], DAY("2026-12-15")]],
+      ["another day in the quote", [DIED, DAY("2026-12-11", "Admission: 11/12/2026. Date of death: 14/12/2026")]],
+      ["a day to come", [DIED, DAY("2030-12-14", "The patient died on 14/12/2030.")]],
+      ["what may be the print on a pack", [DIED, DAY("2026-12-14", "expired on 14/12/2026")]],
+    ])("offers no day, and fills none in after a plain yes: %s", async (_, facts) => {
+      const { user, id } = await start({ outcome: "", seriousAnswer: "" });
+      const view = await doc(user, id, facts);
+      expect(await about(user, id)).toEqual({ outcome: "", ...NOTHING });
+      expect([view.question?.field, Object.values(view.question!.options!)]).toEqual(["died", YES_NO]);
+      const now = await say(user, id, view, "YES");
+      expect(await about(user, id)).toEqual({ outcome: "FATAL", criteria: ["DEATH"], date: "" });
+      expect(now.question?.field).toBe("deathDate");
+    });
+    it("offers no day when two papers do not agree", async () => {
+      const { user, id } = await start({ outcome: "", seriousAnswer: "" });
+      await doc(user, id, [DIED, DAY("2026-12-14")]);
+      const second = await doc(user, id, [DIED, DAY("2026-12-15")]);
+      expect(Object.values(second.question!.options!)).toEqual(YES_NO);
+      await say(user, id, second, "YES");
+      expect(await about(user, id)).toEqual({ outcome: "FATAL", criteria: ["DEATH"], date: "" });
+    });
+    it.each([
+      "She collapsed and died on 15/12/2026",
+      "No, on 15/12/2026",
+      "No, he died on 15/12/2026",
+      "15/12/2026",
+      "It was not the 14th. It was the 15th December.",
+      "Not the date on that paper. She died yesterday.",
+      "The date is wrong",
+      "That was admission, not the date of death.",
+      "The 14th is wrong. I don't know the date.",
+      "It was on 15 Dec",
+      "I meant 15/12 instead",
+      "It was 15-12",
+      "The death date was 15th December",
+      "I meant December 15",
+      "It was the next day",
+    ])("offers no day when the reporter typed another: %s", async (words) => {
+      const { user, id } = await start({ outcome: "", seriousAnswer: "" });
+      const view = await doc(user, id, [DIED, DAY("2026-12-14")]);
+      const now = await say(user, id, view, words);
+      expect(await about(user, id)).toEqual({ outcome: "", ...NOTHING });
+      expect([now.question?.field, Object.values(now.question!.options!)]).toEqual(["died", YES_NO]);
+      await say(user, id, now, "YES");
+      expect(await about(user, id)).toEqual({ outcome: "FATAL", criteria: ["DEATH"], date: "" });
+      expect(await stops(user, id)).toEqual([]);
+    });
+  });
   it("of somebody else in a paper says nothing about the patient", async () => {
     const { user, id } = await start({ outcome: "", seriousAnswer: "" });
     const view = await doc(user, id, [["outcome", "FATAL", "Family history: father died of MI"]]);

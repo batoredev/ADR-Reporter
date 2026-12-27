@@ -156,7 +156,8 @@ describe("a death told in words that the main rule does not know", () => {
     }
   });
   it("leaves a certain statement certain", () => {
-    expect(deathIn("The patient died on 22/10/2026. Body handed over to relatives.")).toBe("YES");
+    expect(deathIn("The patient died on 22/10/2026.")).toBe("YES");
+    expect(deathIn("The patient died on 22/10/2026. Body handed over to relatives.")).toBe("DOUBT");
   });
   it("takes “expire ho gaya” for the pack only to a question about the pack", () => {
     expect(deathIn("expire ho gaya")).toBe("DOUBT");
@@ -1003,17 +1004,12 @@ const SAMPLES = [
 ];
 const FILLED_IN = [
   "Cause of death: septic shock",
-  "Cause of death: probable anaphylaxis",
   "Cause of death: Stevens-Johnson syndrome",
-  "Cause of death: cardiorespiratory failure secondary to anaphylaxis",
   "Death due to anaphylaxis",
   "Death due to septic shock on 22/10/2026",
   "Date of death: 22/10/2026",
   "Date of death: 14 Oct 2026",
-  "Death within 2 hours of injection",
   "Patient died on 22/10/2026 due to anaphylactic shock.",
-  "Patient died on arrival.",
-  "Patient died on day 3.",
 ];
 describe("a form that nobody filled in, and a sample", () => {
   it("records no death, and is asked about", () => {
@@ -1025,6 +1021,52 @@ describe("a form that nobody filled in, and a sample", () => {
   });
   it.each(FILLED_IN)("is told from one that somebody filled in: %s", (words) => {
     expect(deathIn(words)).toBe("YES");
+  });
+  it.each([
+    ...[
+      "Patient died of embarrassment",
+      "Patient died of laughter",
+      "She died of shame",
+      "Patient died of a broken heart",
+    ],
+    ...["Patient died of thirst", "Outcome: fatal due to embarrassment", "Patient died due to Zorvix"],
+  ])("is asked about when no illness, injury or known medicine is named: %s", (words) => {
+    expect(deathIn(words)).toBe("DOUBT");
+    expect(deathTold(words)).toBeNull();
+  });
+  it.each([
+    ...[
+      "Patient died of dengue",
+      "Patient died of old age",
+      "Patient died of tb",
+      "Patient died of TEN",
+      "Patient died of DIC",
+    ],
+    ...["Patient died of a heart attack", "Patient died of natural causes"],
+    ...["Patient died due to sepsis and renal failure"],
+  ])("is told from a death of something: %s", (words) => {
+    expect(deathIn(words)).toBe("YES");
+  });
+  it.each([
+    "Cause of death: probable anaphylaxis",
+    "Cause of death: cardiorespiratory failure secondary to anaphylaxis",
+    "Death within 2 hours of injection",
+    "Patient died on arrival.",
+    "Patient died on day 3.",
+    "He died from cefixime",
+    "Patient died because of the injection",
+    "Patient died due to excessive bleeding",
+  ])("is asked about in a form that is not listed: %s", (words) => {
+    expect(deathIn(words)).toBe("DOUBT");
+    expect(deathTold(words)).toBeNull();
+  });
+  it("takes the direct answer with an illness that the app does not know, but no figure of speech", () => {
+    expect(rightStatement("died", "Yes, he died of kala azar")).toBe("YES");
+    expect(rightStatement("died", "Patient died of embarrassment")).toBeNull();
+  });
+  it("takes a day without its year, which somebody wrote, but not one that no year has", () => {
+    expect(deathIn("Date of death: 14/10")).toBe("YES");
+    expect(deathIn("Date of death: 31/02")).toBe("DOUBT");
   });
   it("does not hide a death that is told next to it: that is asked about", () => {
     expect(deathIn("Date of death: 99/99/9999. The patient expired on 22/10/2026.")).toBe("DOUBT");

@@ -93,7 +93,8 @@ export function openContradictions(
   const outcomeSaid = outcome ? `the report says “${label(OUTCOME_LABELS, outcome)}”` : "the report does not say so";
 
   // Whether the patient died comes first: it settles whether the reaction was serious too.
-  const diedClaim = open.find(saysDied);
+  // What the reporter typed last is what they are asked about, before what a paper says.
+  const diedClaim = open.filter((c) => saysDied(c) && c.id.startsWith(TYPED)).at(-1) ?? open.find(saysDied);
   if (outcome !== "FATAL" && !death && diedClaim)
     return contradiction("died", "outcome", quoted(diedClaim), outcomeSaid, "document");
   const recoveredClaim = open.find(saysRecovered);

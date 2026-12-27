@@ -5,6 +5,7 @@
  * could approve a wrong report.
  */
 
+import { certainDeath, exists, MONTHS, wholeYear, type Asked } from "./certain-death";
 import { otherWordsForDeath } from "./other-words-for-death";
 
 const MONTH = "(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*";
@@ -20,7 +21,7 @@ const PLACE = String.raw`(?:in|at)\s+(?:the\s+|our\s+)?(?:hospital|icu|ward|home
 const TIME = String.raw`at\s+\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm|hrs|hours|h)?`;
 /** What follows a statement without changing it: when, where, and of what. */
 const WHEN = String.raw`(?:\s+(?:(?:on|by|around)\s+)?(?:${DATE})|\s+${TIME}|\s+${PLACE})`;
-const CAUSE = String.raw`(?:\s+(?:due\s+to|because\s+of|of|from)(?:\s+(?!(?:not|no|un\w+|maybe|or|if|but|the)\b)[a-z-]+){1,4})`;
+const CAUSE = String.raw`(?:\s+(?:due\s+to|because\s+of|of|from)(?:\s+(?!(?:not|no|un\w+|maybe|or|if|but|the|in|on|at|during|while|for|by|with|as|to|only|history|confirmed)\b)[a-z-]+){1,4})`;
 /** What somebody can die of. "Diagnosis" and "dialysis" only end like an illness. */
 const ILLNESS = String.raw`(?:illness|diseases?|disorder|infections?|infarct\w*|anaphyl\w*|shock|sepsis|septic\w*|arrest|failure|attack|stroke|cva|mi|covid(?:-?19)?|aids|cancer|malignan\w*|tumou?rs?|\w*pneumonia|malaria|dengue|typhoid|fever|asthma|copd|bleed(?:ing)?|ha?emorrhage|embolism|thrombosis|injur(?:y|ies)|trauma|accident|burns|poisoning|overdose|toxicity|reactions?|rash(?:es)?|allergy|syndrome|dress|sjs|necrolysis|seizures?|epilepsy|arrhythmia|fibrillation|tachycardia|bradycardia|hypotension|hypoxia|o?edema|dehydration|diarrh?o?ea|jaundice|dysfunction|complications?|suicide|drowning|bite|asphyxia|asystole|distress|old\s+age|encephalopathy|cardiomyopathy|(?!diagnosis|prognosis|dialysis|analysis|diploma)\w{3,}(?:itis|a?emia|osis|oma|plegia|lysis))`;
 /** "From our care", "from follow-up": the patient left, and did not die. Only of an illness does one pass away. */
@@ -172,7 +173,8 @@ export function rightStatement(field: string, content: string): string | null {
   if (text.includes("?")) return null;
   if (field === "died") {
     const words = plain(text);
-    return FORM_MARK.test(words) || MADE_UP.test(words) || neverFilled(words) ? null : died(text);
+    if (FORM_MARK.test(words) || MADE_UP.test(words) || figureOfSpeech(words) || neverFilled(words)) return null;
+    return died(text);
   }
   if (field !== "seriousCheck") return null;
   return text === "NOT_SERIOUS" ? text : serious(text);
@@ -187,12 +189,12 @@ export const cannotTell = (content: string) =>
   ONE_CLAUSE.test(content.trim()) && NOBODY_KNOWS.test(content.trim().replace(/[‘’`´]/g, "'"));
 
 // ---------------------------------------------------------------------------
-// A death in a longer text: an answer to another question, a description, the words of a document. It is beyond doubt
-// only when one whole clause says so in a form listed here, and nothing around it takes that back. Whatever else
-// names a death is in doubt, and is asked about: one press of a button, and no report can get a death nobody told.
+// A death in a longer text: an answer to another question, a description, the words of a document. Only the whole
+// messages of certain-death.ts record one. Whatever else names a death is in doubt, and is asked about: one press of a
+// button, and no report can get a death nobody told.
 
 const DEATH_WORD =
-  /\b(?:died|dies|dead|deaths?|deceased|expired|pass(?:ed|es)\s+away|demised?|succumbed|fatal(?:ity)?|(?:is|was)\s+no\s+more(?=\s*(?:$|[.,;!?]|now\b))|not\s+(?:be\s+)?(?:survive|saved|revived|resuscitated))\b/g;
+  /\b(?:died|dies|dead|deaths?|deceased|expired|pass(?:ed|es)\s+away|demised?|succumbed|fatal(?:ity)?|(?:is|was)\s+(?:now\s+)?no\s+more(?=\s*(?:$|[.,;!?]|now\b))|not\s+(?:be\s+)?(?:survive|saved|revived|resuscitated))\b/g;
 /** Other ways to tell of it. They only raise the question. ("DOA" is the date of admission on many papers here.) */
 const IN_OTHER_WORDS =
   /\b(?:(?:did|could)\s+not\s+make\s+it|(?:we|have|had)\s+lost\s+(?:the|this|our)\s+(?:patient|pt|child|baby)|lost\s+(?:his|her|their|the)\s+life|breathed\s+(?:his|her)\s+last|heavenly\s+abode|rest\s+in\s+peace|(?:resuscitation|cpr)\s+(?:has\s+|was\s+)?(?:failed|unsuccessful|not\s+successful)|(?:patient|pt)\s+exp(?=\s*(?:$|[.,;]))|(?:no\s+longer|not)\s+(?:alive|with\s+us)|(?:not|unable\s+to|failed\s+to)\s+(?:save|revive|resuscitate)\s+(?:him|her|(?:(?:the|this|our)\s+)?(?:patient|pt|child|baby|life)|(?:his|her)\s+life)|(?<!\b(?:been|was|were|is|be)\s+)passed\s+on(?!\s+(?:the|an?|this|that|it|its|his|her|their|my|our|to|all|some|information|info|messages?|details?|reports?|news)\b)|(?:patient|pt|child|baby|man|woman|he|she)\s+(?:(?:has|had|was|since|also|then|later|suddenly|sadly|peacefully)\s+){0,3}passed(?=\s*(?:$|[.,;!]|(?:on|at)\s+\d|in\s+(?:the\s+)?(?:hospital|icu|ward|sleep|night|morning)|(?:yesterday|today|last|this|peacefully|early|during|due|after|within)\b))|(?:is|was)\s+no\s+more\s+(?:not\s+)?(?:due|because|after|since|following|despite|yesterday|today|and|(?:on|at)\s+\d{1,2})|rip|mortality|mortuary|morgue|post[\s-]?mortem|autopsy|funeral|cremat\w+|expried|expird|exipred|exprired|expierd|expred)\b/;
@@ -222,66 +224,15 @@ const NOT_DIED = new RegExp(
 );
 
 const PATIENT_NOUN = String.raw`(?:patient|pt|child|baby|infant|newborn|neonate|boy|girl|man|woman|lady|male|female)`;
-const AGED = String.raw`(?:(?:\d{1,3}(?!\d)|years?|yrs?|y/?o|months?|days?|old|elderly|young|known|diabetic|hypertensive|pregnant|adult|male|female)[\s/-]*)`;
-/** "The patient", "a 60 year old man with diabetes". Not "a patient", "one patient", "the other patient". */
-const NAMED = String.raw`(?:(?:(?:the|this|our)\s+)?${AGED}{0,8}${PATIENT_NOUN}|an?\s+${AGED}{1,8}${PATIENT_NOUN})(?:\s+(?:with|having|aged|known)\s+(?:(?!\b(?:who|whose|that|which|when|because|after)\b)[^'?]){1,80}?)?`;
 const COUNT = String.raw`(?:\d{1,3}|an?|a\s+few|few|one|two|three|four|five|six|seven|ten)`;
 /** What may stand before the statement: "sadly", "on 22/10", "two days later", "within an hour", "remarks:". */
 const LEAD = String.raw`(?:(?:yes|and|but|so|then|later|finally|eventually|unfortunately|sadly|also|suddenly|subsequently|(?:on|at|by|around)\s+(?:${DATE})|${DATE}|${TIME}|(?:after|within)\s+(?:about\s+)?${COUNT}\s+(?:minutes?|mins?|hours?|hrs?|days?|weeks?)|despite\s+(?:\w+\s+){0,3}\w+|(?:remarks?|notes?|history|narrative|description|course(?:\s+in\s+hospital)?|comments?|(?:the\s+)?(?:ward|hospital|icu|doctor|nurse)\s+(?:called|phoned|confirmed))\s*:)\s+){0,3}`;
-const ALSO = String.raw`(?:(?:has|had|was|is|also|then|later|suddenly|finally|eventually|already|unfortunately|sadly|subsequently|soon)\s+){0,4}`;
-/** What may follow: nothing, or when, where, how and of what. Not "expired tablets", "died for two minutes". */
-const THEN = String.raw`(?:\s*$|\s*[:-]?\s*(?:(?:${DATE})|\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm|hrs|hours|h))\b|\s+(?:now|on|in\s+(?:[\w-]+\s+){0,3}?(?:hospital|[np]?icu|ccu|ward|casualty|emergency|ambulance|clinic|home|house|room|unit|theatre|ot|sleep|night|morning|afternoon|evening|hours?|days?|minutes?|\d{4}|${MONTH})|at|of|from|due|after|before|during|because|with|while|when|following|by|despite|within|over|around|about|early|late|later|suddenly|peacefully|shortly|soon|immediately|today|yesterday|tonight|last|this|same|next|the\s+(?:next|same|following|very)|${COUNT}\s+(?:minutes?|mins?|hours?|hrs?|days?|weeks?|months?)|here|as\s+a\s+result|secondary|${MONTH}|(?:sun|mon|tues|wednes|thurs|fri|satur)day)\b)`;
-const ONLY_WHEN = String.raw`(?:${WHEN}|${CAUSE}|\s+now){0,3}\s*$`;
-const DIED = String.raw`(?:(?:(?:died|expired|passed\s+away|succumbed(?:\s+to\s+(?:\w+\s+){0,3}?\w+)?|(?:did|could)\s+not\s+(?:survive|be\s+(?:saved|revived|resuscitated))|(?:found|declared|brought|confirmed|pronounced)\s+dead)${THEN})|(?:dead|deceased|no\s+more)${ONLY_WHEN})`;
-const NAMED_DIED = new RegExp(String.raw`^${LEAD}${NAMED}\s+${ALSO}${DIED}`);
-const PRONOUN_DIED = new RegExp(String.raw`^${LEAD}(?:he|she)\s+${ALSO}${DIED}`);
-const JUST_DIED = new RegExp(String.raw`^${LEAD}${ALSO}${DIED}`);
-/** What was given before it: "death following an injection". */
-const GIVEN = String.raw`(?:dose|doses|injections?|infusion|tablets?|capsules?|syrup|medicines?|medication|drugs?|antibiotics?|vaccin\w*|transfusion|treatment|surgery|operation)`;
-const AT_A_TIME = String.raw`(?:about\s+)?(?:arrival|(?:the\s+)?(?:first|second|third|fourth|fifth|\d{1,2}(?:st|nd|rd|th))\s+day|day\s+\d{1,2}|${COUNT}\s+(?:minutes?|mins?|hours?|hrs?|days?|weeks?)|${DATE}|\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm|hrs|hours|h)?)`;
-/** The lines of a record, and "death" as a word: "Outcome: fatal", "Date of death: 22/10/2026", "death due to shock". */
-const RECORDED = whole(
-  [
-    String.raw`(?:final\s+)?(?:outcome|condition|status|result|discharge\s+status)(?:\s+(?:at|on|of)\s+(?:the\s+)?(?:discharge|reaction|event|patient))?\s*(?:[:=-]|is|was)?\s*(?:fatal|death|died|dead|expired|deceased)(?:${WHEN}|${CAUSE}){0,3}`,
-    String.raw`(?:serious(?:ness)?(?:\s+(?:criteria|criterion|reason))?|reason(?:\s+for\s+seriousness)?)\s*[:=-]\s*(?:death|fatal)`,
-    String.raw`(?:date|day|time|date\s+(?:and|&)\s+time)\s+of\s+(?:the\s+)?death\s*(?:[:=-]|is|was)?\s*(?:on\s+)?(?!00?[/.-])(?:${DATE}|\d{1,2}[:.]\d{2})(?:\s+${TIME})?`,
-    String.raw`(?:sudden\s+|the\s+)?death(?:\s+(?:of\s+(?:the\s+)?patient|(?:is\s+|was\s+)?(?:declared|confirmed)|occurred|happened))?(?:\s+(?:due\s+to|because\s+of|from|following|after|within|on|at)\s+${AT_A_TIME}(?:\s+(?:of|after|from)\s+(?:an?\s+|the\s+)?${GIVEN})?(?:${WHEN})*|${WHEN})?`,
-    String.raw`death\s*[:=-]\s*yes`,
-    String.raw`(?:(?:the\s+|this\s+)?(?:reaction|event|it|which|this|shock|sepsis|anaphylaxis)\s+)?(?:(?:resulted|resulting|ended)\s+in|led\s+to|leading\s+to|causing)\s+(?:the\s+)?(?:(?:patient's|his|her)\s+)?death(?:${WHEN}|${CAUSE}){0,3}`,
-    String.raw`(?:(?:the\s+|this\s+)?(?:reaction|event|it|which)\s+(?:was|proved|became)\s+)?fatal(?:\s+(?:outcome|reaction|event|anaphylaxis))?`,
-  ].join("|"),
-);
-/** "Cause of death: septic shock", "death due to anaphylaxis": what stands there has to be a cause, and nothing else. */
-const CAUSE_LINE =
-  /^(?:cause\s+of\s+(?:the\s+)?death\s*(?:[:=-]|is|was)|(?:sudden\s+|the\s+)?death(?:\s+(?:of\s+(?:the\s+)?patient|occurred|happened))?\s+(?:due\s+to|because\s+of|from|following|after|within|on|at))\s*(.+)$/;
-const NO_NAME = whole(
-  String.raw`illness|diseases?|disorders?|syndrome|conditions?|complications?|reactions?|infections?`,
-);
-const NAMED_ILLNESS = whole(ILLNESS);
-const WAS_GIVEN = whole(GIVEN);
-const AN_ORGAN = whole(
-  String.raw`heart|liver|kidney|lungs?|brain|cardi\w+|renal|hepat\w+|pulmonary|respiratory|coronary|cerebr\w+|valv\w+|neuro\w*|drug|allergic|adverse|chest|blood|urinary|viral|bacterial|fungal|stevens?|johnson|epidermal|exfoliative`,
-);
-const WITH_IT = whole(
-  String.raw`an?|the|and|with|of|probabl[ey]|possibl[ey]|suspected|presumed|likely|to|due|secondary|following|after|from|in|by|post|as|related|induced|associated|leading|resulting|acute|chronic|severe|massive|sudden|extensive|fulminant|refractory|prolonged|uncontrolled|advanced|metastatic|end|stage|terminal|bilateral|left|right|multi\w*|organs?|systems?|toxic|septic|intra\w+|sub\w+|myocardial|ventricular|atrial|artery|vascular|gastro\w*|gi|upper|lower|tract|bone|marrow|skin|lymph\w*|anaphyla\w*|hypersensitivity|hypovol\w*|ha?emorrhagic|neurogenic|obstructive|ischa?emic|aspiration|community|hospital|acquired|deep|vein|venous|status|epilepticus|asthmaticus|diabetic|keto\w*|lactic|road|traffic|snake|iv|im|first|second|third|single|\w{3,}(?:cillin|mycin|micin|floxacin|xime|xone|zolid|azole|penem|cycline|pril|sartan|statin|olol|dipine|gliptin|gliflozin|formin|azepam|tidine|prazole|parin|triptan|setron|vir|mab|nib|amol|profen|fenac)`,
-);
-/** Every word of it is known: "enter disease here", "select illness", "disease" and "shock (Y/N)" are no cause. */
-function namesCause(clause: string): boolean {
-  const value = CAUSE_LINE.exec(clause)?.[1].replace(new RegExp(`(?:${WHEN})+$`), "");
-  const words = value?.split(/[\s,&+-]+/).filter(Boolean) ?? [];
-  // "Death following an injection", but not "cause of death: the medicine".
-  const after = /\b(?:following|after|within)\b/.test(clause) && !clause.startsWith("cause");
-  const named = words.some(
-    (word) => (NAMED_ILLNESS.test(word) && !NO_NAME.test(word)) || (after && WAS_GIVEN.test(word)),
-  );
-  const part = words.some((word) => AN_ORGAN.test(word)) && words.some((word) => NO_NAME.test(word));
-  return (
-    (named || part || /\bold\s+age\b/.test(value ?? "")) &&
-    words.every((word) =>
-      [NAMED_ILLNESS, WAS_GIVEN, NO_NAME, AN_ORGAN, WITH_IT, /^(?:old|age)$/].some((known) => known.test(word)),
-    )
-  );
-}
+/** "Died of embarrassment": not so when no illness, injury or medicine is named. It is asked about, never denied. */
+const OF_WHAT =
+  /\b(?:died|expired|dead|deceased|passed\s+away|fatal|death)\s+(?:\w+ly\s+)?(?:of|from|due\s+to|because\s+of)\s+(.+)$/;
+const FIGURE_OF_SPEECH =
+  /\b(?:laugh\w*|embarrass\w*|shame|shy\w*|bor(?:ed|edom|ing)|envy|jealous\w*|curios\w*|excite\w*|happi\w*|joy|love|humiliat\w*|awkward\w*|cringe|broken\s+heart|heart\s?(?:break|broken)|homework|waiting)\b/;
+const figureOfSpeech = (text: string) => FIGURE_OF_SPEECH.test(OF_WHAT.exec(text)?.[1] ?? "");
 /** The day has to be one that exists and has been: not 99/99/9999, 31/02/2025, 30 Feb or a day of next year. */
 const NUMBERED_DAY = /(?<![\d/.-])(\d{1,4})\s?([/.-])\s?(\d{1,2})\s?\2\s?(\d{4}|\d{2})(?![\d/-])/g;
 const SHORT_DAY = /(?:\b(?:on|by|around|death|date)|[:=])\s*(\d{1,2})\s?[/-]\s?(\d{1,2})(?!\s?[\d/.-])/g;
@@ -289,7 +240,6 @@ const NAMED_DAYS = [
   new RegExp(String.raw`\b(\d{1,2})(?:st|nd|rd|th)?(?:\s+of)?[\s/.-]+(${MONTH})\b(?:[\s/.,-]+(\d{4})\b)?`, "g"),
   new RegExp(String.raw`\b(${MONTH})\s+(\d{1,2})(?:st|nd|rd|th)?\b(?![:.]\d)(?:[\s,]+(\d{4})\b)?`, "g"),
 ];
-const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 const AT_NO_TIME = /(?:\b(?:at|on|death|to)|[:=-])\s*(?:(?:2[5-9]|[3-9]\d)[:.]\d{2}|\d{1,2}[:.][6-9]\d)\b/;
 /** "Died on give date": after "on" stands a day, or what happened that day. */
 const ON_NO_DAY = new RegExp(
@@ -298,13 +248,6 @@ const ON_NO_DAY = new RegExp(
 /** "Died of N/A", "died due to disease", "died of abc": nobody has said of what, and perhaps not that. */
 const OF_NOTHING =
   /\b(?:of|from|due\s+to|because\s+of)\s+(?:(?![a-z\s])|(?:the\s+|an?\s+)?(?:illness|diseases?|disorders?|syndrome|conditions?|cause|reason|n\s?\/?\s?a|nil|none|abc\w*|test\w*|refer\w*)\s*(?:$|[.,;]))/;
-const exists = (day: number, month: number, year?: number) => {
-  // Without a year the 29th of February may be right.
-  const date = new Date(Date.UTC(year ?? 2024, month - 1, day));
-  if (date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return false;
-  return year === undefined || (year >= 2000 && date.getTime() <= Date.now() + 24 * 60 * 60 * 1000);
-};
-const wholeYear = (year: string) => Number(year) + (year.length === 2 ? 2000 : 0);
 function noSuchDay(text: string): boolean {
   if (AT_NO_TIME.test(text) || /\d+(?:[/.-]\d+){3}/.test(text)) return true;
   for (const [, a, , b, c] of text.matchAll(NUMBERED_DAY)) {
@@ -353,52 +296,13 @@ const MADE_UP = new RegExp(
     String.raw`\bdo\s+not\s+(?:record|write|enter|save|store|add|put|submit|include|report|use|note|believe|trust)\b|\b(?:previous|earlier)\s+(?:case|patient)\b`,
   ].join("|"),
 );
-const NEWBORN = /\b(?:baby|infant|newborn|neonate)\b/;
-const AGED_BABY =
-  /\b\d{1,3}\s*(?:hours?|days?|weeks?|months?|years?|yrs?)[\s/-]{1,3}(?:old\s+)?(?:(?:male|female|pre-?term|term)\s+)?(?:baby|infant|newborn|neonate)\b/;
-/** One of a list, "rash, shock, death", may be what can happen and not what did. */
-const ONE_WORD = /^(?:sudden\s+|the\s+)?(?:death|fatal)$/;
 
 const HEDGE =
   /\?|\b(?:maybe|perhaps|possib\w*|probab\w*|presum\w*|likely|unlikely|might|may\s+(?:have|be|not|die|died|expire|expired|pass)|could\s+have|would|if|whether|unless|think|thinks|thought|believe[sd]?|guess|suppose[d]?|assum\w*|suspect\w*|hear|heard|hearsay|rumou?r\w*|apparently|reportedly|allegedly|supposedly|seems?|seemed|appears?|appeared|unsure|uncertain|unclear|unknown|unconfirmed|unverified|doubt\w*|please|kindly|check|verify|as\s+per|according\s+to|on\s+paper|by\s+mistake|in\s+(?:\w+\s+){0,3}(?:report|form|summary|paper|document|records?|file|system)|not\s+(?:sure|known|confirmed|certain|clear|verified|recorded|reported)|(?:do|did|can|could)\s*not\s+(?:know|tell|say|confirm)|cannot|no\s+(?:idea|information|info|confirmation|proof|record|evidence|report|sign|news)|nobody\s+knows)\b/;
-/** "Maybe, he died", "he died, not confirmed": the doubt stands beside the statement. */
-const DOUBT_BESIDE =
-  /\?|\b(?:maybe|perhaps|possibly|probably|unsure|unconfirmed|unverified|(?:not|yet\s+to\s+be)\s+(?:sure|confirmed|certain|verified|known(?!\s+(?!(?:if|whether|yet|to\s+us)\b)\w))|(?:i|we)\s+(?:think|believe|guess|heard|suppose)|(?:do|did|can)\s*not\s+(?:know|tell|say|confirm)|cannot\s+(?:tell|say|confirm)|no\s+(?:idea|confirmation|proof))\b/;
-/** "Died, cause not known": of what, not whether. */
-const ANOTHER_DOUBT = new RegExp(`${DEATH_WORD.source}|\\b(?:cause|reason|diagnosis|date|time|when|why)\\b`);
-/** Somebody else tells it, or it is asked for: "the report says", "tell me when", "wish". */
-const FRAMED =
-  /\b(?:say|says|said|saying|tells?|told|inform(?:s|ed)?|report(?:s|ed|edly)?|mention\w*|writes?|written|wrote|states?|stated|shows?|claims?|claimed|ask|asks|asked|let\s+(?:me|us)|find\s+out|wait\w*|wish|hope\w*|afraid|fear\w*|expect\w*|options?|as\s+per|according|if|whether|unless|in\s+case|once|until|till|side\s+effects?)\b/;
-/** Said, and taken back in the same message. */
-const TAKEN_BACK =
-  /\b(?:sorry|correction|typo|ignore|disregard|cancel|scratch\s+that|i\s+mean|wrong(?!\s+(?:medicine|medication|drug|dose|tablet|injection|route|strength|blood))|incorrect|not\s+(?:true|correct|right)|untrue|false|mistake\w*|(?<!(?:medication|dosing|dose|prescription)\s)error|(?:different|another|other)\s+(?:patient|person|case|report|name|chat|one)|not\s+(?:this|the|our|that|the\s+same)\s+(?:patient|person|case|one))\b/;
-/** Words for a life, unless they are denied: "did not improve", "no recovery". */
-const ALIVE_AGAIN =
-  /(?<!\b(?:not|never|no|without)\s+(?:be\s+|been\s+|yet\s+|any\s+|\w+\s+)?)\b(?:alive|living|surviv\w*|recover\w*|reviv\w*|resuscitated|improv\w*|stable|better|came\s+back|come\s+back|rosc|about\s+to\s+die|die|dying)\b/;
-/** "Suspected sepsis and expired": the sepsis is suspected, not the death. */
-const THE_CAUSE =
-  /\b(?:due|because|of|from|secondary|following|caused|cause|with)\b(?!.*\b(?:heard|think|believe|guess|told|say|said)\b).*$/;
 
 const RELATIVE = String.raw`(?:mother|father|mom|mum|dad|parents?|brother|sister|sibling|twin|son|daughter|husband|wife|spouse|aunt|uncle|cousin|nephew|niece|grand\w+|in-?law)`;
-const HIS = String.raw`(?:his|her|their|my|the\s+${PATIENT_NOUN}'?s|${PATIENT_NOUN}'?s|whose)`;
-/** Clearly another person. "The mother died" alone may be the patient. */
-const SOMEONE_ELSE = new RegExp(
-  String.raw`\b(?:${HIS}\s+(?:\w+\s+){0,2}${RELATIVE}|neighbou?rs?|friends?|room\s?mates?|colleagues?|dog|cat|(?:an)?other\s+(?:patient|person|man|woman|child|case)s?|(?:many|some|several|few)\s+(?:patients|people|persons)|next\s+bed|family\s+history|deaths?\s+in\s+(?:the\s+|his\s+|her\s+)?family)\b`,
-);
-const MAYBE_ELSE = new RegExp(String.raw`\b(?:${RELATIVE}|(?:her|his|their)\s+(?:baby|child|infant|newborn))\b`);
 const THINGS = String.raw`(?:medicines?|medications?|drugs?|tab(?:let|s)?s?|cap(?:sule|s)?s?|strips?|syrups?|bottles?|vials?|injections?|pack(?:et|age|ing)?s?|box(?:es)?|batch(?:es)?|lots?|stocks?|products?|ointments?|creams?|(?:eye\s+|ear\s+)?drops|inhalers?|licen[cs]es?|prescriptions?|samples?|kits?|insurance|consent)`;
-const ANY_THING = new RegExp(String.raw`\b${THINGS}\b`);
 const ANY_PATIENT = new RegExp(String.raw`\b(?:${PATIENT_NOUN}|he|she)\b`);
-/** What is told of a patient, an illness or a treatment. Only this may stand before the statement in one message. */
-const OF_THE_CASE = new RegExp(
-  [
-    String.raw`\b(?:${PATIENT_NOUN}s?|he|she|his|her|him|sir|madam|doctors?|dr|nurses?|relatives?|family|attend[ae]nts?|wife|husband|mother|father|son|daughter|ward|n?icu|ccu|hospital\w*|casualty|emergency|clinic|home|bed)\b`,
-    String.raw`\b(?:${ILLNESS}|${GIVEN}|${THINGS})\b|(?:${DATE})|\b\d+(?:\.\d+)?\s*(?:mg|mcg|g|ml|iu|units?|tabs?|caps?|x|days?|hours?|hrs?|minutes?|mins?|weeks?|months?|years?|yrs?|am|pm|bpm|mmhg|%)\b`,
-    String.raw`\b(?:itch\w*|swell\w*|swollen|hives|urticaria|blister\w*|peel\w*|redness|vomit\w*|nause\w*|pains?|ach(?:e|es|ing)|headache|cough\w*|cold|breath\w*|dyspn\w*|wheez\w*|convuls\w*|fits|collaps\w*|unconscious\w*|faint\w*|drows\w*|dizz\w*|giddi\w*|weakness|sweating|palpitations?|gasp\w*|cyanos\w*|coma\w*|confus\w*|delirium|chest|throat|voice|tongue|face|lips?|eyes?|skin|heart|kidneys?|liver|lungs?|bp|pulse|spo2|ecg|cpr|hb|creatinine|platelets?|allerg\w*|symptoms?|illness|diabet\w*|hypertens\w*|pregnan\w*|critical\w*|serious\w*|severe\w*|condition|deteriorat\w*|worse\w*|outcome|diagnos\w*|cause|complain\w*|sudden\w*|monitor|ambulance|cpr|efforts?|conscious\w*|sle(?:ep|pt)|woke|blood|urine|anuria|oliguria|dialysis)\b`,
-    String.raw`\b(?:took|taken|given|gave|got|started|began|stopped|admitted|shifted|referred|treated|develop\w*|became|felt|fell|had|tried|respond\w*|respons\w*|recover\w*|improv\w*|resuscitat\w*|intubat\w*|ventilat\w*|oxygen|adrenaline|epinephrine|steroids?|hydrocortisone|saline|fluids|(?:\w{3,}(?:cillin|mycin|micin|floxacin|xime|xone|zolid|azole|penem|cycline|pril|sartan|statin|olol|dipine|gliptin|gliflozin|formin|azepam|tidine|prazole|parin|triptan|setron|vir|mab|nib|amol|profen|fenac)))\b`,
-    String.raw`^(?:yes|no|ok(?:ay)?|good\s+(?:morning|afternoon|evening)|(?:no\s+)?(?:past\s+)?history|unfortunately|sadly|finally|eventually|later|then|also|so|hello|hi|regards|thanks|thank\s+you|(?:medication|dosing|dose)?\s*error|death\s+(?:summary|note)|remarks?|notes?|summary|narrative|course|(?:the\s+)?details)$`,
-  ].join("|"),
-);
 /** The month stamped on a pack: a death has a day. */
 const EXPIRY = new RegExp(
   String.raw`\bexpired\s*(?:(?:on|in|since|by|:|-)\s*)?(?:0?[1-9]|1[0-2]|${MONTH})[\s/.-]*(?:\d{4}|1[3-9]|[2-9]\d)(?!\s*(?:am|pm|hrs?|h)\b)\s*(?:$|[^\d\s/.-]|\s(?!\d))`,
@@ -476,16 +380,6 @@ const TOLD_BY =
 const SAID_IN_WORDS = new RegExp(
   `${DEATH_WORD.source}|\\b(?:die|expire|pass\\s+away|alive|living|survived|recover\\w*|improving|stable|fine|ok|okay|well|better|healthy|cured)\\b`,
 );
-/** "Developed rash and died", "CPR given, death declared": left out is the patient. Not "Cat ate it and died". */
-const OF_THE_PATIENT = new RegExp(
-  String.raw`^${LEAD}(?:${NAMED}\b|(?:he|she|had|has|was|got|became|went|took|taken|felt|fell|given|put|did|could|not|no|severe|sudden|acute|cardiac|cpr|bp|pulse|spo2|rash|fever|shock|vomiting|breathless\w*|seizures?|gasping|hypotension|anaphyla\w*|suspected|\w+ed)\b|(?:after|on|within|during|following)\s+(?:\w+\s+){1,5}?(?:${NAMED}|he|she)\b)`,
-);
-/** After the statement only what goes with it: when and of what, its cause, what the patient had been taking. */
-const GOES_WITH_IT = new RegExp(
-  String.raw`^(?:(?:yes|thanks|thank\s+you|sir|madam|unfortunately|sadly)$|(?:on|at|in|of|due|because|after|within|during|despite|before|from|following|secondary)\b|(?:the\s+|unknown\s+)?(?:cause|reason|post[\s-]?mortem|autopsy|body|no\s+(?:post[\s-]?mortem|autopsy))\b|(?:${DATE}|${TIME})$|(?:${NAMED}|he|she)\s+(?:took|had\s+taken|was\s+taking|had\s+been\s+taking|was\s+on|was\s+given|was\s+prescribed|received)\b|(?:the\s+)?(?:rash|reaction|fever|symptoms?|swelling|event)\s+(?:began|started|appeared|developed|occurred)\b|(?:(?:this|it)\s+(?:is|was)\s+)?confirmed\b|reported\s+by\b)`,
-);
-/** "Due to sepsis and renal failure": the second half of a cause. Not "sepsis - to be confirmed". */
-const moreOfTheCause = (clause: string) => clause.split(" ").length <= 4 && namesCause(`death due to ${clause}`);
 
 const plain = (text: string) =>
   text
@@ -498,89 +392,17 @@ const sentencesOf = (text: string) =>
     .trim()
     .split(/(?<=[!;?]|\.(?!\d))\s+|\n+/)
     .filter((sentence) => sentence.trim());
-/** The clauses of a sentence, and whether "and" or "then" joins each to the one before. */
-const clausesOf = (sentence: string) =>
-  sentence
-    .replace(/,\s*(\d{4})\b/g, " $1")
-    .replace(/[()[\]"]|\b(?:sir|madam|ma'am)\b/g, " ")
-    .split(/([,;](?=\s|$)|\s+(?:and|but|then)\s+|\s+[-–—]+\s+)/)
-    .flatMap((clause, i, all) =>
-      i % 2
-        ? []
-        : [
-            {
-              clause: clause
-                .trim()
-                .replace(/[.!\s]+$/, "")
-                .replace(/\s+/g, " "),
-              joined: /and|then/.test(all[i - 1] ?? ""),
-            },
-          ],
-    )
-    .filter(({ clause }) => clause);
-
-/** One clause that says no more than a death is short. */
-const LONGEST = 200;
-/** The sentence that says beyond doubt that this patient died, or null. */
-function certainly(content: string, asked: AskedOf): string | null {
-  const text = plain(content);
-  if (TAKEN_BACK.test(text) || MADE_UP.test(text) || FORM_MARK.test(text)) return null;
-  // "Her father had an infarction. He died.": it is told of "he", and that may be the father.
-  const others = SOMEONE_ELSE.test(text) || MAYBE_ELSE.test(text);
-  const parts = sentencesOf(content).flatMap((sentence, index, all) => {
-    const clauses = clausesOf(plain(sentence));
-    return clauses.map(({ clause, joined }) => ({
-      clause,
-      joined,
-      alone: clauses.length === 1,
-      sentence,
-      open: /\?\s*$/.test(sentence.trim()) || FRAMED.test(plain(sentence).replace(/\b(?:un)?reported\s+by\b.*$/, "")),
-      told: OF_THE_PATIENT.test(clauses[0].clause) || JUST_DIED.test(clauses[0].clause),
-      thing: ANY_THING.test(plain(sentence)) || (index > 0 && ANY_THING.test(plain(all[index - 1]))),
-    }));
-  });
-  const says = ({ clause, joined, alone, sentence, open, told, thing }: (typeof parts)[number]) => {
-    if (open || clause.length > LONGEST || HEDGE.test(clause.replace(THE_CAUSE, ""))) return false;
-    if (neverFilled(clause)) return false;
-    if (SOMEONE_ELSE.test(clause) || MAYBE_ELSE.test(clause) || LEFT_US.test(clause)) return false;
-    // The patient may be the mother: "the baby died". "A 2 month old baby" is the patient.
-    if (NEWBORN.test(clause) && !AGED_BABY.test(clause)) return false;
-    if (NAMED_DIED.test(clause)) return !EXPIRY.test(clause);
-    if (others) return false;
-    if (PRONOUN_DIED.test(clause)) return !EXPIRY.test(clause);
-    const expired = /\bexpired\b/.test(clause);
-    if (expired && (asked || EXPIRY.test(clause) || (thing && !(joined && ANY_PATIENT.test(plain(sentence))))))
-      return false;
-    if (asked && !ANY_PATIENT.test(text)) return false;
-    if (RECORDED.test(clause) || namesCause(clause)) return alone || !ONE_WORD.test(clause);
-    return told && JUST_DIED.test(clause);
-  };
-  const at = parts.findIndex(says);
-  if (at < 0) return null;
-  const quiet = parts.every((part, index) => {
-    if (index === at || says(part) || /^death\s+(?:summary|certificate|note)$/.test(part.clause)) return true;
-    const { clause } = part;
-    if (ALIVE_AGAIN.test(clause)) return false;
-    if (index > at)
-      return (
-        GOES_WITH_IT.test(clause) || (index === at + 1 && THE_CAUSE.test(parts[at].clause) && moreOfTheCause(clause))
-      );
-    // "The medicine expired in March and the patient died."
-    if (clause.match(DEATH_WORD)) return clause.includes("expired") && ANY_THING.test(clause);
-    return OF_THE_CASE.test(clause);
-  });
-  return quiet ? parts[at].sentence : null;
-}
-
 export type DeathSaid = "YES" | "DOUBT" | "OTHER" | "NO";
 /** What the answered question was about. Only to one about the print on a pack is "expired" surely its expiry. */
-export type AskedOf = "medicine" | "pack" | null;
+export type AskedOf = Asked;
 /**
  * Whether a text says that this patient died: beyond doubt, in doubt ("maybe he died", "the mother died"), or only of
  * someone or something else ("her father died", "the medicine expired"); or that the patient did not. Null when it
  * tells nothing of it. Only what is certain is "NO", "OTHER" or null, for nobody is asked about it then.
  */
-export function deathIn(content: string, asked: AskedOf = null): DeathSaid | null {
+export function deathIn(content: string, askedOf: AskedOf = null): DeathSaid | null {
+  if (certainDeath(content, askedOf)) return "YES";
+  const asked = askedOf === "outcome" ? null : askedOf;
   const text = plain(content);
   const said = new Set<DeathSaid>();
   for (const sentence of sentencesOf(text)) {
@@ -609,16 +431,11 @@ export function deathIn(content: string, asked: AskedOf = null): DeathSaid | nul
     else if (DID_NOT_DIE.test(sentence)) said.add("DOUBT");
     if (IN_OTHER_WORDS.test(sentence)) said.add("DOUBT");
   }
-  if (said.has("DOUBT") && !said.has("NO") && !doubtBeside(text) && certainly(content, asked)) return "YES";
   // Looked at only now, so that these words ask, and never make a statement certain.
   if (sentencesOf(text.replace(/\bpt\.\s+/g, "pt ")).some((s) => otherWordsForDeath(s, asked === "pack")))
     return "DOUBT";
   return (["DOUBT", "OTHER", "NO"] as const).find((s) => said.has(s)) ?? null;
 }
-const doubtBeside = (text: string) =>
-  text
-    .split(/[,;.!](?:\s|$)|\n+|\s+(?:but|and)\s+/)
-    .some((part) => part.trim().split(/\s+/).length <= 5 && DOUBT_BESIDE.test(part) && !ANOTHER_DOUBT.test(part));
 /** "Not dead", "no death reported", "non-fatal". */
 const denied = (before: string, word: string, after: string) =>
   !word.startsWith("not") &&
@@ -656,15 +473,10 @@ function ofAnother({ text, sentence, at, before, word, after, asked }: Told): bo
   return /^(?:deaths?|demise)$/.test(word) && (THEIR_DEATH.test(before) || DEATH_OF_THEM.test(after));
 }
 
-const DAY_OF_DEATH = new RegExp(
-  String.raw`\b(?:died|expired|passed\s+away|dead|death)(?:\s+${PLACE}|\s+${TIME})*\s*[:=-]?\s*(?:(?:on|by|around)\s+)?\b(${DATE})(?![\d/])`,
-  "i",
-);
-/** The sentence that tells of this patient's death in so many words, and the day as it is written there. */
+/** The message that tells of this patient's death in so many words, and the day as it is written there. */
 export function deathTold(content: string, asked: AskedOf = null): { quote: string; day: string | null } | null {
-  if (deathIn(content, asked) !== "YES") return null;
-  const quote = certainly(content, asked);
-  return quote ? { quote: quote.trim(), day: DAY_OF_DEATH.exec(quote)?.[1] ?? null } : null;
+  const told = certainDeath(content, asked);
+  return told && { quote: content.trim(), day: told.day };
 }
 
 /** A sentence in which the reporter says beyond doubt that the patient is alive, or did not die. */
@@ -683,7 +495,7 @@ const OTHERWISE_SERIOUS =
 /** The sentence that is not clear, as it is quoted beside the report. */
 const inShort = (content: string) => {
   const parts = content.trim().split(/(?<=[.;!?])\s+|\n+/);
-  const part = parts.find((p) => deathIn(p) === "DOUBT") ?? content.trim();
+  const part = parts.find((p) => deathIn(p) === "DOUBT") ?? parts.find((p) => deathIn(p) === "YES") ?? content.trim();
   return part.length > 160 ? `${part.slice(0, 157).trim()}…` : part;
 };
 

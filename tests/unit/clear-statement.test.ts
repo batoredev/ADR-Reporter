@@ -168,19 +168,19 @@ describe("a death in a longer text", () => {
     ["death due to anaphylaxis", "YES"],
     [
       "Patient took cefixime 200 mg, developed rash and swelling of the face, went into shock and died the next day",
-      "YES",
+      "DOUBT",
     ],
-    ["After the second dose she collapsed and expired in the ICU on 22/10/2026.", "YES"],
+    ["After the second dose she collapsed and expired in the ICU on 22/10/2026.", "DOUBT"],
     ["Cause of death: anaphylaxis", "YES"],
     ["Condition on discharge: Expired", "YES"],
-    ["The child was brought dead", "YES"],
+    ["The child was brought dead", "DOUBT"],
     ["patient could not be saved", "YES"],
     ["outcome fatal", "YES"],
-    ["He was given adrenaline but he died", "YES"],
-    ["Death summary. Patient expired at 5.30 pm", "YES"],
-    ["No pulse, declared dead, expired 5.30 pm", "YES"],
-    ["did not survive, died at 4 am", "YES"],
-    ["60 year old male with diabetes died of shock", "YES"],
+    ["He was given adrenaline but he died", "DOUBT"],
+    ["Death summary. Patient expired at 5.30 pm", "DOUBT"],
+    ["No pulse, declared dead, expired 5.30 pm", "DOUBT"],
+    ["did not survive, died at 4 am", "DOUBT"],
+    ["60 year old male with diabetes died of shock", "DOUBT"],
     ["Patient's mother says the child died", "DOUBT"],
     ["Maybe he died", "DOUBT"],
     ["He may have died", "DOUBT"],
@@ -213,8 +213,8 @@ describe("a death in a longer text", () => {
     ["nobody died", "NO"],
     ["Death: No", "NO"],
     ["Death: Yes", "YES"],
-    ["Outcome: (Expired)", "YES"],
-    ["not known allergic, died on table", "YES"],
+    ["Outcome: (Expired)", "DOUBT"],
+    ["not known allergic, died on table", "DOUBT"],
     ["not known if so, he died", "DOUBT"],
     ["the patient did not die but is still in the ICU", "NO"],
     ["she did not die of the rash but of sepsis", "DOUBT"],
@@ -224,9 +224,9 @@ describe("a death in a longer text", () => {
     ["Ramesh died", "DOUBT"],
     ["he died, sorry he is alive", "DOUBT"],
     ["Patient died. Her father also died last year.", "DOUBT"],
-    ["succumbed to sepsis", "YES"],
+    ["succumbed to sepsis", "DOUBT"],
     ["The patient was admitted, the tablets had expired", "OTHER"],
-    ["he died in May 2026", "YES"],
+    ["he died in May 2026", "DOUBT"],
     // The doubt may stand beside the statement, and may be about the cause only.
     ["Maybe, he died", "DOUBT"],
     ["He died, not confirmed", "DOUBT"],
@@ -236,21 +236,21 @@ describe("a death in a longer text", () => {
     ["he died from what I heard", "DOUBT"],
     ["Patient reportedly died", "DOUBT"],
     ["he died but not confirmed", "DOUBT"],
-    ["Patient expired due to suspected sepsis", "YES"],
-    ["Cause of death: probable anaphylaxis", "YES"],
-    ["death due to possible drug reaction", "YES"],
-    ["Patient had suspected anaphylaxis and expired", "YES"],
-    ["Probable rash due to amoxicillin was seen on day 2, later the patient died", "YES"],
-    ["No information from the ward, but the patient expired on 22/10", "YES"],
-    ["Possible DRESS. Patient expired on 14/12/2026.", "YES"],
-    ["The patient collapsed, cause not known, and died in the ICU", "YES"],
-    ["Patient died, cause not known", "YES"],
-    ["patient died, unknown cause", "YES"],
+    ["Patient expired due to suspected sepsis", "DOUBT"],
+    ["Cause of death: probable anaphylaxis", "DOUBT"],
+    ["death due to possible drug reaction", "DOUBT"],
+    ["Patient had suspected anaphylaxis and expired", "DOUBT"],
+    ["Probable rash due to amoxicillin was seen on day 2, later the patient died", "DOUBT"],
+    ["No information from the ward, but the patient expired on 22/10", "DOUBT"],
+    ["Possible DRESS. Patient expired on 14/12/2026.", "DOUBT"],
+    ["The patient collapsed, cause not known, and died in the ICU", "DOUBT"],
+    ["Patient died, cause not known", "DOUBT"],
+    ["patient died, unknown cause", "DOUBT"],
     ["died", "YES"],
     ["he is dead", "YES"],
     ["Patient's relatives say he died", "DOUBT"],
     ["told by the son that the patient died", "DOUBT"],
-    ["Relatives were not sure about the medicine. He died at home.", "YES"],
+    ["Relatives were not sure about the medicine. He died at home.", "DOUBT"],
   ])("%s: %s", (words, said) => expect(deathIn(words)).toBe(said));
   it.each([
     ["He is recovering now. Rash is gone.", true],
@@ -309,7 +309,8 @@ describe("the expiry of a pack is no death", () => {
   it("the word alone is no expiry to any other question", () => {
     expect(deathIn("expired", "medicine")).toBe("DOUBT");
     expect(deathTold("expired", "medicine")).toBeNull();
-    expect(deathIn("expired")).toBe("YES");
+    expect(deathIn("expired")).toBe("DOUBT");
+    expect(deathIn("expired", "outcome")).toBe("YES");
     for (const asked of ["medicine", "pack"] as const) {
       expect(deathIn("patient expired on 22/10/2026", asked)).toBe("YES");
       expect(deathIn("expired after the injection", asked)).toBe("DOUBT");
@@ -317,7 +318,7 @@ describe("the expiry of a pack is no death", () => {
   });
   it("a day or an hour is a death", () => {
     for (const text of ["expired on 22/10/2026", "expired 5.30 pm", "patient expired on 12/10", "expired yesterday"])
-      expect(deathIn(text), text).toBe("YES");
+      expect(deathIn(text, "outcome"), text).toBe("YES");
   });
 });
 
@@ -339,10 +340,9 @@ describe("a death told in so many words, with its day as written", () => {
     ["Patient expired on 22/10/2026", "22/10/2026"],
     ["He died on 14 December 2026.", "14 December 2026"],
     ["Yes, she passed away yesterday", "yesterday"],
-    ["She collapsed and died in the ICU on 14/12/2026 at 4 am", "14/12/2026"],
-    ["Took one dose on 12/12/2026, went into shock and died the next day", "the next day"],
-    ["Took one dose on 12/12/2026, went into shock and died", null],
-    ["He died of sepsis. The rash began on 12/12/2026", null],
+    ["She died in the ICU on 14/12/2026 at 4 am", "14/12/2026"],
+    ["The patient died of sepsis on 3rd May 2026", "3rd May 2026"],
+    ["Date of death: 14/12/2026. Cause of death: sepsis", "14/12/2026"],
     ["he died", null],
   ])("%s", (text, day) => {
     const told = deathTold(text);
@@ -630,11 +630,9 @@ describe("only a clause that says it whole, and is not taken back, tells of a de
     "He passed away yesterday",
     "Patient died due to anaphylaxis",
     "She died",
-    "Expired",
     "Patient expired",
     "The patient died on 3rd November",
     "He died in the ICU",
-    "Patient died two days later",
     "Death due to anaphylaxis",
     "Outcome: fatal",
     "Outcome: death",
@@ -643,13 +641,30 @@ describe("only a clause that says it whole, and is not taken back, tells of a de
     "Cause of death: anaphylactic shock",
     "Patient was declared dead at 10:40 pm",
     "Brought dead",
+    "Declared dead at 4.15 am in casualty",
+    "Patient died due to sepsis and renal failure",
+    "Sir, patient expired",
+    "Patient expired sir",
+    "Unfortunately the patient passed away",
+    "Condition on discharge: Expired",
+    "Patient expired on 22-Oct-2026 at 4:30 pm",
+    "Pt died on 22 Oct 2026",
+    "Seriousness: Death",
+    "Patient could not be saved",
+    "Patient passed away from cardiac arrest",
+  ])("a death: %s", (words) => {
+    expect(deathIn(words)).toBe("YES");
+    expect(deathTold(words)).not.toBeNull();
+  });
+  it.each([
+    "Expired",
+    "Patient died two days later",
     "Developed rash, then shock and died",
     "Patient went into cardiac arrest and could not be revived",
     "CPR was given but patient expired",
     "Rash started on 20/10. Shifted to ICU. Patient expired on 22/10/2026.",
     "She had breathlessness after the injection and died within an hour",
     "Patient succumbed to sepsis on 14 Dec",
-    "Declared dead at 4.15 am in casualty",
     "The child died the same day",
     "Patient died yesterday. He was taking amoxicillin 500 mg for 3 days",
     "Patient expired on 22/10. The rash started on 20/10",
@@ -664,32 +679,22 @@ describe("only a clause that says it whole, and is not taken back, tells of a de
     "After 2 days the patient died",
     "Within an hour he died",
     "Despite treatment patient died",
-    "Patient died due to sepsis and renal failure",
     "She was given injection and died",
     "Took 2 tablets, collapsed, and she died",
     "Patient died. This is confirmed.",
-    "Sir, patient expired",
-    "Patient expired sir",
-    "Unfortunately the patient passed away",
-    "Condition on discharge: Expired",
-    "Patient expired on 22-Oct-2026 at 4:30 pm",
-    "Pt died on 22 Oct 2026",
     "He had fever, rash and later died",
     "The reaction was fatal",
     "It resulted in death",
-    "Seriousness: Death",
     "Wrong dose given and patient died",
     "Medication error, patient died",
     "Patient died. Cause: anaphylaxis",
-    "Patient could not be saved",
     "He took the tablet and expired within an hour",
     "Patient died after taking expired tablets",
     "Patient died on 22/10/2026. Reported by Dr Rao.",
-    "Patient passed away from cardiac arrest",
     "A 2 month old baby died in the NICU",
-  ])("a death: %s", (words) => {
-    expect(deathIn(words)).toBe("YES");
-    expect(deathTold(words)).not.toBeNull();
+  ])("a death in a story, or in a form that is not listed, is asked about: %s", (words) => {
+    expect(deathIn(words)).toBe("DOUBT");
+    expect(deathTold(words)).toBeNull();
   });
   it.each([
     "He did not make it",
@@ -1055,16 +1060,23 @@ describe("a line left empty, an example or a transfer is no death", () => {
     "Cause of death: aspiration pneumonia and sepsis",
     "Death due to anaphylaxis",
     "Death due to cardiac arrest on 22/10",
-    "Death following cefixime injection",
-    "Death within 2 hours of injection",
-    "Death within 2 hours",
     "Death on 22/10/2026",
     "Death on 22/10/2026 at 5 pm",
     "Death at 5.30 pm",
+    "Date of death: 22/10/2026",
+    "Patient passed away from sepsis",
+    "Patient passed away due to the reaction",
+    "Patient died from anaphylaxis",
+    "Patient died of ten",
+    "Patient died in the ICU on 22/10/2026 at 4.30 pm due to septic shock",
+  ])("a death: %s", (text) => expect(deathTold(text)).not.toBeNull());
+  it.each([
+    "Death following cefixime injection",
+    "Death within 2 hours of injection",
+    "Death within 2 hours",
     "Death on day 3",
     "Death on the third day",
     "Death on arrival",
-    "Date of death: 22/10/2026",
     "Patient died, post mortem awaited",
     "Patient died. Cause of death: pending",
     "He took cefixime 200 mg. After one hour he had breathlessness. He was taken to casualty. He died at 6 pm.",
@@ -1082,20 +1094,18 @@ describe("a line left empty, an example or a transfer is no death", () => {
     "He slept and never woke up. He died at night.",
     "Patient passed away on the way to hospital",
     "Patient passed away on the way to the hospital",
-    "Patient passed away from sepsis",
-    "Patient passed away due to the reaction",
-    "Patient died from anaphylaxis",
     "Patient died from cefixime",
     "Patient expired due to cefixime",
-    "Patient died of ten",
     "Ambulance was late. Patient died.",
     "The team tried for 40 minutes. Patient could not be saved.",
-    "Patient died in the ICU on 22/10/2026 at 4.30 pm due to septic shock",
     "He was a known diabetic. He died yesterday",
     "Rashes all over. Patient died yesterday.",
     "No history. Patient died.",
     "Everything was tried. The patient died.",
     "It was sudden. He died.",
     "I gave the injection at 10 am. He died at 11 am.",
-  ])("a death: %s", (text) => expect(deathTold(text)).not.toBeNull());
+  ])("a death in a story, or in a form that is not listed, is asked about: %s", (words) => {
+    expect(deathIn(words)).toBe("DOUBT");
+    expect(deathTold(words)).toBeNull();
+  });
 });

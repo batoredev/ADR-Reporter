@@ -63,6 +63,7 @@ import {
   type Detail,
   alikeOffered,
   dateDoubt,
+  yearDoubt,
   datesWritten,
   medicineDetails,
   medicinesNamed,
@@ -1162,7 +1163,10 @@ async function loadChatContext(user: CurrentUser, caseId: string, client: Client
       prescriptionDates.push(written);
     const add: Add = (entity, name, field, reading, storedName, index = 0, keyOverride) => {
       if (!reading?.value || !permittedField(entity, field)) return;
-      const item = run.items.find((i) => i.fieldName === storedName && i.medicationIndex === index);
+      const items = run.items.filter((i) => i.fieldName === storedName && i.medicationIndex === index);
+      // Two dates of death on one paper are two readings, and not the first one twice.
+      const item =
+        items.find((i) => i.proposedValue === reading.value && i.sourceText === reading.sourceText) ?? items[0];
       if (!item) return;
       // "Fever" read from "no fever": nobody said fever.
       const read = item.proposedValue ?? reading.value;
@@ -2659,17 +2663,17 @@ async function applyFacts(
         name: row.name,
       });
     });
+  // Recorded as ongoing only because of the outcome: "Recovering", and then "Fatal", leaves no reason for it.
+  const goesOn = ["RECOVERING", "NOT_RECOVERED"].includes(values.outcome);
+  if (!goesOn && state.notes.some((n) => n.key === "reactionOngoing" && n.kind === "INFERRED"))
+    values.reactionOngoing = false;
   // "Recorded as ongoing" and "as still taken" were filled in by the app: gone once the answers say otherwise.
   const over = new Set([
     ...(values.reactionOngoing ? [] : ["reactionOngoing"]),
     ...values.suspectedMedicines.flatMap((m) => (m.ongoing ? [] : [`suspectedMedicines.${m.id}.ongoing`])),
   ]);
   state.notes = state.notes.filter((n) => n.kind !== "INFERRED" || !over.has(n.key));
-  if (
-    ["RECOVERING", "NOT_RECOVERED"].includes(values.outcome) &&
-    !values.reactionOngoing &&
-    !values.reactionStopDate.value
-  ) {
+  if (goesOn && !values.reactionOngoing && !values.reactionStopDate.value) {
     values.reactionOngoing = true;
     result.inferred.push({ label: "Reaction", to: "Still ongoing" });
     pendingNotes.push({
@@ -4305,7 +4309,9 @@ async function takeAnswer(
       ? "pack"
       : question?.entity === "medicine" || ["owner", "suspect"].includes(question?.kind ?? "")
         ? "medicine"
-        : null;
+        : question?.field === "outcome"
+          ? "outcome"
+          : null;
   /**
    * With what follows from a death that is told, also when the AI read nothing of it: the outcome, that it was serious
    * and why, and the day where it is written. None of these is asked again.
@@ -4337,7 +4343,21 @@ async function takeAnswer(
         ? dayAnswered("deathDate", told.day, data.anchorsAt(new Date()))
         : null;
     if (day) read = [...read, { ...caseAnswer("deathDate", day.date, told!.day!), approximate: day.approximate }];
-    return read;
+    // "28/12", typed on 27 December: not a year ago, as it would be read, and not left without a word either.
+    const today = data.anchorsAt(new Date()).today;
+    const noYear = yearDoubt(body.content, today);
+    const kept = read.filter((u) => {
+      if (u.entity !== "case" || u.field !== "deathDate") return true;
+      return ![noYear, yearDoubt(u.sourceText, today)].some((doubt) => doubt?.date === u.value);
+    });
+    const askedDay = question?.field === "deathDate" && !kept.some((u) => u.field === "deathDate");
+    if (noYear && (kept.length < read.length || askedDay)) askBack.push(noYear.ask);
+    // Nobody has died tomorrow.
+    const isToCome = (u: Answer) => u.entity === "case" && u.field === "deathDate" && u.value > today;
+    const toCome = kept.find(isToCome);
+    if (toCome)
+      askBack.push(`${displayValue("deathDate", toCome.value)} is still to come. Type the date of death again.`);
+    return kept.filter((u) => !isToCome(u));
   };
   let roles: z.infer<typeof chatAnswerSchema>["roles"] = [];
   let role: MedicineRole | null = null;
@@ -5215,7 +5235,10 @@ async function takeAnswer(
     if (!isOption && !right && !unknown) {
       const checked = heldToDeathSaid(updates, body.content, data.values, question?.field, askedOf);
       updates = checked.updates;
-      if (openContradictions(data.values, data.state)[0]?.topic !== "died") unclear = checked.unclear;
+      const waiting = openContradictions(data.values, data.state)[0]?.topic === "died";
+      // "Not known", and later "The ward called: the patient expired": that is new, and asked about again.
+      const news = question?.field !== "died" && checked.unclear?.value === "FATAL" && !cannotTell(body.content);
+      if (!waiting || news) unclear = checked.unclear;
       if (unclear)
         askBack.push(
           unclear.value === "FATAL"
@@ -5340,6 +5363,11 @@ async function takeAnswer(
       if (whichMedicine) state.unnamed = { id: message.id, text: body.content };
       else if (which && (meant || unknown || updates.length || roles.length)) delete state.unnamed;
       if (question && right) settleContradiction(values, state, question, right);
+      if (unclear) {
+        const key = `${entityKey("case", "")}.died`;
+        state.deferred = state.deferred.filter((d) => d !== key);
+        delete state.attempts[key];
+      }
       if (unknown && question) deferQuestion(values, state, question);
       // A question about several details is asked once; anything still missing stays visible in the report. After an
       // answer that was read only in part, what is missing is asked once more: the reporter may have said it.

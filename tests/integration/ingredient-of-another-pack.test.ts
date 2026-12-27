@@ -152,6 +152,18 @@ describe.skipIf(!hasTestDb)("the ingredient that only one of two packs shows", (
       });
     }
 
+  // "Extended release" is only on the pack of North Labs, so nobody knows that the other one fits the prescribed "SR".
+  it.each([
+    ["first", [WITH, WITHOUT]],
+    ["last", [WITHOUT, WITH]],
+  ])("does not make another company's pack the prescribed kind: shown %s", async (_, packs) => {
+    const { user, id } = await start();
+    const composition = "Amitriptyline Extended Release Tablets 10 mg";
+    const photos = packs.map((p): Photo => ["pack", p === WITH ? { ...WITH, composition } : p]);
+    const view = await show(user, id, ["prescription", { name: "Zorvix SR 10 mg tablet" }], ...photos);
+    expect(view.question?.field).toBe("taken");
+    expect(Object.keys(view.question?.options ?? {})).toEqual(["Zorvix SR 10 mg tablet", NAME, "BOTH"]);
+  });
   it("comes into the report when the chosen pack itself shows one later", async () => {
     const { user, id } = await start();
     await show(user, id, ["pack", WITH], ["pack", WITHOUT]);

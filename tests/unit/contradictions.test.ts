@@ -115,6 +115,14 @@ describe("statements that cannot both be true", () => {
   ])("%s", (_, part, claims, topic, path, from) =>
     expect(open(part, claims)).toEqual([{ topic, path, from, message: expect.stringMatching(/^.+, but .+\.$/) }]),
   );
+  it("asks about what the reporter typed last, before what a paper says", () => {
+    const typed = (n: number, quote: string) => ({ ...claim("outcome", "FATAL", quote, `message:${n}`) });
+    const asked = (claims: Claim[]) => open({}, claims)[0]?.message;
+    expect(asked([DIED, typed(1, "maybe he died"), typed(2, "she collapsed and died")])).toContain(
+      "she collapsed and died",
+    );
+    expect(asked([DIED])).not.toContain("collapsed");
+  });
 
   it.each<[string, Part, Claim[]]>([
     ["an empty report", {}, []],
