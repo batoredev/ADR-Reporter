@@ -468,6 +468,33 @@ describe("packs of two products, whatever photo comes first", () => {
   });
 });
 
+describe("packs of one brand name with different active ingredients", () => {
+  const north = { name: "Zorvix 10", composition: "Amitriptyline 10 mg", batch: "AM22222", manufacturer: "North Labs" };
+  const south = { name: "Zorvix 10", composition: "Nortriptyline 10 mg", expiry: "2028-02" };
+  const each = (readings: Partial<MedicineReading>[]) =>
+    groupPacks(readings.map(shows))
+      .map((p) => [p.batch, p.expiry, p.manufacturer])
+      .sort();
+  it("are two, also when one shows no batch number", () => {
+    const two = [
+      ["AM22222", undefined, "North Labs"],
+      [undefined, "2028-02", undefined],
+    ].sort();
+    expect(each([north, south])).toEqual(two);
+    expect(each([south, north])).toEqual(two);
+  });
+  it.each([
+    ["misread", { composition: "Amitriptylne 10 mg" }],
+    ["not in the photo", { composition: undefined }],
+    ["hard to read", { compositionUncertain: true }],
+    // Two photos of one batch are of one pack: one of the labels was read wrongly.
+    ["read as another one on the same batch", { batch: "am-22222" }],
+  ])("are one when the label is %s", (_what, details) => {
+    expect(each([north, { ...south, ...details }])).toEqual([["AM22222", "2028-02", "North Labs"]]);
+    expect(each([{ ...south, ...details }, north])).toHaveLength(1);
+  });
+});
+
 describe("the name the packs give", () => {
   it("is the chosen pack's when the packs are two products of one medicine", () => {
     const readings = [

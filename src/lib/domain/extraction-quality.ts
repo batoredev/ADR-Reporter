@@ -17,6 +17,58 @@ export function patientInitialsMatch(
   const b = norm(extracted);
   return !a || !b ? "UNKNOWN" : a === b ? "MATCH" : "DIFFERENT";
 }
+/** "A. Kumar" → "A.K."; "ASHVIKA" → "A."; null when nothing usable. */
+export function initialsOf(name: string | null | undefined): string | null {
+  const words = (name ?? "")
+    .replace(/\b(?:mr|mrs|ms|miss|master|baby|patient|name|pt)\b\.?/gi, " ")
+    .match(/[A-Za-z]+/g);
+  if (!words?.length) return null;
+  return `${words
+    .slice(0, 3)
+    .map((w) => w[0].toUpperCase())
+    .join(".")}.`;
+}
+/** Initials stay as they are; a whole name ("Ravi", "A. Kumar") becomes its initials. */
+export const asInitials = (value: string) =>
+  /[A-Za-z]{4,}|[A-Z][a-z]{2,}/.test(value) ? (initialsOf(value) ?? value) : value;
+/** No text at all. */
+const NO_TEXT = /^(?:null|undefined|\s*)$/i;
+/** What a reader writes for a detail that is not on the paper, instead of leaving it out. */
+const NOT_THERE =
+  /^(?:[\s\-–—_.?*/]+|n\s?\/\s?a|(?:is\s+)?not\s+(?:visible|readable|legible|mentioned|written|specified|stated|available|given|provided|found|printed|applicable|shown|known|clear)(?:\s+(?:on|in)\s+(?:the\s+)?(?:document|photo|image|picture|prescription|pack|label|strip))?|illegible|unreadable|unknown|unclear)[.!]*$/i;
+/**
+ * A reading as it is stored and used. "N/A" or "null" is no medicine's name and no batch number: such a detail is
+ * empty. And it is without the patient's name, also when the reader gave back the whole name for the initials: its
+ * quote goes with it, and the initials are compared with the report's as initials.
+ */
+export function tidyReading<T extends DocumentExtraction>(input: T): T {
+  const output = structuredClone(input);
+  const empty = (p: ExtractedValue, missing: (value: string) => boolean) => {
+    if (typeof p.value === "string" && missing(p.value.trim()))
+      Object.assign(p, { value: null, sourceText: null, uncertain: false, approximate: false });
+  };
+  const noText = (value: string) => NO_TEXT.test(value);
+  const notThere = (value: string) => noText(value) || (value.length < 80 && NOT_THERE.test(value));
+  // "NA" is nothing beside a medicine, and may be the initials of a patient.
+  const notOnLabel = (value: string) => notThere(value) || /^n\.?a\.?$/i.test(value);
+  for (const row of output.medications) Object.values(row).forEach((p) => empty(p, notOnLabel));
+  for (const row of output.investigations) {
+    empty(row.testName, notOnLabel);
+    empty(row.date, notOnLabel);
+    // "Malaria parasite: not found" and "Urine sugar: -" are results.
+    empty(row.result, noText);
+  }
+  for (const key of SINGLE_FIELD_ORDER) empty(singleValue(output, key), notThere);
+  const { extraFields = [] } = output as { extraFields?: { field: string; reading: ExtractedValue }[] };
+  // "UNKNOWN" is one of the answers the form has for some of these.
+  for (const { field, reading } of extraFields)
+    empty(reading, ["composition", "rechallengeDose"].includes(field) ? notOnLabel : noText);
+
+  const { initials } = output.patient;
+  const value = initials.value && asInitials(initials.value);
+  if (value !== initials.value) Object.assign(initials, { value, sourceText: null });
+  return output;
+}
 const months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 const numbers = (s: string) => (s.match(/\d+(?:\.\d+)?/g) ?? []).map((n) => String(Number(n)));
 

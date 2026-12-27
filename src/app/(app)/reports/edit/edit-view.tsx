@@ -70,6 +70,7 @@ export function EditReportView() {
               caseId={id}
               caseNumber={d.caseNumber}
               initialValues={d.values}
+              statements={d.statements}
               lockVersion={d.lockVersion}
               reporter={d.reporter}
               issuesByPath={d.issuesByPath}

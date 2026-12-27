@@ -238,6 +238,21 @@ describe.skipIf(!hasTestDb)("unclear answers", () => {
     expect(kept.some((n) => n.key === "reactionOngoing")).toBe(false);
   }, 90_000);
 
+  it.each([
+    ["outcome", "Recovered", "RECOVERED"],
+    ["reactionStartDate", "22/11/2026", "2026-11-22"],
+  ] as const)("shows a value typed with a question mark for a look: %s", async (field, said, value) => {
+    for (const mark of ["", "?"]) {
+      const { user, id } = await start({ outcome: "", reactionStartDate: { value: "", approx: false } });
+      const view = await until(user, id, await getReportChat(user, id), field);
+      expect(view.question?.field).toBe(field);
+      await say(user, id, view, said + mark, [update("", field, value, said)]);
+      const held = (await values(user, id))[field];
+      expect(typeof held === "object" ? held.value : held).toBe(value);
+      const shown = (await notes(id)).filter((n) => n.key === field && n.kind === "UNCLEAR");
+      expect(shown, `${said}${mark}`).toHaveLength(mark ? 1 : 0);
+    }
+  });
   it("leaves no batch of a guessed pack when it is not known which one was taken", async () => {
     const { user, id } = await start(details);
     const pack = (batchLot: string, expiryDate: string) =>

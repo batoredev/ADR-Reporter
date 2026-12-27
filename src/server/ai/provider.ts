@@ -5,7 +5,7 @@ import { createFixtureProvider } from "./fixture";
 import { createGeminiProvider } from "./gemini";
 import { createOllamaProvider, OLLAMA_CLOUD_URL } from "./ollama";
 import { createTwoStepProvider } from "./two-step";
-import { AiError, type AiProvider, type DocumentMimeType, type GenerateRequest } from "./types";
+import { AiError, parseFitting, storable, type AiProvider, type DocumentMimeType, type GenerateRequest } from "./types";
 
 export { AiError, type AiProvider, type AiTask, type DocumentMimeType } from "./types";
 
@@ -260,10 +260,16 @@ export async function generateWithFallback<T>(
     try {
       const result = await Promise.race([provider.generate({ ...request, signal: controller.signal }), interrupted]);
       // Validate again at the boundary, including injected/test providers.
-      const output = request.schema.safeParse(result.output);
+      const output = parseFitting(request.schema, storable(result.output));
       if (!output.success) throw new AiError("Service returned an invalid response.");
       request.validateOutput?.(output.data);
-      return { output: output.data, provider: provider.name, model: provider.model, meta: result.meta, attempts };
+      return {
+        output: output.data,
+        provider: provider.name,
+        model: provider.model,
+        meta: storable(result.meta),
+        attempts,
+      };
     } catch (error) {
       if (request.signal?.aborted) throw new AiUnavailableError("AI request cancelled.", attempts);
       const message = error instanceof AiError ? error.message : "Unexpected error.";

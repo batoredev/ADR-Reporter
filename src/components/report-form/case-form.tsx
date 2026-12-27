@@ -46,6 +46,7 @@ import {
   SERIOUS_ANSWER_LABELS,
   SERIOUSNESS_CRITERION_LABELS,
 } from "@/lib/domain/labels";
+import { openContradictions } from "@/lib/domain/contradictions";
 import { isPotentiallySerious } from "@/lib/domain/seriousness";
 import { actions } from "@/lib/api/actions";
 import { openFile } from "@/lib/api/client";
@@ -106,6 +107,8 @@ export interface CaseFormProps {
   caseId: string;
   caseNumber: string;
   initialValues: CaseFormValues;
+  /** What the documents say about death and seriousness, as far as the reporter has not settled it. */
+  statements: Parameters<typeof openContradictions>[1];
   lockVersion: number;
   reporter: ReporterProfile;
   issuesByPath: Record<string, IssueView[]>;
@@ -151,6 +154,7 @@ export function CaseForm({
   caseId,
   caseNumber,
   initialValues,
+  statements,
   lockVersion,
   reporter,
   issuesByPath,
@@ -369,11 +373,15 @@ export function CaseForm({
   }, [getValues]);
 
   const completeness = useMemo(() => assessCompleteness(values, reporter), [values, reporter]);
-  const serious = isPotentiallySerious(
-    values.seriousAnswer || null,
-    values.seriousnessCriteria,
-    values.unknownFields.includes("outcome") ? null : values.outcome || null,
-  );
+  // As on the server: a paper that speaks of a death counts until the reporter has said which is right.
+  const [apart] = openContradictions(values, statements);
+  const serious =
+    Boolean(apart) ||
+    isPotentiallySerious(
+      values.seriousAnswer || null,
+      values.seriousnessCriteria,
+      values.unknownFields.includes("outcome") ? null : values.outcome || null,
+    );
   const criteria = values.seriousnessCriteria ?? [];
   const issues = (path: string) => issuesByPath[path];
 
@@ -430,6 +438,9 @@ export function CaseForm({
                           <span>
                             <span className="font-medium">Potentially serious.</span> This report will be flagged and
                             prioritised for review.{" "}
+                            {apart?.from === "document"
+                              ? `${apart.message} Say which is right in the report assistant. `
+                              : null}
                             {escalated
                               ? "An urgent escalation is open: the designated urgent contacts have been alerted."
                               : "If it is urgent, escalate it now; you can finish the report afterwards."}

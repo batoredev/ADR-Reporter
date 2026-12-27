@@ -11,7 +11,7 @@ import { aiStatus } from "@/server/ai/provider";
 import type { CurrentUser } from "@/server/auth/current-user";
 import { db } from "@/server/db";
 import { getCaseDetails } from "@/server/workflow/case-details";
-import { caseContradictions, photosBlockingSubmit } from "@/server/workflow/cases";
+import { caseContradictions, caseStatements, photosBlockingSubmit } from "@/server/workflow/cases";
 import { fillWhatIsLeft } from "@/server/workflow/report-chat";
 import { WorkflowError } from "@/server/workflow/errors";
 
@@ -99,6 +99,8 @@ export async function editView(user: CurrentUser, caseId: string) {
     status: d.c.status,
     lockVersion: d.c.lockVersion,
     values: toFormValues(d.c),
+    /** For the urgent notice: the form works out by itself what is open while it is being changed. */
+    statements: await caseStatements(db, caseId),
     reporter: {
       name: d.reporter.name,
       email: d.reporter.email,

@@ -203,6 +203,11 @@ describe.skipIf(!hasTestDb)("a death that is not told beyond doubt", () => {
       "Date of death: not recorded",
       "Outcome options: recovered, fatal, unknown",
       "The baby died",
+      "Cause of death: ____",
+      "Cause of death: pending",
+      "Patient died on dd/mm/yyyy",
+      "The following is just an example. The patient died.",
+      "Patient passed away from our care",
     ])("and is asked about: %s", async (words) => {
       const { user, id, view } = await asking("outcome");
       const after = await say(user, id, view, words, reading(words));
@@ -298,6 +303,34 @@ describe.skipIf(!hasTestDb)("a death that is not told beyond doubt", () => {
       expect(new Set(asked).size).toBeGreaterThan(5);
       expect(asked).not.toContain("died");
     }
+  });
+  describe("beside a paper that says so, and a report that says otherwise", () => {
+    const answered = async (words: string) => {
+      const { user, id } = await start({ outcome: "RECOVERING" });
+      const view = await doc(user, id, [["outcome", "FATAL", "Patient expired on 22/10/2026"]]);
+      expect(view.question?.field).toBe("died");
+      return { user, id, after: await say(user, id, view, words) };
+    };
+    it.each([
+      "Patient passed away from our care",
+      "She passed away from follow-up",
+      "He was discharged alive yesterday",
+      "Recovered on 14/10/2026",
+    ])("stays open, and is not approved, after: %s", async (words) => {
+      const { user, id, after } = await answered(words);
+      expect(after.question?.field).toBe("died");
+      expect(await about(user, id)).toEqual({ outcome: "RECOVERING", ...NOTHING });
+      expect(await stops(user, id)).toHaveLength(1);
+    });
+    it.each([
+      ["No, he was discharged alive yesterday", "RECOVERING"],
+      ["Yes, she passed away from sepsis", "FATAL"],
+    ])("is settled by: %s", async (words, outcome) => {
+      const { user, id, after } = await answered(words);
+      expect(after.question?.field).not.toBe("died");
+      expect((await about(user, id)).outcome).toBe(outcome);
+      expect(await stops(user, id)).toEqual([]);
+    });
   });
   it("says why nothing was recorded", async () => {
     const { user, id, view } = await asking("outcome");

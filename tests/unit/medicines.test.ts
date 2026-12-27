@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   bestMedicineName,
   compareMedicines,
+  differentIngredients,
   findMedicineMentions,
   frequencyCode,
   inferRoute,
@@ -1432,5 +1433,34 @@ describe("medicine identity and prescription shorthand", () => {
   it("finds a listed medicine named on its own, but not ordinary words", () => {
     expect(findMedicineMentions("rash after taking crosin").map((m) => m.name)).toEqual(["crosin"]);
     expect(findMedicineMentions("the evil eye, iron deficiency, on regular insulin, no paracetamol given")).toEqual([]);
+  });
+});
+
+describe("labels of two packs that name different active ingredients", () => {
+  it.each<[string, string, boolean]>([
+    ["Amitriptyline 10 mg", "Nortriptyline 10 mg", true],
+    ["Cefixime 200 mg", "Cefuroxime 200 mg", true],
+    ["Prednisone 10 mg", "Prednisolone 10 mg", true],
+    ["Hydroxyzine 10 mg", "Hydralazine 10 mg", true],
+    ["Iron Sucrose 100 mg", "Iron Dextran 100 mg", true],
+    ["Aspirin 75 mg + Atorvastatin 10 mg", "Aspirin 75 mg + Rosuvastatin 10 mg", true],
+    // Two the app has never seen.
+    ["Zorvixinib 10 mg", "Betafoxinib 10 mg", true],
+    // One label, read or written in two ways.
+    ["Amitriptyline Hydrochloride IP 10 mg", "Amitriptyline 10 mg", false],
+    ["Amitryptiline 10 mg", "Amitriptyline Tablets IP 10 mg", false],
+    ["Zorvixinib 10 mg", "Zorvixanib 10 mg", false],
+    ["Telmisartan IP 40 mg, Amlodipine IP 5 mg", "Amlodipine 5 mg + Telmisartan 40 mg", false],
+    ["Each film coated tablet contains: Telmisartan IP 40 mg Excipients q.s.", "Telmisartan 40 mg", false],
+    ["Paracetamol 500 mg", "Acetaminophen 500 mg", false],
+    // Only a part of it was in the photo.
+    ["Telmisar", "Telmisartan 40 mg", false],
+    ["Telmisartan 40 mg", "Telmisartan 40 mg and Hydrochlorothiazide 12.5 mg", false],
+    ["", "Telmisartan 40 mg", false],
+    // One word more on one of them.
+    ["0.25% W/W beta-sitosterol ointment", "Sitosterol 0.25%", false],
+  ])("%s and %s: %s", (a, b, two) => {
+    expect(differentIngredients(a, b)).toBe(two);
+    expect(differentIngredients(b, a)).toBe(two);
   });
 });

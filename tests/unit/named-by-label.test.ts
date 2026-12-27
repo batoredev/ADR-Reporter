@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { NAME_LENGTH, namedByLabel } from "@/lib/domain/amounts";
+import { namedByLabel } from "@/lib/domain/amounts";
+import { NAME_LENGTH } from "@/lib/domain/long-text";
 import { packDifference } from "@/lib/domain/medicines";
 
 // A pack with the prescription's name is named by its label. The form takes 200 characters: a longer name was refused,

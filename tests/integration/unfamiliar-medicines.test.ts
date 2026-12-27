@@ -214,7 +214,7 @@ describe.skipIf(!hasTestDb)("a medicine the app does not know", () => {
           ? `The prescription says "T. Zorvix 10", the pack "${name}". Which one did the patient take?`
           : `Are "T. Zorvix 10" and "${name}" the same medicine?`,
       );
-      const after = await say(user, id, view, "DIFFERENT");
+      const after = await say(user, id, view, view.question?.field === "taken" ? "BOTH" : "DIFFERENT");
       expect(after.question?.text).toBe("Which medicine is suspected of causing the reaction?");
       const known = Object.keys(after.question?.options ?? {});
       expect(known.sort()).toEqual(["T. Zorvix 10", name].sort());

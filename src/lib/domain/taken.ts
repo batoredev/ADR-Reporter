@@ -16,14 +16,20 @@ const TOOK = /^(?:(?:was|were|is|are|had|has|have)\s+)?(?:took|taken|takes|takin
 
 /**
  * The answer to "Which one did the patient take?": one of the names offered, the first of which is the one written, or
- * both. The batch number on the pack of one of them names it too. Null when it does not say one of them beyond doubt.
+ * all of them. The batch number on the pack of one of them names it too. Null when it does not say one of them beyond
+ * doubt: "80 mg?" asks back, and "both" of three leaves open which two.
  */
 export function takenSaid(content: string, names: string[], batches: string[][] = []): string | null {
   const text = content.trim().replace(/[.!]+$/, "");
   const exact = names.find((name) => name.toLowerCase() === text.toLowerCase());
   if (exact) return exact;
+  if (text.includes("?")) return null;
   const said = text.replace(SUBJECT, "").replace(TOOK, "");
-  if (/^(?:both|all)(?:\s+(?:of\s+(?:them|these)|two|three|medicines))?$|^different$/i.test(said)) return BOTH_TAKEN;
+  const every = /^(both|all)(?:\s+(?:of\s+(?:them|these)|(two|three|four)|medicines))?$/i.exec(said);
+  if (every) {
+    const count = /^both$/i.test(every[1]) ? "two" : every[2]?.toLowerCase();
+    return !count || ["two", "three", "four"].indexOf(count) + 2 === names.length ? BOTH_TAKEN : null;
+  }
   const one = String.raw`(?:\s+(?:one|medicine))?`;
   if (
     new RegExp(

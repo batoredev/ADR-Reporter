@@ -1,5 +1,6 @@
 import "server-only";
 import type { z } from "zod";
+import { startOf } from "@/lib/domain/long-text";
 
 export type DocumentMimeType = "image/png" | "image/jpeg" | "application/pdf";
 
@@ -43,6 +44,37 @@ export interface AiProvider {
 /** A failure the reporter may see (service busy, key rejected, unreadable reply). The router tries the next provider. */
 export class AiError extends Error {}
 
+/** A reply without what the database cannot store: null characters, and halves of a character made of two. */
+export function storable<T>(value: T): T {
+  if (typeof value === "string") return value.replace(/\0|\p{Surrogate}/gu, "") as T;
+  if (Array.isArray(value)) return value.map(storable) as T;
+  if (value && typeof value === "object")
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, storable(item)])) as T;
+  return value;
+}
+
+/**
+ * Checks a reply against the schema. A detail longer than its field is shortened and marked as unclear: one long name
+ * on a label must not cost everything else that was read on the page.
+ */
+export function parseFitting<T>(schema: z.ZodType<T>, json: unknown): z.ZodSafeParseResult<T> {
+  const parsed = schema.safeParse(json);
+  if (parsed.success) return parsed;
+  const fitted = structuredClone(json);
+  for (const issue of parsed.error.issues) {
+    const field = issue.path.at(-1);
+    const reading = issue.path
+      .slice(0, -1)
+      .reduce<unknown>((at, key) => (at as Record<PropertyKey, unknown>)[key], fitted) as Record<PropertyKey, unknown>;
+    const long = field !== undefined && issue.code === "too_big" ? reading[field] : undefined;
+    // Only a detail read from a document, which says for itself whether it is clear.
+    if (typeof long !== "string" || !("uncertain" in reading) || !("sourceText" in reading)) return parsed;
+    reading[field!] = startOf(long, Number((issue as { maximum: number | bigint }).maximum) - 1);
+    if (field === "value") reading.uncertain = true;
+  }
+  return schema.safeParse(fitted);
+}
+
 /** Parses a JSON reply and checks it against the schema; a reply that does not fit is never used. */
 export function parseReply<T>(schema: z.ZodType<T>, text: string | null | undefined, provider: string): T {
   if (!text) throw new AiError(`${provider} returned an empty reply.`);
@@ -52,7 +84,7 @@ export function parseReply<T>(schema: z.ZodType<T>, text: string | null | undefi
   } catch {
     throw new AiError(`${provider} replied with text that is not JSON.`);
   }
-  const parsed = schema.safeParse(json);
+  const parsed = parseFitting(schema, json);
   if (!parsed.success) throw new AiError(`${provider} replied in the wrong format.`);
   return parsed.data;
 }

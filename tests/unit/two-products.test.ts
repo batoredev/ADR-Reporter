@@ -156,6 +156,7 @@ describe("a pack named in a few words", () => {
     ["AB12345", null],
     ["not the 500", null],
     ["500 or 250", null],
+    ["500 mg?", null],
     ["500 mg tablet", null],
     ["650", null],
     ["yes", null],

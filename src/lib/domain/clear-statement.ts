@@ -19,6 +19,16 @@ const TIME = String.raw`at\s+\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm|hrs|hours|h)?`;
 /** What follows a statement without changing it: when, where, and of what. */
 const WHEN = String.raw`(?:\s+(?:(?:on|by|around)\s+)?(?:${DATE})|\s+${TIME}|\s+${PLACE})`;
 const CAUSE = String.raw`(?:\s+(?:due\s+to|because\s+of|of|from)(?:\s+(?!(?:not|no|un\w+|maybe|or|if|but|the)\b)[a-z-]+){1,4})`;
+/** What somebody can die of. "Diagnosis" and "dialysis" only end like an illness. */
+const ILLNESS = String.raw`(?:illness|diseases?|disorder|infections?|infarct\w*|anaphyl\w*|shock|sepsis|septic\w*|arrest|failure|attack|stroke|cva|mi|covid(?:-?19)?|aids|cancer|malignan\w*|tumou?rs?|\w*pneumonia|malaria|dengue|typhoid|fever|asthma|copd|bleed(?:ing)?|ha?emorrhage|embolism|thrombosis|injur(?:y|ies)|trauma|accident|burns|poisoning|overdose|toxicity|reactions?|rash(?:es)?|allergy|syndrome|dress|sjs|necrolysis|seizures?|epilepsy|arrhythmia|fibrillation|tachycardia|bradycardia|hypotension|hypoxia|o?edema|dehydration|diarrh?o?ea|jaundice|dysfunction|complications?|suicide|drowning|bite|asphyxia|asystole|distress|old\s+age|encephalopathy|cardiomyopathy|(?!diagnosis|prognosis|dialysis|analysis|diploma)\w{3,}(?:itis|a?emia|osis|oma|plegia|lysis))`;
+/** "From our care", "from follow-up": the patient left, and did not die. Only of an illness does one pass away. */
+const LEFT_US = new RegExp(
+  [
+    String.raw`\b(?:died|expired|passed\s+away)\s+from\s+(?:(?:our|this|the|his|her|their|my|your|us|here|there)\b|(?:(?!(?:in|at|on|after|during)\b)\w+\s+){0,4}(?:care|services?|hospital|ward|unit|icu|department|clinic|cent(?:re|er)|facility|programmes?|programs?|team|home|house|side)\b)`,
+    String.raw`\b(?:expired|passed\s+away)\s+from\s+(?!(?:[\w-]+\s+){0,3}${ILLNESS}\b)`,
+    String.raw`\bpassed\s+away\b.*(?:\b(?:transfer\w*|refer\w*|shift\w*|discharge\w*|relocat\w*)\b|(?<!\b(?:due|way|prior|owing|according)\s)\bto\s+(?:an?|the|his|her|their|another|other|some)\b)`,
+  ].join("|"),
+);
 const PATIENT = String.raw`(?:(?:(?:the|this|our)\s+)?(?:patient|pt|child|boy|girl|man|woman|lady)|he|she)`;
 
 const whole = (pattern: string) => new RegExp(`^(?:${pattern})$`);
@@ -37,6 +47,7 @@ const DEAD = whole(
 );
 const HOW = String.raw`(?:(?:still|now|also|much|very\s+much|doing|getting|slowly|fully|completely|quite)\s+)*`;
 const NOW = String.raw`(?:\s+(?:now|today|at\s+present|currently|again|${PLACE}))*`;
+const SURVIVED = String.raw`(?:survived|(?:(?:fully|completely)\s+)?recovered(?:\s+(?:fully|completely|well))?)`;
 const ALIVE = whole(
   [
     // Not "did not die of sepsis" or "did not die on the 14th": then the patient may have died another way.
@@ -45,7 +56,13 @@ const ALIVE = whole(
     String.raw`(?:${PATIENT}\s+is\s+)?${HOW}(?:alive|living|recovering|improving|stable)${NOW}`,
     String.raw`${PATIENT}\s+is\s+${HOW}(?:fine|ok|okay|well|better|healthy|recovered|cured)${NOW}`,
     String.raw`(?:fine|ok|okay|well|better)\s+now`,
-    String.raw`(?:${PATIENT}\s+)?(?:has\s+)?(?:survived|(?:(?:fully|completely)\s+)?recovered(?:\s+(?:fully|completely|well))?)${WHEN}*`,
+    String.raw`(?:${PATIENT}\s+)?(?:has\s+)?${SURVIVED}`,
+  ].join("|"),
+);
+/** Alive then: "discharged alive yesterday" does not say that the patient still is. It only goes with a "no". */
+const ALIVE_THEN = whole(
+  [
+    String.raw`(?:${PATIENT}\s+)?(?:has\s+)?${SURVIVED}${WHEN}+`,
     String.raw`(?:${PATIENT}\s+(?:was|is|got)\s+)?discharged\s+alive${WHEN}*`,
   ].join("|"),
 );
@@ -96,29 +113,32 @@ function agreed(parts: (string | null | undefined)[]): string | null {
 }
 
 function died(text: string): string | null {
-  const parts = partsOf(text);
-  return agreed(
-    parts.map((part, i) => {
+  const statements = partsOf(text)
+    .map((part, i) => {
       if (YES.test(part)) return "YES";
       if (NO.test(part)) return "NO";
       // "Yes he died" without a comma.
       const [lead, ...words] = part.split(" ");
       const rest = words.join(" ");
       const statement = (said: string) =>
-        HEDGE.test(said)
+        HEDGE.test(said) || LEFT_US.test(said)
           ? null
           : DEAD.test(said)
             ? "YES"
-            : ALIVE.test(said) || (i > 0 && DOING_WELL.test(said))
+            : ALIVE.test(said)
               ? "NO"
-              : null;
+              : ALIVE_THEN.test(said) || (i > 0 && DOING_WELL.test(said))
+                ? "THEN"
+                : null;
       if (YES.test(lead)) return statement(rest) === "YES" ? "YES" : null;
       const all = statement(part);
       if (all) return all;
-      if (NO.test(lead)) return statement(rest) === "NO" ? "NO" : null;
+      if (NO.test(lead)) return ["NO", "THEN"].includes(statement(rest) ?? "") ? "NO" : null;
       return PAPER_WRONG.test(part) ? undefined : null;
-    }),
-  );
+    })
+    .flatMap((said, _, all) => (said === "THEN" && all.includes("NO") ? [] : [said]));
+  const said = agreed(statements);
+  return said === "THEN" ? null : said;
 }
 
 function serious(text: string): string | null {
@@ -211,22 +231,41 @@ const DIED = String.raw`(?:(?:(?:died|expired|passed\s+away|succumbed(?:\s+to\s+
 const NAMED_DIED = new RegExp(String.raw`^${LEAD}${NAMED}\s+${ALSO}${DIED}`);
 const PRONOUN_DIED = new RegExp(String.raw`^${LEAD}(?:he|she)\s+${ALSO}${DIED}`);
 const JUST_DIED = new RegExp(String.raw`^${LEAD}${ALSO}${DIED}`);
+/** What was given before it: "death following an injection". */
+const GIVEN = String.raw`(?:dose|doses|injections?|infusion|tablets?|capsules?|syrup|medicines?|medication|drugs?|antibiotics?|vaccin\w*|transfusion|treatment|surgery|operation)`;
+const AT_A_TIME = String.raw`(?:about\s+)?(?:arrival|(?:the\s+)?(?:first|second|third|fourth|fifth|\d{1,2}(?:st|nd|rd|th))\s+day|day\s+\d{1,2}|${COUNT}\s+(?:minutes?|mins?|hours?|hrs?|days?|weeks?)|${DATE}|\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm|hrs|hours|h)?)`;
 /** The lines of a record, and "death" as a word: "Outcome: fatal", "Date of death: 22/10/2026", "death due to shock". */
 const RECORDED = whole(
   [
     String.raw`(?:final\s+)?(?:outcome|condition|status|result|discharge\s+status)(?:\s+(?:at|on|of)\s+(?:the\s+)?(?:discharge|reaction|event|patient))?\s*(?:[:=-]|is|was)?\s*(?:fatal|death|died|dead|expired|deceased)(?:${WHEN}|${CAUSE}){0,3}`,
     String.raw`(?:serious(?:ness)?(?:\s+(?:criteria|criterion|reason))?|reason(?:\s+for\s+seriousness)?)\s*[:=-]\s*(?:death|fatal)`,
     String.raw`(?:date|day|time|date\s+(?:and|&)\s+time)\s+of\s+(?:the\s+)?death\s*(?:[:=-]|is|was)?\s*(?:on\s+)?(?!00?[/.-])(?:${DATE}|\d{1,2}[:.]\d{2})(?:\s+${TIME})?`,
-    String.raw`cause\s+of\s+(?:the\s+)?death\s*(?:[:=-]|is|was)\s*(?!\s|not\s+(?:recorded|reported|applicable|filled)|nil|none|no\b|n/?a\b|-).+`,
-    String.raw`(?:sudden\s+|the\s+)?death(?:\s+(?:of\s+(?:the\s+)?patient|(?:is\s+|was\s+)?(?:declared|confirmed)|occurred|happened))?(?:\s+(?:due\s+to|because\s+of|from|following|after|within|on|at)\s+(?!.*\b(?:is|are|was|were|can|could|has|have|had|will|occurs?|happens?|excluded|ruled|not|no)\b).+|${WHEN})?`,
+    String.raw`cause\s+of\s+(?:the\s+)?death\s*(?:[:=-]|is|was)\s*(?!.*\b(?:not|no|nil|none|never|without|excluded|ruled)\b)(?=.*\b${ILLNESS}\b).+`,
+    String.raw`(?:sudden\s+|the\s+)?death(?:\s+(?:of\s+(?:the\s+)?patient|(?:is\s+|was\s+)?(?:declared|confirmed)|occurred|happened))?(?:\s+(?:due\s+to|because\s+of|from|following|after|within|on|at)\s+(?!.*\b(?:is|are|was|were|can|could|has|have|had|will|occurs?|happens?|excluded|ruled|not|no)\b)(?=.*\b(?:${ILLNESS}|${GIVEN})\b|${AT_A_TIME}(?:${WHEN})*$).+|${WHEN})?`,
     String.raw`death\s*[:=-]\s*yes`,
     String.raw`(?:(?:the\s+|this\s+)?(?:reaction|event|it|which|this|shock|sepsis|anaphylaxis)\s+)?(?:(?:resulted|resulting|ended)\s+in|led\s+to|leading\s+to|causing)\s+(?:the\s+)?(?:(?:patient's|his|her)\s+)?death(?:${WHEN}|${CAUSE}){0,3}`,
     String.raw`(?:(?:the\s+|this\s+)?(?:reaction|event|it|which)\s+(?:was|proved|became)\s+)?fatal(?:\s+(?:outcome|reaction|event|anaphylaxis))?`,
   ].join("|"),
 );
-/** "Passed away from our care to another hospital": the patient left, and did not die. */
-const LEFT_US =
-  /\b(?:died|expired|passed\s+away)\s+from\s+(?:(?:our|this|the|his|her|their|my|your|us|here|there)\b|(?:\w+\s+){0,4}(?:care|hospital|ward|unit|icu|department|clinic|home|house|side)\b)/;
+/** A line that nobody has filled in: "died on ____", "cause of death: pending", "expired on dd/mm/yyyy", "died of". */
+const UNFILLED = new RegExp(
+  [
+    String.raw`_{2,}|\.{3,}|…|[-–—*#]{2,}|[<>{}]|(?:^|\s)[_*#?.]+(?=\s|$)`,
+    String.raw`\b(?:blank|unfilled|pending|awaited|to\s+be\s+\w+|tb[acd]|x{2,}|d{1,2}[\s/.-]+m{1,3}|0{1,2}[/.-]0{1,2}|fill(?:ed)?\s+(?:in|up|this|it|here|later)|left\s+empty|(?:enter|write|type|specify|mention)\s+(?:here|it|the|a|date|day|time|cause|name))\b`,
+    String.raw`\b(?:on|at|of|from|due|to|because|by|in|during|with|around|about|the)\s*(?:(?:the\s+)?(?:date|day|time|cause|reason|place|name)\s*)?[:=-]?\s*$`,
+  ].join("|"),
+);
+/** The words are about themselves, or made up: "just an example", "test entry", "the text below", "how to write it". */
+const MADE_UP = new RegExp(
+  [
+    String.raw`\b(?:examples?|e\.g|for\s+instance|hypothe\w+|imagin\w+|pretend\w*|let\s+(?:us|me)\s+(?:say|assume|suppose)|let's\s+(?:say|assume|suppose)|scenarios?|templates?|placeholders?|dummy|mock|demo|fiction\w*|fictitious|fake|jok(?:e|es|ing)|kidding|rehears\w*|quiz|role[\s-]?play|stor(?:y|ies)|novel|movie|textbook|newspaper|article|internet|google|website|youtube|whatsapp|chatgpt|lesson|lecture|made[\s-]up|not\s+(?:a\s+)?real|random|nonsense|gibberish|lorem|copy|copied|pasted?|quot(?:e|ed|ing|ation)|true\s+or\s+false|yes\s+or\s+no)\b`,
+    String.raw`^\s*test(?:ing)?\s*(?:[.:,!-]|$)|\btest(?:ing)?\s+(?:entry|message|case|data|text|report|only|purposes?|run|reply|answer|sentence|record)\b|\b(?:just|only|am|is|a)\s+(?:a\s+)?test(?:ing)?\s*(?:[.,;!]|$)`,
+    String.raw`\b(?:sample|specimen)\s+(?:text|entry|case|answer|reply|report|form|sentence|copy|data|record)\b|\b(?:is|just|only)\s+(?:a\s+)?(?:sample|specimen|practice|training)\b|\bfor\s+(?:practice|training|teaching|discussion|demonstration)\b`,
+    String.raw`\b(?:the|these|this|that|those|following|above|below|next|previous|first|last|second)\s+(?:text|lines?|sentences?|words?|statements?|messages?|answers?|repl(?:y|ies)|paragraphs?|phrases?)\b|\bthe\s+following\s+(?:is|are)\b`,
+    String.raw`\b(?:how|what|where)\s+(?:to|do|does|should|would|happens?)\b|\bwant\s+to\s+(?:know|see|check|test|try)\b|\bi\s+(?:am\s+)?(?:read|tried|trying|typing|wonder\w*)\b|\b(?:question|option|answer)\s*(?:[a-e]|\d+)?\s*[:.)-]`,
+    String.raw`\bdo\s+not\s+(?:record|write|enter|save|store|add|put|submit|include|report|use|note|believe|trust)\b|\b(?:previous|earlier)\s+(?:case|patient)\b`,
+  ].join("|"),
+);
 const NEWBORN = /\b(?:baby|infant|newborn|neonate)\b/;
 const AGED_BABY =
   /\b\d{1,3}\s*(?:hours?|days?|weeks?|months?|years?|yrs?)[\s/-]{1,3}(?:old\s+)?(?:(?:male|female|pre-?term|term)\s+)?(?:baby|infant|newborn|neonate)\b/;
@@ -263,6 +302,16 @@ const MAYBE_ELSE = new RegExp(String.raw`\b(?:${RELATIVE}|(?:her|his|their)\s+(?
 const THINGS = String.raw`(?:medicines?|medications?|drugs?|tab(?:let|s)?s?|cap(?:sule|s)?s?|strips?|syrups?|bottles?|vials?|injections?|pack(?:et|age|ing)?s?|box(?:es)?|batch(?:es)?|lots?|stocks?|products?|ointments?|creams?|(?:eye\s+|ear\s+)?drops|inhalers?|licen[cs]es?|prescriptions?|samples?|kits?|insurance|consent)`;
 const ANY_THING = new RegExp(String.raw`\b${THINGS}\b`);
 const ANY_PATIENT = new RegExp(String.raw`\b(?:${PATIENT_NOUN}|he|she)\b`);
+/** What is told of a patient, an illness or a treatment. Only this may stand before the statement in one message. */
+const OF_THE_CASE = new RegExp(
+  [
+    String.raw`\b(?:${PATIENT_NOUN}s?|he|she|his|her|him|sir|madam|doctors?|dr|nurses?|relatives?|family|attend[ae]nts?|wife|husband|mother|father|son|daughter|ward|n?icu|ccu|hospital\w*|casualty|emergency|clinic|home|bed)\b`,
+    String.raw`\b(?:${ILLNESS}|${GIVEN}|${THINGS})\b|(?:${DATE})|\b\d+(?:\.\d+)?\s*(?:mg|mcg|g|ml|iu|units?|tabs?|caps?|x|days?|hours?|hrs?|minutes?|mins?|weeks?|months?|years?|yrs?|am|pm|bpm|mmhg|%)\b`,
+    String.raw`\b(?:itch\w*|swell\w*|swollen|hives|urticaria|blister\w*|peel\w*|redness|vomit\w*|nause\w*|pains?|ach(?:e|es|ing)|headache|cough\w*|cold|breath\w*|dyspn\w*|wheez\w*|convuls\w*|fits|collaps\w*|unconscious\w*|faint\w*|drows\w*|dizz\w*|giddi\w*|weakness|sweating|palpitations?|gasp\w*|cyanos\w*|coma\w*|confus\w*|delirium|chest|throat|voice|tongue|face|lips?|eyes?|skin|heart|kidneys?|liver|lungs?|bp|pulse|spo2|ecg|cpr|hb|creatinine|platelets?|allerg\w*|symptoms?|illness|diabet\w*|hypertens\w*|pregnan\w*|critical\w*|serious\w*|severe\w*|condition|deteriorat\w*|worse\w*|outcome|diagnos\w*|cause|complain\w*|sudden\w*|monitor|ambulance|cpr|efforts?|conscious\w*|sle(?:ep|pt)|woke|blood|urine|anuria|oliguria|dialysis)\b`,
+    String.raw`\b(?:took|taken|given|gave|got|started|began|stopped|admitted|shifted|referred|treated|develop\w*|became|felt|fell|had|tried|respond\w*|respons\w*|recover\w*|improv\w*|resuscitat\w*|intubat\w*|ventilat\w*|oxygen|adrenaline|epinephrine|steroids?|hydrocortisone|saline|fluids|(?:\w{3,}(?:cillin|mycin|micin|floxacin|xime|xone|zolid|azole|penem|cycline|pril|sartan|statin|olol|dipine|gliptin|gliflozin|formin|azepam|tidine|prazole|parin|triptan|setron|vir|mab|nib|amol|profen|fenac)))\b`,
+    String.raw`^(?:yes|no|ok(?:ay)?|good\s+(?:morning|afternoon|evening)|(?:no\s+)?(?:past\s+)?history|unfortunately|sadly|finally|eventually|later|then|also|so|hello|hi|regards|thanks|thank\s+you|(?:medication|dosing|dose)?\s*error|death\s+(?:summary|note)|remarks?|notes?|summary|narrative|course|(?:the\s+)?details)$`,
+  ].join("|"),
+);
 /** The month stamped on a pack: a death has a day. */
 const EXPIRY = new RegExp(
   String.raw`\bexpired\s*(?:(?:on|in|since|by|:|-)\s*)?(?:0?[1-9]|1[0-2]|${MONTH})[\s/.-]*(?:\d{4}|1[3-9]|[2-9]\d)(?!\s*(?:am|pm|hrs?|h)\b)\s*(?:$|[^\d\s/.-]|\s(?!\d))`,
@@ -389,7 +438,7 @@ const LONGEST = 200;
 /** The sentence that says beyond doubt that this patient died, or null. */
 function certainly(content: string, asked: AskedOf): string | null {
   const text = plain(content);
-  if (TAKEN_BACK.test(text)) return null;
+  if (TAKEN_BACK.test(text) || MADE_UP.test(text)) return null;
   // "Her father had an infarction. He died.": it is told of "he", and that may be the father.
   const others = SOMEONE_ELSE.test(text) || MAYBE_ELSE.test(text);
   const parts = sentencesOf(content).flatMap((sentence, index, all) => {
@@ -406,6 +455,7 @@ function certainly(content: string, asked: AskedOf): string | null {
   });
   const says = ({ clause, joined, alone, sentence, open, told, thing }: (typeof parts)[number]) => {
     if (open || clause.length > LONGEST || HEDGE.test(clause.replace(THE_CAUSE, ""))) return false;
+    if (UNFILLED.test(clause)) return false;
     if (SOMEONE_ELSE.test(clause) || MAYBE_ELSE.test(clause) || LEFT_US.test(clause)) return false;
     // The patient may be the mother: "the baby died". "A 2 month old baby" is the patient.
     if (NEWBORN.test(clause) && !AGED_BABY.test(clause)) return false;
@@ -430,7 +480,8 @@ function certainly(content: string, asked: AskedOf): string | null {
         (index === at + 1 && THE_CAUSE.test(parts[at].clause) && MORE_OF_THE_CAUSE.test(clause))
       );
     // "The medicine expired in March and the patient died."
-    return !clause.match(DEATH_WORD) || (clause.includes("expired") && ANY_THING.test(clause));
+    if (clause.match(DEATH_WORD)) return clause.includes("expired") && ANY_THING.test(clause);
+    return OF_THE_CASE.test(clause);
   });
   return quiet ? parts[at].sentence : null;
 }

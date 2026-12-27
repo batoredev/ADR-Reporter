@@ -299,7 +299,7 @@ describe.skipIf(!hasTestDb)("details that differ between two photos of one medic
       const plain = async () => (await batches()).filter(([name]) => !/liposomal/i.test(name ?? ""));
       expect(view.question?.kind).toBe("pair");
       expect((await plain()).filter(([, , batch]) => batch)).toEqual([]);
-      view = await say(user, id, view, "DIFFERENT");
+      view = await say(user, id, view, view.question?.field === "taken" ? "BOTH" : "DIFFERENT");
       if (view.question?.kind === "suspect") view = await say(user, id, view, "Amphotericin B 50 mg");
       await getReportChat(user, id);
       expect(await plain()).toEqual([["Amphotericin B 50 mg", "50 mg", ""]]);
@@ -456,7 +456,7 @@ describe.skipIf(!hasTestDb)("details that differ between two photos of one medic
             );
           // Whether the pack is the prescribed medicine is asked, not assumed.
           expect(view.question?.kind).toBe("pair");
-          const after = await say(user, id, view, "DIFFERENT");
+          const after = await say(user, id, view, view.question?.field === "taken" ? "BOTH" : "DIFFERENT");
           // The second medicine enters the report with the answer to which of them is suspected.
           expect(after.question?.kind).toBe("suspect");
           await say(user, id, after, suspected);
@@ -567,7 +567,8 @@ describe.skipIf(!hasTestDb)("details that differ between two photos of one medic
     async (_, photos, waiting) => {
       const { user, id } = await start();
       let view = await show(user, id, ...photos);
-      if (view.question?.kind === "pair") view = await say(user, id, view, "DIFFERENT");
+      if (view.question?.kind === "pair")
+        view = await say(user, id, view, view.question?.field === "taken" ? "BOTH" : "DIFFERENT");
       expect(view.question?.kind).toBe("suspect");
       const told = view.summary.attention.map((n) => `${n.label}: ${n.message}`);
       if (!(await rows(user, id)).some((r) => r.name === waiting)) expect(told.join("\n")).toContain(waiting);

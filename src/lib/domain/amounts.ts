@@ -1,4 +1,5 @@
 import { dosageForm, strengthDifference } from "./medicines";
+import { NAME_LENGTH, startOf } from "./long-text";
 import { sameWording } from "./pack-groups";
 
 // How much of a medicine is taken, as people write it. A part of an amount is another dose ("1 / 2 tablet" is no
@@ -184,21 +185,6 @@ export const withoutColours = (composition: string) =>
     .replace(/\.?\s*\0[\s\0]*/g, ". ")
     .replace(/^[\s.]+/, "");
 
-/** The longest name the form takes. */
-export const NAME_LENGTH = 200;
-/** The start of a text, up to a whole word, with a sign that more is printed. */
-function startOf(text: string, room: number): string {
-  if (text.length <= room) return text;
-  let cut = text
-    .slice(0, room)
-    .replace(/\s+\S*$/, "")
-    // "47.5" without its unit says less than nothing.
-    .replace(/(?:\s+[\d.,/]+)?[\s,;:.(-]*$/, "");
-  // A bracket that is not closed any more.
-  const at = cut.lastIndexOf("(");
-  if (at > cut.lastIndexOf(")")) cut = cut.slice(0, at) + cut.slice(at + 1);
-  return `${cut}…`;
-}
 /**
  * A pack that has the prescription's name, named by its label: "Metoprolol 50 mg tablet (Metoprolol Extended Release
  * Tablets)". A label too long for the form is shortened: first the colours and excipients go, and the words that tell

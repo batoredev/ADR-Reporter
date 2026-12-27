@@ -50,11 +50,13 @@ describe("a doubt", () => {
     ["He recovered, not sure", "He recovered"],
     ["maybe 2 tablets", "2 tablets"],
     ["Rash since Monday. It was probably 500 mg.", "500 mg"],
+    ["200 mg?", "200 mg"],
   ])("%s", (message, quote) => expect(doubtedIn(message, quote)).toBe(true));
   it.each([
     ["He recovered", "He recovered"],
     ["Rash since Monday, probably. He took 500 mg.", "500 mg"],
     ["He recovered, not sure when", "He recovered"],
+    ["Why? He recovered", "He recovered"],
     ["surely 2 tablets", "2 tablets"],
   ])("none: %s", (message, quote) => expect(doubtedIn(message, quote)).toBe(false));
 });

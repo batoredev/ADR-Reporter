@@ -8,6 +8,7 @@ import {
   bestMedicineName,
   compareMedicines,
   correctMedicineSpelling,
+  differentIngredients,
   differentProducts,
   medicineKey,
   productDifference,
@@ -15,6 +16,7 @@ import {
   strengthDifference,
   strengthOf,
 } from "./medicines";
+import { nameForForm } from "./long-text";
 import { SIMILAR_BRANDS } from "./similar-brands";
 
 /** What one photo shows of one medicine. */
@@ -28,6 +30,7 @@ export interface MedicineReading {
   name?: string;
   uncertain?: boolean;
   composition?: string;
+  compositionUncertain?: boolean;
   batch?: string;
   batchUncertain?: boolean;
   expiry?: string;
@@ -213,7 +216,7 @@ const tellsKind = (name: string) => productDifference(name, "-") === "kind";
  * Two photos whose names cannot both be printed on one pack: 250 mg and 500 mg, a tablet and a capsule. A strip read
  * without the "XR" that the label confirms is still that pack.
  */
-function twoProducts(a: MedicineReading, b: MedicineReading) {
+function twoNames(a: MedicineReading, b: MedicineReading) {
   const [x, y] = [printedName(a), printedName(b)];
   const difference = productDifference(x, y);
   if (difference !== "kind") return difference !== null;
@@ -221,6 +224,9 @@ function twoProducts(a: MedicineReading, b: MedicineReading) {
   if (both.length || !told.composition || !tellsKind(told.composition)) return true;
   return strengthDifference(x, y);
 }
+/** Two photos whose labels, both clear, name different active ingredients. */
+const otherLabel = (a: MedicineReading, b: MedicineReading) =>
+  !a.compositionUncertain && !b.compositionUncertain && differentIngredients(a.composition ?? "", b.composition ?? "");
 /** The same name with a digit read differently: "260 mg", hard to read, beside a clear "250 mg". */
 function digitSlip(a: string, b: string) {
   const [x, y] = [a, b].map((name): string[] => name.match(/\d+(?:\.\d+)?/g) ?? []);
@@ -242,8 +248,16 @@ function productsOf(readings: MedicineReading[]): Map<MedicineReading, number> {
   const named = readings.filter((r) => r.pack && printedName(r));
   const read = named.filter((r) => !clearName(r, named));
   // Most photos of one medicine print the same few names: each of those is compared once, not each photo with each.
-  const printed = (r: MedicineReading) => JSON.stringify([printedName(r), r.composition]);
+  const printed = (r: MedicineReading) => JSON.stringify([printedName(r), r.composition, r.compositionUncertain]);
   const names = [...new Map(read.map((r) => [printed(r), r])).values()];
+  // Labels with other ingredients on photos of one batch number: one of them was read wrongly.
+  const batches = new Map<string, Set<string>>();
+  for (const r of read)
+    if (r.batch) batches.set(printed(r), (batches.get(printed(r)) ?? new Set()).add(packCode(r.batch)));
+  const oneBatch = (a: MedicineReading, b: MedicineReading) =>
+    [...(batches.get(printed(a)) ?? [])].some((batch) => batches.get(printed(b))?.has(batch));
+  const twoProducts = (a: MedicineReading, b: MedicineReading) =>
+    twoNames(a, b) || (otherLabel(a, b) && !oneBatch(a, b));
   const differing = names.filter((r) => names.some((o) => twoProducts(r, o)));
   const fitsTwo = (r: MedicineReading) => {
     const fitting = differing.filter((o) => !twoProducts(r, o));
@@ -394,10 +408,18 @@ export function groupPacks(readings: MedicineReading[]): MedicinePack[] {
     for (const { r, fitting } of judged)
       place(r, fitting.length ? fitting : packs.slice(before).filter((p) => open(p, r)));
   }
-  const productName = (of: number) => {
+  const nameOnly = (of: number) => {
     const names = [...products].flatMap(([r, i]) => (i === of ? [r] : []));
     const clear = names.filter((r) => !r.uncertain);
     return bestMedicineName((clear.length ? clear : names).map(printedName));
+  };
+  const productName = (of: number) => {
+    const name = nameOnly(of);
+    // "Zorvix 10" twice, with other ingredients: only what is in them tells the two apart.
+    const twin = [...new Set(products.values())].some((o) => o !== of && productDifference(name, nameOnly(o)) === null);
+    const contents = [...products].find(([r, i]) => i === of && r.composition && !r.compositionUncertain)?.[0]
+      .composition;
+    return twin && contents && !says(name, contents) ? nameForForm(`${name} (${contents})`) : name;
   };
   return packs.map((p) => {
     const [expiry, ...otherExpiries] = expiries(p.dates);
@@ -559,7 +581,7 @@ export function reportName(from: {
     brand && trusted && !says(base, brand) && !(composition && says(composition, brand)) ? brand.trim() : "",
     composition && !says(base, composition) ? composition.trim() : "",
   ].filter(Boolean);
-  return (inBrackets.length ? `${base} (${inBrackets.join(", ")})` : base).slice(0, 200);
+  return nameForForm(inBrackets.length ? `${base} (${inBrackets.join(", ")})` : base);
 }
 
 type Row = Record<string, unknown> & { id?: string; name: string; unknownFields: string[] };

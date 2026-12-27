@@ -189,7 +189,7 @@ describe.skipIf(!hasTestDb)("photos that contradict each other or themselves", (
     "another %s in the composition than in the name of the pack is a medicine of its own when the reporter says so: %s",
     async (_, order, prescribed, pack) => {
       const { user, id, view } = await both(order, prescribed, pack);
-      const after = await say(user, id, view, "DIFFERENT");
+      const after = await say(user, id, view, view.question?.field === "taken" ? "BOTH" : "DIFFERENT");
       expect(after.question?.kind).toBe("suspect");
       // The reporter can tell the two apart, and choose either.
       const options = Object.keys(after.question?.options ?? {});
@@ -217,7 +217,7 @@ describe.skipIf(!hasTestDb)("photos that contradict each other or themselves", (
       const { user, id, view } = await both(order, prescribed, { ...pack, composition });
       for (const row of await rows(user, id)) if (row.dose) expect(row.batch).toBe("");
       expect(view.question?.kind).toBe("pair");
-      const after = await say(user, id, view, "DIFFERENT");
+      const after = await say(user, id, view, view.question?.field === "taken" ? "BOTH" : "DIFFERENT");
       expect(after.question?.kind).toBe("suspect");
       const options = Object.keys(after.question?.options ?? {});
       expect(options).toHaveLength(2);

@@ -261,7 +261,7 @@ describe.skipIf(!hasTestDb)("two lines of one prescription that name one ingredi
 
     it("keeps the pack's batch with the pack when the reporter says that both were taken", async () => {
       const { user, id } = await xr();
-      const view = await answer(user, id, "DIFFERENT");
+      const view = await answer(user, id, "BOTH");
       expect(view.question?.kind).toBe("suspect");
       await answer(user, id, "Metformin XR 500 mg");
       const { c } = await loadCase(user, id);

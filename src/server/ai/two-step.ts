@@ -2,6 +2,7 @@ import "server-only";
 import { z } from "zod";
 import { WHOLE_AMOUNT } from "@/lib/domain/amounts";
 import { lineFor } from "@/lib/domain/evidence";
+import { initialsOf } from "@/lib/domain/extraction-quality";
 import { DOCUMENT_TYPES } from "@/lib/domain/extraction";
 import { BRAND_NAMES, GENERIC_NAMES } from "@/lib/domain/drug-names";
 import { medicineKey } from "@/lib/domain/medicines";
@@ -25,7 +26,7 @@ import {
   type Check,
   type TextViews,
 } from "./printed-check";
-import { AiError, parseReply, type AiProvider, type GenerateRequest } from "./types";
+import { AiError, parseFitting, parseReply, type AiProvider, type GenerateRequest } from "./types";
 
 /**
  * Reading a photo with a small local model in two steps, because one large structured request is far too slow
@@ -955,18 +956,6 @@ export function sourceLine(lines: string[], value: string | null | undefined, fi
   return best && best.score >= 0.6 ? best.line : null;
 }
 
-/** "A. Kumar" → "A.K."; "ASHVIKA" → "A."; null when nothing usable. */
-export function initialsOf(name: string | null | undefined): string | null {
-  const words = (name ?? "")
-    .replace(/\b(?:mr|mrs|ms|miss|master|baby|patient|name|pt)\b\.?/gi, " ")
-    .match(/[A-Za-z]+/g);
-  if (!words?.length) return null;
-  return `${words
-    .slice(0, 3)
-    .map((w) => w[0].toUpperCase())
-    .join(".")}.`;
-}
-
 const NOT_NAME_WORDS = new Set(
   "age gender sex yrs yr years year months old name patient pt mr mrs ms miss master baby dr address date wt weight male female".split(
     " ",
@@ -1431,7 +1420,7 @@ export function createTwoStepProvider(config: Config): AiProvider {
           if (brand) m.name = { value: brand.value, sourceText: brand.line, uncertain: true, approximate: false };
         }
       }
-      const parsed = schema.safeParse(expanded);
+      const parsed = parseFitting(schema, expanded);
       if (!parsed.success) throw new AiError("Ollama replied in the wrong format.");
       // The raw transcript is never kept: it can hold the patient's name. Only a de-identified copy is, to learn from.
       return {

@@ -53,3 +53,35 @@ test("a reviewer sees an open contradiction beforehand and cannot approve until 
   // A note to check does not stop the approval, and stays to be read.
   await expect(notes.getByRole("listitem")).toHaveCount(1);
 });
+
+// The scripted answer adds what a paper says; what counts as open is tested on the real database as above.
+test("the form offers to escalate while a paper speaks of a death that the report does not have", async ({ page }) => {
+  await page.goto("/login");
+  await page.getByText("Try a demo account", { exact: true }).click();
+  await page.getByRole("button", { name: /Demo Clinical Pharmacist/ }).click();
+  await page.waitForURL("**/dashboard");
+
+  const claim = { id: "1", field: "outcome", value: "FATAL", quote: "Patient expired", source: "summary.png, page 1" };
+  let settledClaims: string[] = [];
+  await page.route(/\/api\/cases\/[^/?]+\/edit(?:\?.*)?$/, async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    const values = { ...data.values, outcome: "RECOVERING", seriousAnswer: "NO", seriousnessCriteria: [] };
+    await route.fulfill({ response, json: { ...data, values, statements: { claims: [claim], settledClaims } } });
+  });
+  await page.goto("/reports/new");
+  await page.getByRole("button", { name: "Start a structured report" }).click();
+  await page.waitForURL(/\/reports\/edit\?id=/);
+  const urgent = page.getByText("Potentially serious.", { exact: true });
+  const escalate = page.getByRole("button", { name: "Escalate urgently" });
+  await expect(urgent).toBeVisible();
+  await expect(page.getByText("summary.png, page 1 says “Patient expired”")).toBeVisible();
+  await expect(escalate).toBeEnabled();
+
+  // Settled by the reporter: the report counts as it stands.
+  settledClaims = ["1"];
+  await page.reload();
+  await expect(page.getByLabel("1. Patient initials")).toBeVisible();
+  await expect(urgent).toHaveCount(0);
+  await expect(escalate).toHaveCount(0);
+});

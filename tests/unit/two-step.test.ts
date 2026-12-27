@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { chatExtractionSchema } from "@/lib/domain/chat-extraction";
+import { initialsOf } from "@/lib/domain/extraction-quality";
 import { readOllamaReply } from "@/server/ai/ollama";
 import { AiError } from "@/server/ai/provider";
 import {
@@ -15,7 +16,6 @@ import {
   sharedWords,
   expandReading,
   ingredientsIn,
-  initialsOf,
   isoDate,
   isStuck,
   makersIn,

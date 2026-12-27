@@ -454,6 +454,27 @@ function compareIngredients(x: string[], y: string[]): MedicineMatch {
   return "TYPO";
 }
 
+/** One ingredient read or cut off in two ways; two listed medicines never are, however alike. */
+const sameIngredient = (a: string, b: string) => {
+  if (a === b) return true;
+  if (LISTED.has(a) && LISTED.has(b)) return false;
+  const [short, long] = [a, b].sort((x, y) => x.length - y.length);
+  return (
+    compareIngredients([a], [b]) !== "DIFFERENT" ||
+    (short.length >= 4 && (long.startsWith(short) || ` ${long} `.includes(` ${short} `)))
+  );
+};
+/**
+ * Whether two labels cannot be of one product: each names an active ingredient that the other does not. A label that
+ * has only a part of the other's may be one that was partly in the photo.
+ */
+export function differentIngredients(a: string, b: string): boolean {
+  if (!a.trim() || !b.trim()) return false;
+  const [x, y] = [a, b].map((label) => medicineKey(label).split("+"));
+  const lacks = (from: string[], other: string[]) => from.some((part) => !other.some((o) => sameIngredient(part, o)));
+  return lacks(x, y) && lacks(y, x);
+}
+
 /** True when two names are the same medicine: same ingredients, or a reading slip. */
 export function sameMedicine(a: string, b: string): boolean {
   const match = compareMedicines(a, b);

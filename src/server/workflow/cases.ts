@@ -239,8 +239,13 @@ export async function saveDraft(
  * not settled yet. Such a report is sent in without delay, with a warning, but not approved.
  */
 export async function caseContradictions(client: Tx, caseId: string, values: CaseFormValues) {
+  return openContradictions(values, await caseStatements(client, caseId));
+}
+/** What the documents and answers say about seriousness and death, and what the reporter has settled of it. */
+export async function caseStatements(client: Tx, caseId: string) {
   const chat = await client.reportChat.findUnique({ where: { caseId }, select: { state: true } });
-  return openContradictions(values, chat && chatState(chat.state));
+  const { claims, settledClaims } = chatState(chat?.state);
+  return { claims, settledClaims };
 }
 
 /**

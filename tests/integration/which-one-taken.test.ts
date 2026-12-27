@@ -278,8 +278,8 @@ describe.skipIf(!hasTestDb)("which one the patient took, when the prescription a
         const view = await show(user, id, ...photos);
         expect(isAsked(view)).toBe(true);
         expect(Object.keys(view.question!.options!)[0]).toBe(FORTY);
-        expect(Object.keys(view.question!.options!).sort()).toEqual(["BOTH", TWENTY, FORTY, EIGHTY]);
-        expect(view.question!.options!.BOTH).toBe("All of them");
+        expect(Object.keys(view.question!.options!).sort()).toEqual(["ALL", TWENTY, FORTY, EIGHTY]);
+        expect(view.question!.options!.ALL).toBe("All of them");
         const after = await say(user, id, view, said);
         expect(isAsked(after)).toBe(false);
         expect(await report(user, id)).toEqual(rows);
@@ -287,6 +287,29 @@ describe.skipIf(!hasTestDb)("which one the patient took, when the prescription a
           expect(about(after).filter((m) => m.includes(`"${name}"`))).toHaveLength(1);
       }
   }, 90_000);
+
+  describe("with three to choose from", () => {
+    const three = async (said: string) => {
+      const { user, id } = await start();
+      const other: Photo = ["pack", { name: TWENTY, batchLot: "TW20002", expiryDate: "2028-01" }];
+      const view = await show(user, id, RX, PACK, other);
+      const before = await values(user, id);
+      return { user, id, view, before, after: await say(user, id, view, said) };
+    };
+    it.each(["both", "BOTH", "both of them", "all two", "different", "80 mg?", "20 mg?", "the second?"])(
+      "“%s” leaves it open, and nothing changes",
+      async (said) => {
+        const { user, id, view, before, after } = await three(said);
+        expect(after.question?.key).toBe(view.question?.key);
+        expect(await values(user, id)).toEqual(before);
+      },
+    );
+    it.each(["all of them", "all three", "ALL"])("“%s” enters all of them", async (said) => {
+      const { after } = await three(said);
+      expect(after.messages.at(-1)?.content).toMatch(/^Recorded: the patient took all of them\./);
+      expect(isAsked(after)).toBe(false);
+    });
+  });
 
   it("offers one product once, also when its two packs write it a little differently", async () => {
     for (const photos of [

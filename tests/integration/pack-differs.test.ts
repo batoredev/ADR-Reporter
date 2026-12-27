@@ -182,7 +182,7 @@ describe.skipIf(!hasTestDb)("a pack that differs from the prescription", () => {
     "in its %s is a medicine of its own when the reporter says so: %s",
     async (_, order, [, prescribed, pack]) => {
       const { user, id, view } = await both(order, prescribed, pack);
-      let after = await say(user, id, view, "DIFFERENT");
+      let after = await say(user, id, view, view.question?.field === "taken" ? "BOTH" : "DIFFERENT");
       if (after.question?.kind === "suspect") after = await say(user, id, after, pack.name!);
       const saved = await rows(user, id);
       expect(saved).toHaveLength(2);
@@ -222,7 +222,7 @@ describe.skipIf(!hasTestDb)("a pack that differs from the prescription", () => {
       const { user, id, view } = await both(order, LIPOSOMAL[0], { name, composition }, back);
       expect(view.question?.kind).toBe("pair");
       for (const row of await rows(user, id)) if (row.name.startsWith("Inj.")) expect(row.batch).toBe("");
-      const after = await say(user, id, view, "DIFFERENT");
+      const after = await say(user, id, view, view.question?.field === "taken" ? "BOTH" : "DIFFERENT");
       expect(after.question?.kind).toBe("suspect");
       expect(Object.keys(after.question?.options ?? {})).toHaveLength(2);
     },

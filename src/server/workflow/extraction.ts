@@ -20,7 +20,7 @@ import {
   type SingleField,
 } from "@/lib/domain/extraction";
 import { chatExtractionSchema, CHAT_EXTRA_INSTRUCTIONS } from "@/lib/domain/chat-extraction";
-import { patientInitialsMatch, qualityKey, reviewExtraction } from "@/lib/domain/extraction-quality";
+import { patientInitialsMatch, qualityKey, reviewExtraction, tidyReading } from "@/lib/domain/extraction-quality";
 import { isValidPartialDate } from "@/lib/domain/partial-date";
 import {
   AiError,
@@ -234,7 +234,8 @@ export async function runExtraction(
     };
     markPage(outcome.output);
   }
-  const { output, issues } = reviewExtraction(outcome.output);
+  const original = tidyReading(outcome.output);
+  const { output, issues } = reviewExtraction(original);
   const run = await db.extractionRun.create({
     data: {
       documentId: doc.id,
@@ -248,7 +249,7 @@ export async function runExtraction(
       rawResponse: {
         schemaVersion: options?.extended ? "chat-extraction-v1" : "document-extraction-v1",
         output,
-        originalOutput: outcome.output,
+        originalOutput: original,
         qualityIssues: issues,
         meta: outcome.meta,
         attempts: outcome.attempts,

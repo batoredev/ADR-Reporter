@@ -4,7 +4,8 @@ import sharp from "sharp";
 import { ChecklistItemKey } from "@/generated/prisma/enums";
 import { toFormValues, type CaseFormValues } from "@/lib/domain/case-form";
 import { chatExtractionSchema, type ChatExtraction } from "@/lib/domain/chat-extraction";
-import { submitView } from "@/server/api/views";
+import { openContradictions } from "@/lib/domain/contradictions";
+import { editView, submitView } from "@/server/api/views";
 import type { CurrentUser } from "@/server/auth/current-user";
 import * as provider from "@/server/ai/provider";
 import { db } from "@/server/db";
@@ -18,7 +19,7 @@ import {
   submitCase,
 } from "@/server/workflow/cases";
 import { processChatJob, uploadChatBatch } from "@/server/workflow/chat-documents";
-import { getReportChat, skipChatDocument } from "@/server/workflow/report-chat";
+import { getReportChat, sendReportChatMessage, skipChatDocument } from "@/server/workflow/report-chat";
 import {
   addComment,
   approveCase,
@@ -110,6 +111,26 @@ describe.skipIf(!hasTestDb)("a report and a paper that contradict each other (CH
     spy.mockRestore();
   }
 
+  /** Typed in the chat; the reader finds nothing in it, so that only the app's own understanding counts. */
+  async function answer(id: string, content: string) {
+    const view = await getReportChat(reporter, id);
+    const spy = vi.spyOn(provider, "generateWithFallback").mockResolvedValue({
+      output: { updates: [], roles: [] },
+      provider: "fixture",
+      model: "test",
+      meta: {},
+      attempts: [],
+    } as never);
+    await sendReportChatMessage(reporter, id, {
+      requestId: randomUUID(),
+      revision: view.revision,
+      lockVersion: view.lockVersion,
+      content,
+      questionKey: view.question?.key ?? null,
+    });
+    spy.mockRestore();
+  }
+
   const flags = async (id: string) => {
     const { c, access } = await loadCase(reporter, id);
     return [c.isPotentiallySerious, access.escalate];
@@ -136,6 +157,26 @@ describe.skipIf(!hasTestDb)("a report and a paper that contradict each other (CH
     await change(id, { reactionDescription: "Fictional rash on both arms" });
     expect(await flags(id)).toEqual([true, true]);
     await expect(escalateCase(reporter, id, "Fictional urgent note")).resolves.toHaveProperty("id");
+  });
+
+  it("the form knows of it as long as it is open, as the server does", async () => {
+    const id = await draft();
+    const inForm = async () => {
+      const page = await editView(reporter, id);
+      if (!page.editable) throw new Error("not editable");
+      return openContradictions(page.values, page.statements).map((m) => m.message);
+    };
+    expect(await inForm()).toEqual([]);
+    await addPaper(id, DIED);
+    expect(await inForm()).toEqual([expect.stringMatching(/Patient expired on 22\/10\/2026.*Recovering/)]);
+    expect(await flags(id)).toEqual([true, true]);
+    // Still open after an answer that settles nothing.
+    await answer(id, "Maybe he died");
+    expect(await inForm()).toHaveLength(1);
+    expect(await flags(id)).toEqual([true, true]);
+    await answer(id, "No, he is alive and recovering");
+    expect(await inForm()).toEqual([]);
+    expect(await flags(id)).toEqual([false, false]);
   });
 
   it("is sent in with a warning, and not approved until the report agrees with the paper", async () => {

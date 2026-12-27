@@ -4,6 +4,9 @@ import {
   emptySuspectedMedicine,
   emptyConcomitantProduct,
   emptyInvestigation,
+  suspectedMedicineSchema,
+  concomitantProductSchema,
+  investigationSchema,
   CASE_UNKNOWABLE,
   SUSPECTED_UNKNOWABLE,
   CONCOMITANT_UNKNOWABLE,
@@ -36,6 +39,7 @@ import {
 } from "./pack-groups";
 import { formatForDisplay, isValidPartialDate } from "./partial-date";
 import { partOfAmount, plainFractions, unclearDose } from "./amounts";
+import { nameForForm } from "./long-text";
 import { parseIndianDate, YEARS_FROM_AGE } from "./clinical-text";
 import {
   dateOfSomethingElse,
@@ -209,6 +213,8 @@ export const WAITING_NOTE = "placed:waiting";
 
 /** The answer that every product offered was taken. */
 export const BOTH_TAKEN = "BOTH";
+/** The same button with three or more to choose from. Not "BOTH": typed, that leaves open which two. */
+export const ALL_TAKEN = "ALL";
 /** Names the product that was not taken, where the prescription and a pack differ and the reporter said which one was. */
 export const TAKEN_NOTE = "taken:";
 
@@ -938,6 +944,11 @@ export function entryKeyOf(values: CaseFormValues, state: ChatState, row: NamedR
   if (row.id && linked === row.id) return key;
   const own = Object.keys(state.entities).find((k) => k.includes("#") && state.entities[k].rowId === row.id);
   if (alikeIn(values, row).length > 1) return own ?? `${key}${ENTRY}${row.id}`;
+  // One brand on packs with other ingredients: its key names one of them, and the entry may be the other.
+  const ofBrand = Object.keys(state.entities).find(
+    (k) => !k.includes("#") && row.id && state.entities[k].rowId === row.id && state.medicines[k]?.name === row.name,
+  );
+  if (!linked && ofBrand) return ofBrand;
   // The only one left, while the medicine's key is still that of an entry since removed, or renamed to another
   // medicine: what was answered or skipped for that one does not count for this one.
   return (linked || state.roles[key] === "SKIP") && own?.startsWith(`${key}#`) ? own : key;
@@ -1050,7 +1061,23 @@ export function parsedFactValue(field: string, value: string, approximate = fals
     throw new Error("Choose one of the listed options.");
   return value.trim();
 }
-/** Whitelist first, validate the complete form afterwards. No protected properties can be written. */
+const ROW_SHAPES: Record<ChatFact["entity"], Record<string, z.ZodType>> = {
+  case: caseFormSchema.shape,
+  medicine: { ...concomitantProductSchema.shape, ...suspectedMedicineSchema.shape },
+  investigation: investigationSchema.shape,
+};
+/** Whether the form takes this value: a photo may show a longer text than the field has room for. */
+export function fitsForm(fact: Pick<ChatFact, "entity" | "field" | "value">): boolean {
+  try {
+    return ROW_SHAPES[fact.entity][fact.field]?.safeParse(parsedFactValue(fact.field, fact.value)).success ?? true;
+  } catch {
+    return false;
+  }
+}
+/**
+ * Whitelist first, validate the complete form afterwards. No protected properties can be written. A value that the
+ * form refuses leaves everything as it was: left in the entry, it would keep all other values out too.
+ */
 export function putFact(values: CaseFormValues, state: ChatState, fact: ChatFact, value: string) {
   if (!permittedField(fact.entity, fact.field)) throw new Error("This field cannot be filled here.");
   // An entry the assistant made for this very medicine (one line of a prescription) is its own, whatever its name.
@@ -1082,7 +1109,7 @@ export function putFact(values: CaseFormValues, state: ChatState, fact: ChatFact
           ...(list === "suspectedMedicines"
             ? emptySuspectedMedicine()
             : { ...emptyConcomitantProduct(), usedToTreatReaction: role === "TREATMENT" }),
-          name: medicineDisplayName(fact.entityName),
+          name: nameForForm(medicineDisplayName(fact.entityName)),
           id: `chat-new:${fact.entityKey}`,
         } as never);
         location = { list, index: values[list].length - 1 };
@@ -1090,7 +1117,7 @@ export function putFact(values: CaseFormValues, state: ChatState, fact: ChatFact
         if (values.investigations.length >= MAX_ROWS.investigations) throw new NoRoomError("investigations");
         values.investigations.push({
           ...emptyInvestigation(),
-          testName: fact.entityName,
+          testName: nameForForm(fact.entityName),
           id: `chat-new:${fact.entityKey}`,
         });
         location = { list: "investigations", index: values.investigations.length - 1 };
@@ -1102,11 +1129,12 @@ export function putFact(values: CaseFormValues, state: ChatState, fact: ChatFact
     if (!Object.hasOwn(row, fact.field)) throw new Error("This field does not apply to the selected row type.");
   }
   const parsedValue = parsedFactValue(fact.field, value, fact.approximate);
+  const before = { row: { ...row }, deferred: state.deferred, attempts: { ...state.attempts } };
   // Stopped after all: it is not still taken, and when it was stopped was not asked before.
   if (fact.field === "actionTaken" && parsedValue === "DRUG_WITHDRAWN" && "ongoing" in row) {
     const key = entryKeyOf(values, state, row as unknown as NamedRow);
     if ((row.ongoing || MEDICINE_CONTINUED.has(String(row.actionTaken))) && !state.deferred.includes(stoppedLater(key)))
-      state.deferred.push(stoppedLater(key));
+      state.deferred = [...state.deferred, stoppedLater(key)];
     row.ongoing = false;
   }
   // Keep the most informative name for the same medicine ("Amoxicillin 500 mg capsule" over "amoxicillin").
@@ -1133,7 +1161,12 @@ export function putFact(values: CaseFormValues, state: ChatState, fact: ChatFact
   if (fact.field === "reactionOngoing" && parsedValue === true) row.reactionStopDate = { value: "", approx: false };
   if (Array.isArray(row.unknownFields)) row.unknownFields = row.unknownFields.filter((f) => f !== fact.field);
   const parsed = caseFormSchema.safeParse(values);
-  if (!parsed.success) throw new Error(parsed.error.issues[0].message);
+  if (!parsed.success) {
+    Object.assign(row, before.row);
+    state.deferred = before.deferred;
+    state.attempts = before.attempts;
+    throw new Error(parsed.error.issues[0].message);
+  }
   return location;
 }
 
@@ -1837,7 +1870,7 @@ function takenQuestion(state: ChatState, { pairs, offered }: TakenChoice): ChatQ
     required: false,
     options: {
       ...Object.fromEntries(offered.map(({ name }) => [name, name])),
-      [BOTH_TAKEN]: packs.length > 1 ? "All of them" : "Both",
+      ...(packs.length > 1 ? { [ALL_TAKEN]: "All of them" } : { [BOTH_TAKEN]: "Both" }),
     },
   };
 }

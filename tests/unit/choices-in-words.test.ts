@@ -30,6 +30,7 @@ describe("a choice typed instead of tapped", () => {
     ["2 tab thrice daily", null],
     ["3 tab", null],
     ["not twice daily", null],
+    ["twice daily?", null],
     ["both", null],
     ["twice daily for 5 days", null],
     ["the third one", null],

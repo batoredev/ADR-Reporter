@@ -186,6 +186,7 @@ export async function buildReportSummary(
             "indication",
             "actionTaken",
             "rechallenge",
+            "rechallengeDose",
             "manufacturer",
             "batchLot",
             "expiryDate",

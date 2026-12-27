@@ -356,7 +356,7 @@ export function pressedLabel(field: string, content: string): string | null {
   if (field === "died") return { YES: "Yes, the patient died", NO: "No, the patient did not die" }[content] ?? null;
   if (field === "seriousCheck") return { SERIOUS: "Serious", NOT_SERIOUS: "Not serious" }[content] ?? null;
   if (field === "pair") return { SAME: "Same medicine", DIFFERENT: "Two different medicines" }[content] ?? null;
-  if (field === "taken") return content === "BOTH" ? "All of these were taken" : null;
+  if (field === "taken") return ["BOTH", "ALL"].includes(content) ? "All of these were taken" : null;
   if (field === "owner") return content === "NONE" ? "None of these" : null;
   if (field.startsWith("confirm") && content === "YES") return "Yes, that is right";
   // "YES" and "NO" can also be typed, and then answer only whether it was given again.
@@ -652,9 +652,10 @@ export function placeNamed(content: string, kind = "medicine"): number | null {
 const PACK_FILLER = /^(?:he|she|they|took|taken|used|one|pack|box|strip|bottle|with|mark(?:ed)?|says|saying|patient)$/i;
 /**
  * Which of the packs offered a few words tell apart from the others: "500 mg", "the capsule", "it was the 500 one".
- * Null when they fit several, or say anything that is not on one of them ("not the 500", "500 or 250").
+ * Null when they fit several, or say anything that is not on one of them ("not the 500", "500 or 250", "500?").
  */
 export function packSaid(content: string, labels: string[]): number | null {
+  if (content.includes("?")) return null;
   const wordsOf = (text: string): string[] =>
     text
       .toLowerCase()
@@ -668,9 +669,10 @@ export function packSaid(content: string, labels: string[]): number | null {
 type Course = { dose?: string; frequency?: string };
 /**
  * Which of two courses a typed answer means: "2 tabs BD", or the part that only one of them has ("twice daily").
- * Null when it fits both or neither ("2 tab, once daily"), and is read in full.
+ * Null when it fits both or neither ("2 tab, once daily"), or is itself a question, and is read in full.
  */
 export function courseNamed(content: string, courses: Course[]): number | null {
+  if (content.includes("?")) return null;
   const place = placeNamed(content);
   if (place !== null) return place < courses.length ? place : null;
   const words = content
@@ -870,12 +872,12 @@ export function eitherNamed(content: string, offered: string[]): string[] | null
 
 const DOUBT =
   /\b(?:may\s?be|perhaps|probably|possibly|might|not\s+(?:\w+\s+)?(?:sure|certain)|unsure|(?:i|we)\s+(?:think|guess|believe|suppose)|seems?\s+to)\b/i;
-/** Whether the reporter is not sure of what these words of the message say: "I think he recovered". */
+/** Whether the reporter is not sure of what these words of the message say: "I think he recovered", "200 mg?". */
 export function doubtedIn(message: string, quote: string): boolean {
   // "He recovered, not sure when": the doubt stands beside what it is about, in one sentence.
   const about = message.split(/(?<=[.;!?])\s+|\n+/).filter((part) => part.includes(quote.trim()));
-  return (about.length ? about : [quote]).some((part) =>
-    DOUBT.test(part.replace(/\bnot\s+sure\s+(?:when|why|how|who|where)\b/gi, " ")),
+  return (about.length ? about : [quote]).some(
+    (part) => part.includes("?") || DOUBT.test(part.replace(/\bnot\s+sure\s+(?:when|why|how|who|where)\b/gi, " ")),
   );
 }
 

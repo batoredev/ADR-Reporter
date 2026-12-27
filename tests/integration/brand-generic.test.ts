@@ -390,7 +390,7 @@ describe.skipIf(!hasTestDb)("a brand entry beside a generic entry of the same me
           if (photo === "rx") await show(user, id, "prescription", { name: own.name });
           else await show(user, id, "pack", photo === "own" ? own : other);
         expect((await getReportChat(user, id)).question?.kind).toBe("pair");
-        const asked = await answer(user, id, "DIFFERENT");
+        const asked = await answer(user, id, "BOTH");
         expect(asked.question?.kind).toBe("suspect");
         expect(Object.keys(asked.question?.options ?? {}).sort()).toEqual([other.name, own.name].sort());
         await answer(user, id, picked);
@@ -418,7 +418,7 @@ describe.skipIf(!hasTestDb)("a brand entry beside a generic entry of the same me
       values.suspectedMedicines[0].batchLot = "HAND7777";
       await saveDraft(user, id, c.lockVersion, values);
       await show(user, id, "prescription", { name: own.name });
-      await answer(user, id, "DIFFERENT");
+      await answer(user, id, "BOTH");
       await answer(user, id, own.name);
       expect((await report(user, id)).suspected).toEqual([[own.name, "HAND7777"]]);
     }, 60_000);

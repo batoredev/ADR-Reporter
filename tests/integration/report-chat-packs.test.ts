@@ -885,7 +885,7 @@ describe.skipIf(!hasTestDb)("report assistant: several photos of one medicine", 
         const photos = photosOf(prescribed, other);
         let view = await show(user, id, ...order.map((n) => photos[n]));
         view = await upTo(user, id, view, "pair");
-        view = await say(user, id, view, "DIFFERENT");
+        view = await say(user, id, view, view.question?.field === "taken" ? "BOTH" : "DIFFERENT");
         const asked = view.question?.kind;
         await suspecting(user, id, view, prescribed);
         expect((await medicines(user, id)).sort()).toEqual([prescribed, other].sort());
@@ -1239,7 +1239,7 @@ describe.skipIf(!hasTestDb)("report assistant: several photos of one medicine", 
           const { revision, lockVersion } = view;
           await undoMedicinePair(user, id, { id: view.undoPair!.id, revision, lockVersion });
           view = await getReportChat(user, id);
-        } else view = await say(user, id, view, "DIFFERENT");
+        } else view = await say(user, id, view, view.question?.field === "taken" ? "BOTH" : "DIFFERENT");
         const rows = async () => {
           const { c } = await loadCase(user, id);
           return [

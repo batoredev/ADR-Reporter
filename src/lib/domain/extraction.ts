@@ -5,7 +5,11 @@
 import { z } from "zod";
 import { AgeUnit, Gender } from "@/generated/prisma/enums";
 
-const extracted = (description: string, maxLength = 4000) =>
+/**
+ * What a reader may give for one detail. `asked` is the length it is asked for, when that is shorter: a longer text is
+ * still taken as it is, so that two labels are compared by all that is printed on them.
+ */
+const extracted = (description: string, maxLength = 4000, asked = maxLength) =>
   z
     .object({
       sourceText: z.string().max(4000).nullable().describe("The exact text read from the document, or null."),
@@ -19,6 +23,7 @@ const extracted = (description: string, maxLength = 4000) =>
       value: z
         .string()
         .max(maxLength)
+        .meta({ maxLength: asked })
         .nullable()
         .describe("The value as it should be recorded, or null if it is not written."),
       approximate: z
@@ -38,7 +43,7 @@ const extracted = (description: string, maxLength = 4000) =>
     .describe(description);
 
 export const extractedMedicationSchema = z.object({
-  name: extracted("Medicine name (brand or generic) with strength and form as written.", 200),
+  name: extracted("Medicine name (brand or generic) with strength and form as written.", 1000, 200),
   dose: extracted("Dose per administration as written, e.g. '500 mg' or '1 tablet'."),
   route: extracted("Route as written, e.g. 'Oral'."),
   frequency: extracted("Frequency as written, e.g. 'TID' or 'twice daily'."),

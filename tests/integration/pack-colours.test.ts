@@ -129,7 +129,7 @@ describe.skipIf(!hasTestDb)("colours printed on a pack", () => {
       let view = await show(user, id, "pack", { name: RX_NAME, composition: `${SLOW} ${COLOURS}`, batchLot: "MT5001" });
       expect(view.question?.kind).toBe("pair");
       expect(view.question?.text).not.toMatch(/oxide/i);
-      view = await say(user, id, view, "DIFFERENT");
+      view = await say(user, id, view, view.question?.field === "taken" ? "BOTH" : "DIFFERENT");
       expect(view.question?.kind).toBe("suspect");
       const options = Object.keys(view.question!.options!);
       const pick = chosen === "other" ? options.find((o) => o !== RX_NAME)! : RX_NAME;
