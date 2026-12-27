@@ -299,6 +299,8 @@ describe.skipIf(!hasTestDb)("reading jobs: the reporter always learns what happe
     vi.stubEnv("AI_PROVIDER", "ollama");
     vi.stubEnv("OLLAMA_BASE_URL", "http://127.0.0.1:1");
     vi.stubEnv("OLLAMA_TEXT_MODEL", "structurer");
+    // Pages that other test files left as being read count for the limit across servers; this test is about one server.
+    vi.stubEnv("AI_READS_ACROSS_SERVERS", "6");
     const both = [processChatJob(id, user), processChatJob(id, user)];
     await until(() => open.length >= 1);
     await pause(300);

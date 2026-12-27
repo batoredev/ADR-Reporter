@@ -11,6 +11,9 @@ One GPU machine runs everything the report assistant uses to read photos and und
 
 No outside AI service is involved. Report photos are sent only to this machine.
 
+For a showing without a rented server, `deploy/kaggle` runs the same models, helper and gateway in a private Kaggle
+notebook behind a fixed Cloudflare Tunnel address.
+
 ## 1. What you need
 
 - A Linux machine with an NVIDIA GPU of at least 12 GB (a 16 GB T4 or L4 is comfortable): the three models and the
@@ -69,6 +72,9 @@ OLLAMA_CHAT_MODEL=qwen3:4b
 OLLAMA_NUM_CTX=8192
 OLLAMA_TIMEOUT_MS=130000
 PACK_DETECTOR_URL=https://models.your-domain.org/detector
+AI_READS_ACROSS_SERVERS=2
 ```
+
+`GET <API URL>/health/reader` then answers 200 when the reader and helper answer with the access key, and 503 otherwise.
 
 Then redeploy the Edge Function. A pack photo takes about 30 to 90 seconds on a laptop GPU, and less on a server GPU.

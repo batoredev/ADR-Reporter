@@ -1,0 +1,29 @@
+# Kaggle version of deploy/model-server/Caddyfile. Plain HTTP on 127.0.0.1:8080 only: the Cloudflare Tunnel brings
+# HTTPS from outside, so nothing on the Kaggle machine is open to the internet.
+# Every request needs "Authorization: Bearer <MODEL_SERVER_TOKEN>". Only reading requests pass: Ollama's /api/chat,
+# /api/tags and /api/version, and the pack helper under /detector/. Ollama's admin requests are never reachable.
+{
+	admin off
+	auto_https off
+}
+http://:8080 {
+	bind 127.0.0.1
+	@authorized header Authorization "Bearer {$MODEL_SERVER_TOKEN}"
+	handle @authorized {
+		handle_path /detector/* {
+			reverse_proxy 127.0.0.1:11500
+		}
+		@reading path /api/chat /api/tags /api/version
+		handle @reading {
+			reverse_proxy 127.0.0.1:11434 {
+				flush_interval -1
+			}
+		}
+		handle {
+			respond 404
+		}
+	}
+	handle {
+		respond 401
+	}
+}

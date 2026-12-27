@@ -25,6 +25,8 @@ import { files, pages } from "@/lib/routes";
 import type { ReportChatView } from "@/server/workflow/report-chat";
 
 const signature = (files: File[]) => files.map((f) => `${f.name}:${f.size}:${f.lastModified}`).join("|");
+/** How long the page waits before asking again when the reader is busy with other pages. */
+const BUSY_PAUSE_MS = 10_000;
 
 export function ChatReportView() {
   const allowed = useRequireAccess(canReport);
@@ -131,17 +133,27 @@ function ChatSession({ id }: { id: string }) {
     ).length;
     if (!due) return;
     reading.current = true;
+    let busy = false;
+    let read = false;
     // Up to three pages are read at the same time; each request claims its own page.
     void Promise.all(
       Array.from({ length: Math.min(3, due) }, () =>
         actions.chatProcess(id).then((result) => {
           // The page stays in the queue and is tried again, so this is no lasting error either.
           if (mounted.current && !result.ok) setUpdateError(toolError(result.error));
+          if (result.ok && result.data.capped) busy = true;
+          if (result.ok && result.data.processed) read = true;
         }),
       ),
     ).finally(() => {
-      reading.current = false;
-      if (mounted.current) void refresh();
+      // The reader had no time for any of them: ask again after a pause. If one was read, go on with the next at once.
+      setTimeout(
+        () => {
+          reading.current = false;
+          if (mounted.current) void refresh();
+        },
+        busy && !read ? BUSY_PAUSE_MS : 0,
+      );
     });
   }, [data, id, refresh]);
 
