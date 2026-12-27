@@ -765,4 +765,47 @@ describe.skipIf(!hasTestDb)("a death that is not told beyond doubt", () => {
     await say(user, id, now, "No, the patient did not die");
     expect((await about(user, id)).outcome).toBe("");
   });
+
+  describe("taken back while something else is asked, with nothing read from the answer", () => {
+    const died = { outcome: "FATAL", criteria: ["DEATH"], date: "2026-12-14" };
+    async function dead() {
+      const { user, id } = await start(ALL_OPEN);
+      const view = await say(user, id, await getReportChat(user, id), "The patient died on 14/12/2026");
+      expect(await about(user, id)).toEqual(died);
+      expect(view.question?.field).not.toBe("died");
+      return { user, id, view };
+    }
+    it("is asked about, and the words are shown", async () => {
+      const { user, id, view } = await dead();
+      const after = await say(user, id, view, "Sorry, that was the patient in the next bed.");
+      expect(after.question?.field).toBe("died");
+      expect(after.question?.text).toMatch(/next bed.*Did the patient die\?/);
+      expect(reply(after)).toContain("still says that the patient died");
+      expect(await about(user, id)).toEqual(died);
+    });
+    it("stays recorded after a yes, and is asked about again only after another correction", async () => {
+      const { user, id, view } = await dead();
+      const asked = await say(user, id, view, "He is alive.");
+      let next = await say(user, id, asked, "YES");
+      expect(await about(user, id)).toEqual(died);
+      expect(next.question?.field).not.toBe("died");
+      for (const words of ["He was treated in the ICU.", "His son told us about the tablets.", "We do not know."]) {
+        next = await say(user, id, next, words);
+        expect(next.question?.field).not.toBe("died");
+      }
+      next = await say(user, id, next, "I checked with the ward, she is alive.");
+      expect(next.question?.field).toBe("died");
+      await say(user, id, next, "NO");
+      expect(await about(user, id)).toEqual({ outcome: "", criteria: [], date: "" });
+    });
+    it("is asked about again when nobody knew, and the reporter then hears more", async () => {
+      const { user, id, view } = await dead();
+      const asked = await say(user, id, view, "That was a mistake.");
+      const unknown = await say(user, id, asked, "Not known");
+      expect(unknown.question?.field).not.toBe("died");
+      const after = await say(user, id, unknown, "The ward called back: he is alive and at home.");
+      expect(after.question?.field).toBe("died");
+      expect(after.question?.text).toContain("ward called back");
+    });
+  });
 });

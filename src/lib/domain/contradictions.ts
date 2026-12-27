@@ -97,7 +97,8 @@ export function openContradictions(
   const diedClaim = open.filter((c) => saysDied(c) && c.id.startsWith(TYPED)).at(-1) ?? open.find(saysDied);
   if (outcome !== "FATAL" && !death && diedClaim)
     return contradiction("died", "outcome", quoted(diedClaim), outcomeSaid, "document");
-  const recoveredClaim = open.find(saysRecovered);
+  const recoveredClaim =
+    open.filter((c) => saysRecovered(c) && c.id.startsWith(TYPED)).at(-1) ?? open.find(saysRecovered);
   if (dead && recoveredClaim)
     return contradiction(
       "died",

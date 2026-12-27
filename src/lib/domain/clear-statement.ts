@@ -194,10 +194,10 @@ export const cannotTell = (content: string) =>
 // button, and no report can get a death nobody told.
 
 const DEATH_WORD =
-  /\b(?:died|dies|dead|deaths?|deceased|expired|pass(?:ed|es)\s+away|demised?|succumbed|fatal(?:ity)?|(?:is|was)\s+(?:now\s+)?no\s+more(?=\s*(?:$|[.,;!?]|now\b))|not\s+(?:be\s+)?(?:survive|saved|revived|resuscitated))\b/g;
+  /\b(?:died|dies|dead|deaths?|deceased|expired|pass(?:ed|es)\s+away|demised?|succumbed|fatal(?:ity)?|(?:is|was)\s+(?:now\s+)?no\s+more(?=\s*(?:$|[.,;!?]|now\b))|(?<!\b(?:photos?|pictures?|images?|files?|form|report|draft|answers?|documents?|pages?|details?)\s+(?:could|can|was|is|did)\s+)not\s+(?:be\s+)?(?:survive|saved|revived|resuscitated))\b/g;
 /** Other ways to tell of it. They only raise the question. ("DOA" is the date of admission on many papers here.) */
 const IN_OTHER_WORDS =
-  /\b(?:(?:did|could)\s+not\s+make\s+it|(?:we|have|had)\s+lost\s+(?:the|this|our)\s+(?:patient|pt|child|baby)|lost\s+(?:his|her|their|the)\s+life|breathed\s+(?:his|her)\s+last|heavenly\s+abode|rest\s+in\s+peace|(?:resuscitation|cpr)\s+(?:has\s+|was\s+)?(?:failed|unsuccessful|not\s+successful)|(?:patient|pt)\s+exp(?=\s*(?:$|[.,;]))|(?:no\s+longer|not)\s+(?:alive|with\s+us)|(?:not|unable\s+to|failed\s+to)\s+(?:save|revive|resuscitate)\s+(?:him|her|(?:(?:the|this|our)\s+)?(?:patient|pt|child|baby|life)|(?:his|her)\s+life)|(?<!\b(?:been|was|were|is|be)\s+)passed\s+on(?!\s+(?:the|an?|this|that|it|its|his|her|their|my|our|to|all|some|information|info|messages?|details?|reports?|news)\b)|(?:patient|pt|child|baby|man|woman|he|she)\s+(?:(?:has|had|was|since|also|then|later|suddenly|sadly|peacefully)\s+){0,3}passed(?=\s*(?:$|[.,;!]|(?:on|at)\s+\d|in\s+(?:the\s+)?(?:hospital|icu|ward|sleep|night|morning)|(?:yesterday|today|last|this|peacefully|early|during|due|after|within)\b))|(?:is|was)\s+no\s+more\s+(?:not\s+)?(?:due|because|after|since|following|despite|yesterday|today|and|(?:on|at)\s+\d{1,2})|rip|mortality|mortuary|morgue|post[\s-]?mortem|autopsy|funeral|cremat\w+|expried|expird|exipred|exprired|expierd|expred)\b/;
+  /\b(?:(?:did|could)\s+not\s+make\s+it|(?:we|have|had)\s+lost\s+(?:the|this|our)\s+(?:patient|pt|child|baby)(?!'|\s+(?:files?|records?|cards?|notes?|details?|papers?|prescriptions?)\b)|lost\s+(?:his|her|their|the)\s+life|breathed\s+(?:his|her)\s+last|heavenly\s+abode|rest\s+in\s+peace|(?:resuscitation|cpr)\s+(?:has\s+|was\s+)?(?:failed|unsuccessful|not\s+successful)|(?:patient|pt)\s+exp(?=\s*(?:$|[.,;]))|(?:no\s+longer|not)\s+(?:alive|with\s+us)|(?:not|unable\s+to|failed\s+to)\s+(?:save|revive|resuscitate)\s+(?:him|her|(?:(?:the|this|our)\s+)?(?:patient|pt|child|baby|life)|(?:his|her)\s+life)|(?<!\b(?:been|was|were|is|be)\s+)passed\s+on(?!\s+(?:the|an?|this|that|it|its|his|her|their|my|our|to|all|some|information|info|messages?|details?|reports?|news)\b)|(?:patient|pt|child|baby|man|woman|he|she)\s+(?:(?:has|had|was|since|also|then|later|suddenly|sadly|peacefully)\s+){0,3}passed(?=\s*(?:$|[.,;!]|(?:on|at)\s+\d|in\s+(?:the\s+)?(?:hospital|icu|ward|sleep|night|morning)|(?:yesterday|today|last|this|peacefully|early|during|due|after|within)\b))|(?:is|was)\s+no\s+more\s+(?:not\s+)?(?:due|because|after|since|following|despite|yesterday|today|and|(?:on|at)\s+\d{1,2})|rip|mortality|mortuary|morgue|post[\s-]?mortem|autopsy|funeral|cremat\w+|expried|expird|exipred|exprired|expierd|expred)\b/;
 /** "Did not die of the rash": then of something else, perhaps. */
 const DID_NOT_DIE = /\b(?:did|do|does|has|have|had)\s+not\s+(?:die[ds]?|expired?|pass(?:ed)?\s+away)\b/;
 /** "Died down", "dead skin", "risk of death", "a potentially fatal reaction": no death is told. */
@@ -385,8 +385,54 @@ const plain = (text: string) =>
   text
     .toLowerCase()
     .replace(/[‘’`´]/g, "'")
-    .replace(/\b(did|do|has|is|was|could|can|would)\s?n'?t\b/g, "$1 not")
+    .replace(/\b(did|do|has|is|was|could|can|would)\s?'?n'?t\b/g, "$1 not")
     .replace(/\b(he|she)'s\b/g, "$1 is");
+/** One slip away from a word for a death, and a word of its own. */
+const REAL_WORDS = new Set(
+  (
+    "did die dies diet dried dined dived diced dimed lied tied vied pied hied dyed deed died dced dxed bead beat dead deaf " +
+    "deal dealt dean deans dear dread dreads head lead mead read dad dea dyad diad deads debt decreased deceases " +
+    "deceased expires expire expired survive survives survived pass passes passed pasted parsed paused posses massed gassed"
+  ).split(" "),
+);
+const SLIPS_OF: [word: string, only?: RegExp][] = [
+  ["died"],
+  ["dead"],
+  ["deceased"],
+  ["expired"],
+  ["succumbed"],
+  ["passed"],
+  ["survive", /\bnot\s+(?:be\s+)?$/],
+  ["survived", /\bnot\s+$/],
+];
+/** One letter too many, too few or wrong, or two that changed places: "diied", "decesed", "expried". */
+function oneSlip(a: string, b: string): boolean {
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  const [x, y] = [a.slice(i), b.slice(i)];
+  return (
+    x.slice(1) === y.slice(1) ||
+    x.slice(1) === y ||
+    x === y.slice(1) ||
+    (x[0] === y[1] && x[1] === y[0] && x.slice(2) === y.slice(2))
+  );
+}
+/** With the words for a death as they are spelt: "passsed away", "he diied". It only ever raises the question. */
+const respelt = (text: string) =>
+  text
+    .replace(/\b(died|expired)(on|at|in|of|after|yesterday|today)\b/g, "$1 $2")
+    .replace(/\bpass?ed[\s-]*away\b/g, "passed away")
+    .replace(/\b(pa\w{1,5})\s+(a\s?w\w{0,3}|aaway|awayy)\b/g, (words, one: string, two: string) =>
+      (one === "past" || one === "passed" || oneSlip(one, "passed")) && (two === "away" || oneSlip(two, "away"))
+        ? "passed away"
+        : words,
+    )
+    .replace(/\b[a-z]{3,10}\b/g, (word, at: number) => {
+      if (REAL_WORDS.has(word)) return word;
+      const meant = SLIPS_OF.find(([right, only]) => oneSlip(word, right) && (!only || only.test(text.slice(0, at))));
+      return meant ? meant[0] : word;
+    });
 const sentencesOf = (text: string) =>
   text
     .trim()
@@ -404,6 +450,11 @@ export function deathIn(content: string, askedOf: AskedOf = null): DeathSaid | n
   if (certainDeath(content, askedOf)) return "YES";
   const asked = askedOf === "outcome" ? null : askedOf;
   const text = plain(content);
+  const said = deathInText(text, asked);
+  const meant = respelt(text);
+  return meant === text ? said : (deathInText(meant, asked) ?? said);
+}
+function deathInText(text: string, asked: AskedOf): DeathSaid | null {
   const said = new Set<DeathSaid>();
   for (const sentence of sentencesOf(text)) {
     const inWords = SAID_IN_WORDS.test(sentence) && !EXPIRY.test(sentence);
@@ -551,10 +602,77 @@ export function heldToDeathSaid<T extends Read>(
       updates: kept,
       unclear: { field: "outcome", value: "FATAL", quote },
     };
-  return {
-    updates: kept,
-    unclear: revived ? { field: "outcome", value: revived.value, quote } : null,
+  if (revived) return { updates: kept, unclear: { field: "outcome", value: revived.value, quote } };
+  return { updates: kept, unclear: dead ? deathTakenBack(content) : null };
+}
+
+/** What `unclear` holds when a recorded death may be wrong: no outcome of the form, and never filled in. */
+export const NOT_FATAL = "NOT_FATAL";
+const KIN = String.raw`(?:${RELATIVE}|neighbou?r|friend|room\s?mate|colleague)`;
+/** Alive, or not dead. Not "she was alive when she came in", "survived for two days". */
+const ALIVE_NOW = new RegExp(
+  [
+    String.raw`(?<!\b(?:not|no\s+longer|never)\s+)\balive\b(?!\s+(?:when|at\s+(?:that|the)|on\s+(?:arrival|admission)|till|until|for|then|before)\b)`,
+    String.raw`(?<!\bnot\s+(?:have\s+)?)\b(?:survived|surviving|did\s+survive)\b(?!\s+(?:for|only|till|until|just|\d|a\s+(?:few|day|week|month)|one|two|three)\b)`,
+    String.raw`\b(?:is|are)\s+(?:still\s+)?(?:living|breathing)\b|\b(?:not|never)\s+(?:actually\s+|really\s+)?(?:dead|deceased|died?|expired?|fatal|passed\s+away|pass\s+away)\b|\bnon[\s-]?fatal\b|\bno\s+(?:death|fatality)\b|\b(?:nobody|no\s+one)\s+(?:has\s+|have\s+)?(?:died|expired|passed)\b`,
+    // "The death is wrong", "I never said he died", "why does it say died?"
+    String.raw`(?<!\bdate\s+of\s+)\b(?:death|died|dead|fatal|expired)\s+(?:is|was)\s+(?:wrong|incorrect|a\s+mistake|not\s+(?:correct|right|true))\b|\b(?:not|never)\s+(?:say|said|mean|meant|write|wrote|tell|told|type|typed)\b.{0,30}\b(?:died|dead|death|expired|fatal)\b|\bwho\s+said\b|\b(?:typed|wrote|written|entered)\s+(?:died|dead|expired|death|fatal)\b|\bwhy\b[^?.]{0,30}\b(?:fatal|dead|died|death|expired)\b|\bexpired[\"”']?\s+(?:means|meant|is\s+about|refers|was\s+about)\b`,
+  ].join("|"),
+);
+/** "It was another patient", "I meant his father", "wrong patient". */
+const SOMEBODY_ELSE = new RegExp(
+  [
+    String.raw`(?<!\bno\s+)\b(?:an)?(?:other|different|wrong|previous|earlier)\s+(?:patient|pt|person|case|child|baby|man|woman|report|bed)\b`,
+    String.raw`\bnot\s+(?:(?:about|of|for|to)\s+)?(?:(?:the|this|our|my|that)\s+)?(?:same\s+)?(?:patient|pt|him|her)\b(?!\s+\w+(?:ed|ing)\b)|\b(?:somebody|someone)\s+else\b|\bmix(?:ed)?[\s-]?up\b`,
+    String.raw`\bi\s+(?:only\s+)?meant\b|\b(?:i|we)\s+(?:was|were|am)\s+(?:only\s+)?(?:talking|speaking|writing|thinking)\s+(?:about|of)\b|\bmix(?:ed)?\s+(?:\w+\s+){0,3}up\b|\b(?:was|is)\s+(?:for|about|of|from)\s+(?:the\s+)?bed\b(?!\s?sores?)|\bbelongs?\s+to\s+(?:bed|an?other|the\s+other)\b|\b(?:in|on|from)\s+the\s+(?:next|other|neighbou?ring)\s+(?:bed|room|ward)\b|\bi\s+am\s+the\s+patient\b`,
+    String.raw`\b(?:mean|meant|talking\s+(?:about|of)|spoke\s+(?:about|of)|(?:it|that|this|he|she)\s+(?:was|is)|(?:was|were|is)\s+(?:about|for|of)|refer\w*\s+to|belongs\s+to)\s+(?:(?:his|her|the|my|their|our|(?:the\s+)?patient's)\s+)?(?:\w+\s+)?${KIN}\b`,
+    String.raw`\b(?:deceased|one|expired|died|dead)\b[^.;!]{0,20}\b(?:is|was)\s+(?:(?:his|her|the|my|their|our|(?:the\s+)?patient's)\s+)?(?:\w+\s+)?${KIN}\b|\bwas\s+(?:the|a)\s+(?:man|woman|lady|boy|girl|one|patient)\s+(?:in|from|at|on)\b`,
+    String.raw`\b(?:it|that)\s+was\s+(?:not\s+)?[^.;!]{1,40}\b(?:who|that|which)\s+(?:had\s+|has\s+)?(?:died|expired|passed\s+away)\b`,
+  ].join("|"),
+);
+const A_PERSON = /\b(?:he|she|they|patient|pt|child|baby|boy|girl|man|woman|nobody)\b/;
+const TAKE_OUT =
+  /\b(?:ignore|forget|disregard)\b[^.;!]{0,40}\b(?:death|died|dead|fatal|outcome|it|that|this|entry|answer|statement|message|line|sentence|wrote|said|typed)\b|\b(?:entered|typed|recorded|marked|written|wrote|pressed|chose|selected|ticked|put|said)\b[^.;!]{0,40}\b(?:by\s+(?:mistake|accident|error)|wrongly|mistakenly|incorrectly|in\s+error)\b|\b(?:remove|delete|cancel|undo|erase|clear|withdraw|revert|take\s+(?:back|out|off))\b[^.;!]{0,40}\b(?:death|died|dead|fatal|outcome|it|that|this|entry|answer|statement)\b|\b(?:change|correct|edit)\b[^.;!]{0,30}\b(?:death|died|dead|fatal|outcome)\b|\btake\s+(?:that|it|this|the\s+\w+)\s+back\b|\b(?:fix|rectify|update)\b[^.;!]{0,30}\boutcome\b|\brectify(?=\s*(?:$|[.,;!]))|\b(?:change|correct|edit|fix|rectify|update)\s+(?:it|that|this|(?:my|the)\s+(?:last\s+|previous\s+)?(?:answer|reply|message|entry))(?=\s*(?:$|[.,;!]))/;
+const MISTAKEN =
+  /\b(?:wrong(?:ly)?|mistakes?|mistaken(?:ly)?|accidentally|incorrect(?:ly)?|correction|typo|not\s+(?:correct|true|right)|by\s+(?:accident|error)|misread|misunderst\w+|(?:typing|entry|an|my)\s+error|oops|false|ignore|disregard|not\s+what\s+(?:i|we)|(?:did|have)\s+not\s+(?:say|said|mean|meant|write|written|type|typed)\s+(?:that|this|it|so)|(?:that|it|this)\s+(?:did|has|had)\s+(?:not|never)\s+happen(?:ed)?)\b|^\s*(?:sorry,?\s+)?error\b|^\s*not\s+so\b/;
+/** "The wrong dose was given", "a mistake in the batch number": it is about something else. */
+const OF_SOMETHING_ELSE =
+  /\d|\b(?:dos(?:e|es|age|ing)|tab(?:let)?s?|cap(?:sule)?s?|strips?|batch|lot|expiry|brand|medicines?|medications?|drugs?|injections?|syrup|name|spell\w*|initials|age|weight|gender|sex|date|day|time|month|year|route|frequency|diagnosis|prescri\w+|photo|picture|over\s?dos\w+|chemist|pharmacist|pharmacy|nurse|doctor|dr|hospital|lab|laboratory)\b/;
+const WELL =
+  /(?<!\b(?:not|never|before|until|till|had)\s+(?:\w+\s+)?)\b(?:full\s+recovery|complete\s+recovery|recovery\s+in|(?:under|to|was|is)\s+recovery|(?:all|everything|everyone)\s+(?:is\s+)?(?:ok|okay|well|fine|good)|healthy\s+now|recovered(?!\s+from\b)|recovering|recovers|cured|discharged|(?:went|gone|sent|going)\s+home|(?:is|are)\s+(?:(?:now|doing|feeling|getting|much|quite|very|completely|perfectly|still)\s+){0,3}(?:fine|ok|okay|well|better|healthy|stable|good|improving|improved)|doing\s+(?:well|fine|ok|okay|good|better))\b/;
+/** What only the living do, now: "she is still admitted", "he is eating", "he is back home". Not "he was at home". */
+const LIVES_ON = new RegExp(
+  [
+    String.raw`\b(?:he|she|patient|pt|child|baby|boy|girl)(?:\s+(?:is|are)|'s)?\s+(?:(?:still|now|back|already|currently|also|again|much|quite)\s+){0,2}(?:admitted|(?:in|on)\s+(?:the\s+)?(?:wards?(?:\s+\d+)?|icu|hospital|ventilator|oxygen|dialysis|treatment)|under\s+(?:observation|treatment)|at\s+home|home|awake|conscious|responding|talking|speaking|eating|drinking|walking|sitting|breathing|sleeping|improving|recovering|fine|ok|okay|well|stable|better)\b(?=\s*(?:$|[.,;!]|(?:now|again|today|on|in|and|by|with|without|normal\w*|since|under)\b))`,
+    String.raw`(?:^\s*|\b(?:was|been|got|we|they|doctors?)\s+)(?:successfully\s+)?(?:revived|resuscitated|saved)\b(?!.*\b(?:then|but|again|arrested|later)\b)|(?<!\bno\s+)\brosc\b|\bcpr\s+(?:was\s+)?successful\b|\bpulse\s+(?:is|has\s+come)\s+back\b|\bvitals?\s+(?:signs?\s+)?(?:are\s+|is\s+|now\s+)*(?:normal|stable)\b|\bc[oa]me\s+back\s+(?:to\s+life|home)\b|\b(?:he|she|patient|pt)\s+(?:woke\s+up|walked\s+(?:out|home)|regained\s+\w+)\b|\b(?:he|she|patient|pt)\s+\w+(?:\s+\w+){0,3}\s+today\b|\b(?:spoke|speaking|talked)\s+(?:to|with)\s+(?:the\s+patient|him|her)\s+(?:today|yesterday|this|now|just)\b|\b(?:saw|met|visited|examined|called|phoned)\s+(?:the\s+patient|him|her)\s+(?:today|yesterday|this|now)\b|\bjust\s+(?:saw|met|visited|examined|spoke)\b|\bc[oa]me\s+(?:back\s+)?for\s+(?:a\s+|the\s+)?(?:follow|review|check)|\b(?:he|she|patient|pt)\s+(?:is|was)\s+here\b|\b(?:he|she|patient|pt)\s+called\s+me\b`,
+    String.raw`\b(?:he|she|patient|pt|child|baby|boy|girl)\s+(?:(?:made\s+it|pulled\s+through|came\s+through|got\s+well|lives)\b(?!\s+(?:to|only)\b)|(?:is|has|has\s+gone|went)\s+(?:(?:feeding|playing|coming|smiling|working|living|resting|cooperating)\b|(?:back\s+)?(?:to|at)\s+(?:work|school)\b|off\s+(?:the\s+)?(?:ventilator|oxygen)\b)|opened\s+(?:his|her)\s+eyes\b)|\bfeeding\s+well\b|\b(?:he|she|patient|pt)\s+left\s+(?:the\s+)?hospital\b(?!\s+against)|\bcondition\s+(?:is\s+|was\s+|has\s+)?(?:now\s+)?(?:stable|good|improved|improving|better)(?=\s*(?:$|[.,;!]|(?:now|and|today)\b))|^\s*(?:much\s+|now\s+)?(?:improved|improving|better)(?=\s*(?:$|[.,;!]|(?:now|today)\b))|^\s*(?:is\s+)?off\s+(?:the\s+)?(?:oxygen|ventilator)\b|\b(?:he|she|patient|pt)\s+(?:(?:is|was)\s+(?:back|(?:still\s+)?with\s+us)|has\s+returned\s+home|returned\s+home|(?:now\s+)?(?:talks|speaks|eats|walks|sits|smiles|feeds|breathes|responds)|(?:was\s+|has\s+)?(?:only|just)\s+(?:fainted|collapsed|unconscious|asleep|sleeping))\b|\bundo\b|^\s*(?:now\s+)?(?:conscious|awake|alert|eating|drinking|walking|talking|taking\s+(?:food|orally|oral)|on\s+(?:an?\s+)?(?:oral|normal|soft|liquid)\s+(?:diet|feeds?))\b|\b(?:shifted|moved|transferred)\s+(?:back\s+)?(?:from\s+(?:the\s+)?\w+\s+)?to\s+(?:the\s+)?(?:general\s+)?ward\b|\b(?:review|follow[\s-]?up)\s+(?:is\s+)?(?:on|next|tomorrow|planned|due|after)\b|^\s*(?:the\s+)?(?:reaction\s+)?(?:has\s+|was\s+|is\s+)?(?:completely\s+|fully\s+|now\s+)?(?:resolved|living)\b`,
+  ].join("|"),
+);
+/** "The rash has recovered", "her breathing is better" before the death: not the patient. */
+const OF_A_SYMPTOM =
+  /\b(?:rash(?:es)?|itch\w*|swelling|fever|pain|cough|vomiting|breathing|pulse|bp|pressure|saturation|spo2|skin|lesions?|blisters?|symptoms?|reaction|kidneys?|liver|platelets?|counts?|wounds?|eyes?|mouth)\s+(?:\w+\s+){0,3}(?:recover\w*|cured|fine|ok|okay|well|better|stable|good|improv\w*)\b/;
+/**
+ * Beside a report that says the patient died: words that may take it back, whatever was asked. "He is alive", "it was
+ * another patient", "please remove the death", "that was incorrect". They change nothing; the reporter is asked again.
+ */
+export function deathTakenBack(content: string): UnclearStatement | null {
+  const parts = sentencesOf(content.trim());
+  const takesBack = (part: string) => {
+    const text = plain(part);
+    if (SOMEBODY_ELSE.test(text) || TAKE_OUT.test(text)) return true;
+    // "Not expired", "the tablet was not expired": that is the date on the pack.
+    if (/\bnot\s+expired?\b/.test(text) && !A_PERSON.test(text)) return false;
+    const said = deathIn(part);
+    if (said === "NO" || ALIVE_NOW.test(text) || /\bno\s+deaths\b/.test(text)) return true;
+    if (said === "YES" || said === "DOUBT") return false;
+    if (MISTAKEN.test(text) && !OF_SOMETHING_ELSE.test(text)) return true;
+    return LIVES_ON.test(text) || (WELL.test(text) && !OF_A_SYMPTOM.test(text));
   };
+  const part = parts.find(takesBack);
+  if (!part) return null;
+  // "That was incorrect. She has recovered." is quoted as a whole when it is short.
+  const words = content.trim().length <= 160 ? content.trim() : part;
+  return { field: "outcome", value: NOT_FATAL, quote: words.length > 160 ? `${words.slice(0, 157).trim()}…` : words };
 }
 /** The other reasons it was serious, or null when death was the only one. */
 export function withoutDeath(criteria: string): string | null {

@@ -123,6 +123,7 @@ import {
   deathIn,
   deathTold,
   heldToDeathSaid,
+  NOT_FATAL,
   rightStatement,
   tellsDeath,
   type UnclearStatement,
@@ -5237,13 +5238,15 @@ async function takeAnswer(
       updates = checked.updates;
       const waiting = openContradictions(data.values, data.state)[0]?.topic === "died";
       // "Not known", and later "The ward called: the patient expired": that is new, and asked about again.
-      const news = question?.field !== "died" && checked.unclear?.value === "FATAL" && !cannotTell(body.content);
+      const news = question?.field !== "died" && checked.unclear !== null && !cannotTell(body.content);
       if (!waiting || news) unclear = checked.unclear;
       if (unclear)
         askBack.push(
           unclear.value === "FATAL"
             ? "Not recorded as a death, because the answer does not say so for certain."
-            : "Not recorded, because the report says that the patient died.",
+            : unclear.value === NOT_FATAL
+              ? "Nothing is changed yet: the report still says that the patient died."
+              : "Not recorded, because the report says that the patient died.",
         );
     }
     if (!unknown) updates = withDeathTold(updates, isOption ? null : deathTold(body.content, askedOf));
