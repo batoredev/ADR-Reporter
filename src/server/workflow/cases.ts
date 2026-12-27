@@ -243,6 +243,13 @@ export async function caseContradictions(client: Tx, caseId: string, values: Cas
   return openContradictions(values, chat && chatState(chat.state));
 }
 
+/**
+ * An answer or a photo that is recorded and could not be added to the report, though the report may be sent in after
+ * several failed tries. Nobody has compared it with the report, and it may say that the patient died.
+ */
+const NOT_ADDED =
+  "Something the reporter said in the chat or photographed could not be added to this report, so an important detail may be missing.";
+
 const mayStayUnknown = (m: Contradiction) => m.from === "document" && m.topic !== "died";
 
 /**
@@ -251,7 +258,8 @@ const mayStayUnknown = (m: Contradiction) => m.from === "document" && m.topic !=
  * The report stays under review until then, and can be escalated. When nobody can find out whether the reaction was
  * serious, the reviewer may acknowledge an issue on that field as unavailable, with a reason: the paper's statement then
  * stays unconfirmed, on record. That counts for the version it was given for, and never for two answers in the report
- * itself: those can always be corrected.
+ * itself: those can always be corrected. Without something the reporter said, the report cannot be judged at all: it is
+ * added when the reporter opens the returned report.
  */
 export async function contradictionsBeforeApproval(
   client: Tx,
@@ -280,13 +288,19 @@ export async function contradictionsBeforeApproval(
       open = openContradictions(values, state);
     }
   }
-  return open.map((m) => {
+  const contradictions = open.map((m) => {
     if (m.from === "report") return `${m.message} Return the report to have it corrected.`;
     const settle = `${m.message} Return the report, so that the reporter can say which is right.`;
     return mayStayUnknown(m)
       ? `${settle} If nobody can find out, raise an issue on “${fieldLabel(m.path)}” and close it as “Information genuinely unavailable”, with the reason.`
       : `${settle} It cannot be approved before that.`;
   });
+  return state?.unfilled === undefined
+    ? contradictions
+    : [
+        `${NOT_ADDED} Return the report: when the reporter opens it, the app tries again. It cannot be approved before that.`,
+        ...contradictions,
+      ];
 }
 
 /**
@@ -449,6 +463,8 @@ export async function submitCase(
     const open = await caseContradictions(tx, c.id, values);
     // The report's own contradictions are among the warnings already.
     const inDocuments = open.filter((m) => m.from === "document");
+    const chat = await tx.reportChat.findUnique({ where: { caseId: c.id }, select: { state: true } });
+    const notAdded = chatState(chat?.state).unfilled !== undefined;
 
     const resubmission = c.status === "RETURNED";
     const versionNo = c.currentVersion + 1;
@@ -502,7 +518,7 @@ export async function submitCase(
           versionNo,
           lockVersion: input.lockVersion,
           declaration: true,
-          warnings: [...check.warnings, ...inDocuments].map((w) => w.message),
+          warnings: [...[...check.warnings, ...inDocuments].map((w) => w.message), ...(notAdded ? [NOT_ADDED] : [])],
           autoFilledConfirmed: confirmed,
           learningExamples: learned,
         },
