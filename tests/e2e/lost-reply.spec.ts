@@ -224,7 +224,7 @@ test("a report whose submission got no reply opens as submitted when the button 
   await saved(page);
   await page.getByRole("button", { name: "Review and submit" }).click();
   await page.waitForURL(/\/reports\/submit\?id=/);
-  await page.getByRole("checkbox", { name: /confirm it is accurate/ }).check();
+  await page.getByRole("radio", { name: "The patient is alive" }).check();
   const lost = await replyLost(page, /\/submit$/);
   await page.getByRole("button", { name: "Submit for institutional review" }).click();
   await expect.poll(lost).toBe(1);

@@ -2,6 +2,7 @@
 // show a refusal (for example "Already taken up by ...") instead of failing.
 import type { ActionResult } from "@/lib/action-result";
 import type { CaseFormValues } from "@/lib/domain/case-form";
+import type { PatientState } from "@/lib/domain/patient-state";
 import type { SaveResult } from "@/server/workflow/cases";
 import type { ExtractionView } from "@/server/workflow/extraction";
 import type { ConsistencyResult, NarrativeDraft } from "@/server/workflow/ai-assist";
@@ -44,8 +45,10 @@ export const actions = {
   saveDraft: (caseId: string, lockVersion: number, values: CaseFormValues, save: { id: string; attempt: number }) =>
     result(apiSend<SaveResult>("PUT", `/cases/${id(caseId)}/draft`, { lockVersion, values, save })),
   draftVersion: (caseId: string) => result(apiGet<{ lockVersion: number }>(`/cases/${id(caseId)}/edit`)),
-  submit: (caseId: string, input: { lockVersion: number; declaration: boolean; responseNote: string }) =>
-    post<{ versionNo: number }>(`/cases/${id(caseId)}/submit`, input),
+  submit: (
+    caseId: string,
+    input: { lockVersion: number; declaration: boolean; patient: PatientState; responseNote: string },
+  ) => post<{ versionNo: number }>(`/cases/${id(caseId)}/submit`, input),
   escalate: (caseId: string, note: string) => post<{ id: string }>(`/cases/${id(caseId)}/escalate`, { note }),
   startChat: (caseId: string) => post(`/cases/${id(caseId)}/chat/start`),
   chat: (caseId: string) => result(apiGet<ReportChatView>(`/cases/${id(caseId)}/chat`)),

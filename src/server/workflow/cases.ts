@@ -14,6 +14,7 @@ import { changedPaths, fieldLabel } from "@/lib/domain/case-fields";
 import { assessCompleteness, type Finding } from "@/lib/domain/completeness";
 import { claimsAbout, openContradictions, type Contradiction } from "@/lib/domain/contradictions";
 import { PAGE_MESSAGES } from "@/lib/domain/page-messages";
+import { notAsReported, type PatientState } from "@/lib/domain/patient-state";
 import { patientInitialsMatch } from "@/lib/domain/extraction-quality";
 import { chatState, FILL_TRIES } from "@/lib/domain/report-chat";
 import { canReport } from "@/lib/domain/access";
@@ -255,6 +256,10 @@ export async function caseStatements(client: Tx, caseId: string) {
 const NOT_ADDED =
   "Something the reporter said in the chat or photographed could not be added to this report, so an important detail may be missing.";
 
+/** Whoever sent the report said so. A reviewer cannot settle it, and no report is approved while it is open. */
+const DEATH_UNKNOWN =
+  "The reporter does not know whether the patient is alive. Return the report, so that the reporter can find out and say so. It cannot be approved before that.";
+
 const mayStayUnknown = (m: Contradiction) => m.from === "document" && m.topic !== "died";
 
 /**
@@ -300,6 +305,13 @@ export async function contradictionsBeforeApproval(
       ? `${settle} If nobody can find out, raise an issue on “${fieldLabel(m.path)}” and close it as “Information genuinely unavailable”, with the reason.`
       : `${settle} It cannot be approved before that.`;
   });
+  const sent = await client.auditLog.findFirst({
+    where: { caseId: c.id, action: { in: ["CASE_SUBMITTED", "CASE_RESUBMITTED"] } },
+    orderBy: { createdAt: "desc" },
+    select: { details: true },
+  });
+  if ((sent?.details as { patient?: PatientState } | null | undefined)?.patient === "UNKNOWN")
+    contradictions.unshift(DEATH_UNKNOWN);
   return state?.unfilled === undefined
     ? contradictions
     : [
@@ -437,7 +449,7 @@ export async function photosBlockingSubmit(client: Tx, caseId: string): Promise<
 export async function submitCase(
   user: CurrentUser,
   caseId: string,
-  input: { lockVersion: number; declaration: boolean; responseNote?: string },
+  input: { lockVersion: number; declaration: boolean; patient?: PatientState; responseNote?: string },
 ) {
   if (!input.declaration) throw new WorkflowError("Please confirm the declaration before submitting.");
   return db.$transaction(async (tx) => {
@@ -464,6 +476,8 @@ export async function submitCase(
     const photos = await photosBlockingSubmit(tx, c.id);
     if (photos.length)
       throw new WorkflowError(`Before submitting: ${photos.map((m) => m.message).join("; ")}.`, "CONFLICT");
+    const other = input.patient && notAsReported(values, input.patient);
+    if (other) throw new WorkflowError(other);
 
     const open = await caseContradictions(tx, c.id, values);
     // The report's own contradictions are among the warnings already.
@@ -478,7 +492,7 @@ export async function submitCase(
       where: { id: c.id },
       data: {
         status: resubmission ? "RESUBMITTED" : "SUBMITTED",
-        ...(open.length ? { isPotentiallySerious: true } : {}),
+        ...(open.length || input.patient === "UNKNOWN" ? { isPotentiallySerious: true } : {}),
         firstSubmittedAt: c.firstSubmittedAt ?? now,
         lastSubmittedAt: now,
         currentVersion: versionNo,
@@ -523,6 +537,7 @@ export async function submitCase(
           versionNo,
           lockVersion: input.lockVersion,
           declaration: true,
+          patient: input.patient,
           warnings: [...[...check.warnings, ...inDocuments].map((w) => w.message), ...(notAdded ? [NOT_ADDED] : [])],
           autoFilledConfirmed: confirmed,
           learningExamples: learned,

@@ -1,10 +1,12 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { actions } from "@/lib/api/actions";
+import { PATIENT_STATE_LABELS, type PatientState } from "@/lib/domain/patient-state";
 import { pages } from "@/lib/routes";
 
 export function SubmitForm({
@@ -20,16 +22,17 @@ export function SubmitForm({
   autoFilled?: number;
 }) {
   const router = useRouter();
-  const [confirmed, setConfirmed] = useState(false);
+  const [patient, setPatient] = useState<PatientState | null>(null);
   const [responseNote, setResponseNote] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!patient) return;
     setPending(true);
     setError(null);
-    const result = await actions.submit(caseId, { lockVersion, declaration: confirmed, responseNote });
+    const result = await actions.submit(caseId, { lockVersion, declaration: true, patient, responseNote });
     if (!result.ok) {
       setError(result.error);
       setPending(false);
@@ -55,29 +58,43 @@ export function SubmitForm({
           />
         </div>
       ) : null}
-      <label className="flex gap-2 text-[13px]">
-        <input
-          type="checkbox"
-          className="mt-0.5 size-4 shrink-0 accent-primary"
-          checked={confirmed}
-          onChange={(e) => setConfirmed(e.target.checked)}
-        />
-        <span>
-          I have reviewed this report{autoFilled ? ", including the details filled in from documents and answers," : ""}{" "}
-          and confirm it is accurate to the best of my knowledge and contains no invented information. Submitting it is
-          not an admission that the medicine caused the reaction.
-        </span>
-      </label>
+      <fieldset className="space-y-1">
+        <legend className="text-sm font-medium">How was the patient when you last heard?</legend>
+        {Object.entries(PATIENT_STATE_LABELS).map(([value, label]) => (
+          <label key={value} className="flex min-h-9 items-center gap-2 text-sm">
+            <input
+              type="radio"
+              name="patient"
+              className="size-4 shrink-0 accent-primary"
+              checked={patient === value}
+              onChange={() => {
+                setPatient(value as PatientState);
+                setError(null);
+              }}
+            />
+            {label}
+          </label>
+        ))}
+      </fieldset>
+      <p className="text-[13px]">
+        By submitting, I confirm that I have reviewed this report
+        {autoFilled ? ", including the details filled in from documents and answers," : ""} and that it is accurate to
+        the best of my knowledge and contains no invented information. Submitting it is not an admission that the
+        medicine caused the reaction.
+      </p>
       <p className="text-xs text-muted-foreground">
         Submitting sends the report to the institutional review pool. It does not send anything to PvPI. Signing in is
         not a signature; the printed form has a space for a handwritten one.
       </p>
       {error ? (
         <p className="text-sm text-destructive" role="alert">
-          {error}
+          {error}{" "}
+          <Link href={pages.caseEdit(caseId)} className="underline underline-offset-2">
+            Open the report
+          </Link>
         </p>
       ) : null}
-      <Button type="submit" className="w-full" disabled={!confirmed || pending}>
+      <Button type="submit" className="w-full" disabled={!patient || pending}>
         <Send aria-hidden /> {resubmission ? "Resubmit for review" : "Submit for institutional review"}
       </Button>
     </form>

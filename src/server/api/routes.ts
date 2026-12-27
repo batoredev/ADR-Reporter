@@ -38,6 +38,7 @@ import {
   skipChatDocument,
   writeDescription,
 } from "@/server/workflow/report-chat";
+import { isPatientState } from "@/lib/domain/patient-state";
 import { UPLOAD_LIMITS } from "@/lib/domain/report-chat";
 import {
   limitedFormData,
@@ -168,9 +169,13 @@ export const routes: Route[] = [
     auth: true,
     handler: async ({ user, params, request }) => {
       const body = await readJson(request);
+      const { patient } = body;
+      if (!isPatientState(patient))
+        throw new WorkflowError("Please say whether the patient is alive before submitting.");
       return submitCase(user, params.id, {
         lockVersion: Number(body.lockVersion),
         declaration: body.declaration === true,
+        patient,
         responseNote: text(body, "responseNote"),
       });
     },
