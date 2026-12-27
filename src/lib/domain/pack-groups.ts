@@ -139,7 +139,7 @@ const makerWords = (maker: string) =>
  * Two makers that are not one written in two ways ("Cipla", "CIPLA LTD."; "Mfd. by Akums for Mankind Pharma" names
  * Mankind too). A name that says nothing ("Pvt. Ltd.") contradicts nothing.
  */
-function otherMaker(a: string, b: string) {
+export function otherMaker(a: string, b: string) {
   const same = (x: string, y: string) => x === y || (Math.min(x.length, y.length) >= 5 && slipDistance(x, y) <= 1);
   const [few, many] = [makerWords(a), makerWords(b)].sort((x, y) => x.length - y.length);
   return !few.every((x) => many.some((y) => same(x, y)));

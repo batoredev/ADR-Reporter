@@ -104,6 +104,7 @@ import {
   mergeDuplicateRows,
   sameWording,
   oneApart,
+  otherMaker,
   packCode,
   packsLeft,
   packsNamed,
@@ -707,11 +708,11 @@ async function loadChatContext(user: CurrentUser, caseId: string, client: Client
     const key = joinedKey(`${base}${PRODUCT}${name.trim().toLowerCase()}`);
     return key === base ? null : { key, of: entry, added };
   };
-  type PackRead = { name: string; composition?: string; unclear: boolean; batch: string };
+  type PackRead = { name: string; composition?: string; unclear: boolean; batch: string; maker: string };
   const packRead = (output: ChatExtraction, index: number): PackRead => {
     const composition = compositionOf(output, index) ?? undefined;
     const unclear = unclearComposition(output, index);
-    const { name, batchLot } = output.medications[index];
+    const { name, batchLot, manufacturer } = output.medications[index];
     const batch = packCode(batchLot.value ?? "");
     // "001" and "B12" may be on the packs of two medicines.
     return {
@@ -719,26 +720,32 @@ async function loadChatContext(user: CurrentUser, caseId: string, client: Client
       composition,
       unclear,
       batch: batch.length > 4 && /\d/.test(batch) ? batch : "",
+      maker: manufacturer.value ?? "",
     };
   };
   const packsRead = readings
     .filter(({ output }) => isPack(output))
     .flatMap(({ output }) => output.medications.map((_, index) => packRead(output, index)))
     .filter((p) => p.name);
+  const sameBatch = (a: PackRead, b: PackRead) => Boolean(a.batch) && a.batch === b.batch;
+  /** Photos that may show two sides of one pack: of this name, and not from two companies. */
+  const maybeOnePack = (a: PackRead, b: PackRead) =>
+    sameWording(a.name, b.name) && !(a.maker && b.maker && otherMaker(a.maker, b.maker));
   /** What the label of a pack says is in it. The front may show only the brand, and another photo the rest. */
   const labelsOf = (pack: PackRead) =>
     pack.composition
       ? [pack.composition]
       : packsRead.flatMap((p) => {
-          if (sameWording(p.name, pack.name)) return p.composition ? [p.composition] : [];
-          return pack.batch && p.batch === pack.batch ? [p.composition ?? p.name] : [];
+          if (sameWording(p.name, pack.name))
+            return p.composition && (sameBatch(p, pack) || maybeOnePack(p, pack)) ? [p.composition] : [];
+          return sameBatch(p, pack) ? [p.composition ?? p.name] : [];
         });
   /** What is in a pack as far as a photo shows it clearly; nothing when it may be one of two. */
   const contentsOf = (pack: PackRead): string | undefined => {
     if (pack.composition) return pack.unclear ? undefined : pack.composition;
     const clear = packsRead.flatMap((p) => (p.composition && !p.unclear ? [{ ...p, contents: p.composition }] : []));
-    const ofBatch = clear.filter((p) => pack.batch && p.batch === pack.batch);
-    const [first, ...more] = ofBatch.length ? ofBatch : clear.filter((p) => sameWording(p.name, pack.name));
+    const ofBatch = clear.filter((p) => sameBatch(p, pack));
+    const [first, ...more] = ofBatch.length ? ofBatch : clear.filter((p) => maybeOnePack(p, pack));
     return more.some((p) => differentIngredients(first.contents, p.contents)) ? undefined : first?.contents;
   };
   /** Two packs whose labels name different ingredients: two medicines, also under one brand name. */
@@ -2712,7 +2719,11 @@ async function applyFacts(
     // Of the photos of one pack, the one that shows the composition clearly.
     const isClear = (r: MedicineReading) => Number(!data.unsureCompositions.has(r));
     const onPacks = shown.filter((r) => r.pack).sort((a, b) => inChosen(b) - inChosen(a) || isClear(b) - isClear(a));
-    const composition = (onPacks.find((r) => r.composition) ?? shown.find((r) => r.composition))?.composition;
+    // Not what only another company's pack shows: nobody has seen it on this one.
+    const makers = [chosen?.manufacturer, ...(chosen?.otherManufacturers ?? [])].filter((m) => m !== undefined);
+    const ofAnother = (r: MedicineReading) =>
+      !inChosen(r) && r.manufacturer && makers.length > 0 && makers.every((m) => otherMaker(m, r.manufacturer!));
+    const composition = [...onPacks, ...shown].find((r) => r.composition && !ofAnother(r))?.composition;
     const onPack = brandOnPacks(shown, chosen);
     const clearly = shown.some((r) => r.pack && r.name === onPack.brand && !r.uncertain);
     const brand = clearly || !prescribed.length ? onPack.brand : undefined;
@@ -2764,6 +2775,12 @@ async function applyFacts(
         !prescribed && !answers.length && state.made?.includes(row.id ?? "")
           ? ofKey.flatMap((r) => (r.name && sameWording(r.name, row.name) ? (clearName(r, ofKey) ?? []) : []))[0]
           : undefined;
+      // Named by the app with an ingredient that, as is known now, only another company's pack shows.
+      const before = state.medicines[key];
+      const without =
+        !prescribed && !answers.length && before?.composition && before.name === row.name && !record?.composition
+          ? (before.typed ?? before.brand ?? chosen?.name)
+          : undefined;
       const printedOn = (photos: MedicineReading[]) =>
         photos.flatMap((r) => [
           ...(r.name && !r.uncertain ? [r.name] : []),
@@ -2781,7 +2798,7 @@ async function applyFacts(
         ].reduce(withPrintedStrength, name);
       const fromSources = reportName({
         prescribed,
-        written: product && !prescribed && !ofProduct(row.name) ? product : (misread ?? row.name),
+        written: product && !prescribed && !ofProduct(row.name) ? product : (misread ?? without ?? row.name),
         // The name the reporter typed takes the place of the one that could not be read.
         brand: typed || !ofProduct(record?.brand ?? "") ? undefined : agreeing(prescribed, record?.brand),
         composition: agreeing(prescribed, record?.composition),
@@ -2853,11 +2870,13 @@ async function applyFacts(
           value: named,
           message: typed
             ? "Named as in your answer."
-            : !prescribed
-              ? "Brand and composition read from the pack photos; the photos of one pack are entered once."
-              : named === prescribed
-                ? "Named as on the prescription."
-                : "Named as on the prescription, with the details from the pack photos; each medicine is entered once.",
+            : without
+              ? "The ingredient is only on another company's pack, so it was left out of this name."
+              : !prescribed
+                ? "Brand and composition read from the pack photos; the photos of one pack are entered once."
+                : named === prescribed
+                  ? "Named as on the prescription."
+                  : "Named as on the prescription, with the details from the pack photos; each medicine is entered once.",
         },
         location: { list, index },
         field: "name",
