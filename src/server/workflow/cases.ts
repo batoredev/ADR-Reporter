@@ -463,13 +463,13 @@ export async function submitCase(
         select: { details: true },
       });
       const done = sent?.details as
-        { versionNo?: number; lockVersion?: number; patient?: PatientState } | null | undefined;
+        { versionNo?: number; lockVersion?: number; patient?: PatientState; noteId?: string } | null | undefined;
       if (done?.versionNo && done.lockVersion === input.lockVersion) {
-        const notes = await tx.reviewComment.findMany({
-          where: { caseId, versionNo: done.versionNo, authorId: user.id, kind: "NOTE" },
-          select: { body: true },
-        });
-        const sameNote = note ? notes.some((n) => n.body === note) : !notes.length;
+        // The note itself, not a comment that the reporter wrote on the sent report later.
+        const saved = done.noteId
+          ? await tx.reviewComment.findUnique({ where: { id: done.noteId }, select: { body: true } })
+          : null;
+        const sameNote = (saved?.body ?? "") === note;
         if (done.patient === input.patient && sameNote) return { versionNo: done.versionNo, caseNumber: c.caseNumber };
         // Another answer or note was not stored: saying "sent" would hide that.
         const stored =
@@ -540,11 +540,12 @@ export async function submitCase(
         createdById: user.id,
       },
     });
-    if (note) {
-      await tx.reviewComment.create({
-        data: { caseId: c.id, versionNo, authorId: user.id, kind: "NOTE", body: note },
-      });
-    }
+    const noted = note
+      ? await tx.reviewComment.create({
+          data: { caseId: c.id, versionNo, authorId: user.id, kind: "NOTE", body: note },
+          select: { id: true },
+        })
+      : null;
     await writeAudit(
       {
         institutionId: user.institutionId,
@@ -556,6 +557,7 @@ export async function submitCase(
           lockVersion: input.lockVersion,
           declaration: true,
           patient: input.patient,
+          ...(noted ? { noteId: noted.id } : {}),
           warnings: [...[...check.warnings, ...inDocuments].map((w) => w.message), ...(notAdded ? [NOT_ADDED] : [])],
           autoFilledConfirmed: confirmed,
           learningExamples: learned,

@@ -9,7 +9,14 @@ import { db } from "@/server/db";
 import { getCaseDetails } from "@/server/workflow/case-details";
 import { createDraft, loadCase, saveDraft } from "@/server/workflow/cases";
 import { getReportChat, sendReportChatMessage } from "@/server/workflow/report-chat";
-import { approveCase, claimCase, recordChecklistItem, resumeReview, returnCase } from "@/server/workflow/review";
+import {
+  addComment,
+  approveCase,
+  claimCase,
+  recordChecklistItem,
+  resumeReview,
+  returnCase,
+} from "@/server/workflow/review";
 import { form } from "../fixtures/form";
 import { hasTestDb, userFor } from "./helpers";
 
@@ -230,6 +237,19 @@ describe.skipIf(!hasTestDb)("whether the patient is alive, said when the report 
         /another note/,
       );
     });
+
+    it.each([undefined, "Seen on the ward."])(
+      "a comment written after the report was sent is not taken for the note sent with it (%s)",
+      async (responseNote) => {
+        const id = await draft();
+        const page = await lockOf(id);
+        const sent = await send(id, { patient: "ALIVE", responseNote }, page);
+        const comment = "The relatives called again.";
+        await addComment(reporter, id, { kind: "NOTE", body: comment });
+        expect(await send(id, { patient: "ALIVE", responseNote }, page)).toEqual(sent);
+        await expect(send(id, { patient: "ALIVE", responseNote: comment }, page)).rejects.toThrow(/another note/);
+      },
+    );
 
     it("a very long note is still known again", async () => {
       const id = await draft();
