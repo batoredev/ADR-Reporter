@@ -343,8 +343,12 @@ const emptyState = (): ChatState => ({
 
 /** The question which medicine is suspected. */
 export const SUSPECT_QUESTION = `${entityKey("medicine", "")}.name`;
-/** Kept with the questions put aside: this medicine was said not to be the suspected one, and is not offered again. */
-export const notSuspected = (medicine: string) => `${medicine}.suspected`;
+/**
+ * Kept with the questions put aside: this medicine, or this one of the products on its packs, was said not to be the
+ * suspected one, and is not offered again.
+ */
+export const notSuspected = (medicine: string, product?: string) =>
+  `${medicine}.suspected${product ? `:${product}` : ""}`;
 
 /** What the documents say about a medicine that the form has no field for, used to ask with context. */
 export interface MedicineHint {
@@ -1275,6 +1279,18 @@ export function unplacedMedicines(values: CaseFormValues, state: ChatState, fact
 }
 
 /**
+ * What a medicine is offered as: every product on its packs when the photos show several ("Velpran 40" and "Zorvix 40",
+ * with the same contents) and nobody has said which was taken. One tap then says the medicine and the pack.
+ */
+export function productsOffered(state: ChatState, key: string): string[] {
+  const record = state.medicines[key];
+  const packs = (record?.packs ?? []).filter((p) => p.product);
+  const said = [record?.typed, record?.prescribed].filter((name) => name !== undefined);
+  const names = packsNamed(packs, said).map((p) => medicineDisplayName(p.product!));
+  return new Set(names).size > 1 ? [...new Set(names)] : [];
+}
+
+/**
  * Moves an existing medicine row to the list its new role needs, keeping the shared details. False when that list is
  * full: the row stays where it is.
  */
@@ -1831,7 +1847,12 @@ export interface TakenChoice {
   /** The open pairs that this question settles. */
   pairs: string[];
   /** The one written first, then the packs, each by a name of its own. */
-  offered: { key: string; name: string }[];
+  offered: {
+    key: string;
+    name: string;
+    /** One of several products on the packs of this medicine: choosing it says which pack was taken too. */
+    product?: string;
+  }[];
 }
 export function takenChoice(state: ChatState, pair: string): TakenChoice | null {
   const source = state.pairs[pair]?.source;
@@ -1841,22 +1862,34 @@ export function takenChoice(state: ChatState, pair: string): TakenChoice | null 
     const other = state.pairs[key];
     return !other.answer && other.source === source && key.split("|")[0] === written;
   });
-  const offered = [
+  const offered: TakenChoice["offered"] = [
     { key: written, name: state.pairs[pair].a },
-    ...pairs.map((key) => ({ key: key.slice(written.length + 1), name: state.pairs[key].b })),
+    ...pairs.flatMap((id) => {
+      const key = id.slice(written.length + 1);
+      const products = productsOffered(state, key);
+      return products.length
+        ? products.map((product) => ({ key, name: product, product }))
+        : [{ key, name: state.pairs[id].b }];
+    }),
   ];
   const alike = (name: string) => offered.filter((o) => o.name.toLowerCase() === name.toLowerCase()).length > 1;
   return {
     pairs,
-    offered: offered.map(({ key, name }, i) => {
-      const batch = state.medicines[key]?.packs[0]?.batch;
+    offered: offered.map(({ key, name, product }, i) => {
+      const batch = packsOffered(state, { key, product })[0]?.batch;
       return {
         key,
+        ...(product ? { product } : {}),
         name: !alike(name) ? name : `${name} (${i && batch ? `batch ${batch}` : i ? `pack ${i}` : "as written"})`,
       };
     }),
   };
 }
+/** The packs on the photos that a choice stands for. */
+export const packsOffered = (state: ChatState, { key, product }: { key: string; product?: string }): MedicinePack[] =>
+  (state.medicines[key]?.packs ?? []).filter(
+    (p) => !product || (p.product !== undefined && medicineDisplayName(p.product) === product),
+  );
 /** "The prescription says "A", the pack "B". Which one did the patient take?" */
 function takenQuestion(state: ChatState, { pairs, offered }: TakenChoice): ChatQuestion {
   const quoted = (names: { name: string }[]) =>
@@ -2066,7 +2099,11 @@ export function openQuestions(
   // recorded as suspected without asking (see applyFacts); the question returns only when there is a real choice,
   // including when more medicines turn up after one was taken as suspected for being the only one.
   const named = <T extends { name: string }>(rows: T[]) => rows.filter((r) => r.name.trim());
-  const open = unplacedMedicines(values, state, facts).map((m) => m.name);
+  const offeredAs = (key: string | undefined, name: string) => {
+    const products = key ? productsOffered(state, key).filter((product) => !asked(notSuspected(key, product))) : [];
+    return products.length ? products : [name];
+  };
+  const open = unplacedMedicines(values, state, facts).flatMap((m) => offeredAs(m.key, m.name));
   const inferredRow = state.inferredSuspect
     ? rowFor(values, state, { entity: "medicine", entityKey: state.inferredSuspect, entityName: "" })
     : null;
@@ -2077,11 +2114,11 @@ export function openQuestions(
     entityKey("medicine", row.name),
     ...Object.keys(state.entities).filter((key) => state.entities[key].rowId === row.id),
   ];
-  const ruledOut = (row: { id?: string; name: string }) => keysOf(row).map(notSuspected).some(asked);
+  const ruledOut = (row: { id?: string; name: string }) => keysOf(row).some((key) => asked(notSuspected(key)));
   if (!statedSuspects.length && (!inferredName || open.length)) {
     // Medicines whose role is still open; if none, the other medicines already in the report.
     const candidates = [
-      ...(inferredName ? [inferredName] : []),
+      ...(inferredName ? offeredAs(state.inferredSuspect, inferredName) : []),
       ...(open.length
         ? open
         : named(values.concomitantProducts)
@@ -2139,12 +2176,15 @@ export function openQuestions(
   };
   // Photos of two packs of one medicine: only the reporter knows which one the patient took from.
   type Suspected = CaseFormValues["suspectedMedicines"][number];
-  const packsToChoose = (m: Suspected) => {
+  type OtherMedicine = CaseFormValues["concomitantProducts"][number];
+  const packsToChoose = (m: Suspected | OtherMedicine) => {
     const record = recordOf(state, m);
+    // The form has no batch and no expiry date for another medicine.
+    const { batchLot, expiryDate } = "batchLot" in m ? m : { batchLot: "", expiryDate: { value: "" } };
     const held = (p: MedicinePack) =>
-      m.batchLot
-        ? [p.batch, p.alternative].includes(m.batchLot)
-        : !m.expiryDate.value || expiriesOf(p).some((d) => sameExpiry(d, m.expiryDate.value));
+      batchLot
+        ? [p.batch, p.alternative].includes(batchLot)
+        : !expiryDate.value || expiriesOf(p).some((d) => sameExpiry(d, expiryDate.value));
     const answered = (field: string) =>
       factsAbout(m, field)
         .flatMap((f) => (f.messageId ? [f.value] : []))
@@ -2159,8 +2199,8 @@ export function openQuestions(
     return packs.length > 1 && packs.some(held) ? packs : [];
   };
   const choosesPack = (m: Suspected) => packsToChoose(m).length > 1;
-  const namesProducts = (m: Suspected) => packsToChoose(m).some((p) => p.product);
-  const askWhichPack = (m: Suspected) => {
+  const namesProducts = (m: Suspected | OtherMedicine) => packsToChoose(m).some((p) => p.product);
+  const askWhichPack = (m: Suspected | OtherMedicine) => {
     const packs = packsToChoose(m);
     const { options, fills } = packChoices(packs);
     askAbout(
@@ -2176,6 +2216,8 @@ export function openQuestions(
   };
   // Packs of two products ("Dolo 500", "Dolo 650"): the other questions call the medicine by its name.
   for (const m of askedAbout) if (namesProducts(m)) askWhichPack(m);
+  // Of another medicine only its name is at stake: two packs of one product are not asked about.
+  for (const m of named(values.concomitantProducts)) if (namesProducts(m)) askWhichPack(m);
 
   // 4a. A pack photographed without its name, which nothing links to a medicine. Asked before the details, which it gives.
   const inReport = [...named(values.suspectedMedicines), ...named(values.concomitantProducts)].map((m) => m.name);
@@ -2649,7 +2691,12 @@ export function leaveQuestion(state: ChatState, question: ChatQuestion) {
 
 /** Records "not known" for a question: never asked again, and marked Unknown on the form where the form allows it. */
 export function deferQuestion(values: CaseFormValues, state: ChatState, question: ChatQuestion) {
-  if (question.field === "taken") return leaveQuestion(state, question);
+  if (question.field === "taken") {
+    // Nobody knows which product it was: so not which of the packs with several products either.
+    for (const { key, product } of takenChoice(state, question.entityKey)?.offered ?? [])
+      if (product && !state.deferred.includes(`${key}.pack`)) state.deferred.push(`${key}.pack`);
+    return leaveQuestion(state, question);
+  }
   if (!state.deferred.includes(question.key)) state.deferred.push(question.key);
   if (question.kind === "owner") {
     if (state.owners[question.entityKey]) state.owners[question.entityKey].answer = OWNER_UNKNOWN;

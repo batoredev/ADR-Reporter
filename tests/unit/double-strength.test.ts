@@ -50,3 +50,23 @@ describe("a name with its contents in brackets", () => {
     ["Velcrate 300 (Sodium Valproate 200 mg + Valproic Acid 87 mg)", "Velcrate 500", true],
   ])("counts the parts of a combination once: %s / %s", (a, b, differ) => both(a, b, differ));
 });
+
+describe("the two numbers of a combination the other way round", () => {
+  it.each([
+    ["Zorvix 5/40", "Zorvix 40/5", true],
+    ["Zorvix 5/10 tablet", "Zorvix 10/5", true],
+    ["Zorvix 5 mg/40 mg", "Zorvix 40/5 mg", true],
+    ["Zorvix 5/40", "Zorvix 40/5 (Telmisartan 40 mg + Amlodipine 5 mg)", true],
+    ["Zorvix 40/5", "Zorvix 40/5 (Telmisartan 40 mg + Amlodipine 5 mg)", false],
+    ["Zorvix 40/5", "Zorvix 40 mg/5 mg tablet", false],
+    ["Zorvix 5/40 (Amlodipine 5 mg + Telmisartan 40 mg)", "Zorvix 40/5 (Telmisartan 40 mg + Amlodipine 5 mg)", false],
+    ["Telmisartan 40 mg + Amlodipine 5 mg", "Zorvix 5/40", false],
+    ["Zorvix 5/40 (Telmisartan 5 mg + Amlodipine 40 mg)", "Zorvix 40/5 (Telmisartan 40 mg + Amlodipine 5 mg)", true],
+    ["Zorvix 40/40", "Zorvix 40/40 tablet", false],
+    ["Zorvix syrup 250 mg/5 ml", "Zorvix syrup 250 mg/5 ml", false],
+    ["Human Mixtard 30/70", "Human Mixtard 70/30", false],
+  ])("may be another product, unless both say what each number is of: %s / %s", (a, b, differ) => {
+    expect(strengthDifference(a, b)).toBe(differ);
+    expect(strengthDifference(b, a)).toBe(differ);
+  });
+});

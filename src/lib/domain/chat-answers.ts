@@ -556,7 +556,7 @@ const DESCRIBING = new RegExp(
     "strips?|packs?|packets?|box(?:es)?|bottles?|tubes?|foils?|sachets?|vials?|left|right|top|bottom|middle|side|photo|picture",
     "fever|pain|ache|headache|cough|cold|infection|allergy|rash|itching|vomiting|diarrh?oea|acidity|gas|sugar|diabetes|bp",
     "pressure|stomach|throat|ears?|eyes?|skin|heart|sleep(?:ing)?|doctor|hospital|chemist|pharmacy|shop",
-    "morning|evening|night|noon|daily|days?|weeks?|yesterday|today|once|twice",
+    "morning|evening|night|noon|daily|days?|weeks?|months?|years?|yesterday|today|once|twice",
   ].join("|")})$`,
   "i",
 );
@@ -569,11 +569,20 @@ export const describesOnly = (text: string) =>
 // "The white tablet from the ward": words of a description, unless a medicine is named in it.
 const TELLING = /(?<![a-z-])(?:from|that|who|whose|his|her|my|our|their|some|bought|brought|kept|lying)(?![a-z-])/i;
 
+// How old the patient is, before a name or alone: "40 yrs old, Zorvix 10", "aged 40", "she is 7 months".
+const AGE_LEAD =
+  /^(?:(?:he|she|patient|pt)(?:\s+is|['’]s)?\s+)?(?:aged?(?:\s+is)?[\s:=-]*\d{1,3}(?!\d|\.\d)(?:\s*(?:yo|yrs?|years?|months?|mths?|weeks?|days?)(?![a-z]))?|\d{1,3}\s*-?\s*(?:yo|yrs?|years?|months?|mths?|weeks?|days?)(?![a-z]))(?:[\s-]*old(?![a-z])|\s+of\s+age(?![a-z]))?(?:[\s,;/]*(?:male|female|boy|girl|man|woman|m|f)(?![a-z]))?[\s,;.:]*(?:and\s+)?/i;
+/** "For 3 days", "10 days ago": how long, or when, and no name. */
+const DURATION_ONLY =
+  /^(?:(?:for|about|around|after|over|nearly|almost|only|just|the|last|past)\s+)*(?:\d+|an?|one|two|three|four|five|six|seven|ten)\s*-?\s*(?:hours?|hrs?|days?|weeks?|months?|years?)(?:\s+(?:ago|now|back|only))?[\s.!]*$/i;
+
 /** The medicine's name as typed, without the words around it, or null when the words give no name. */
 export function nameTyped(content: string): string | null {
+  if (DURATION_ONLY.test(content.trim())) return null;
   const name = content
     .trim()
     .replace(NAME_LEAD, "")
+    .replace(AGE_LEAD, "")
     .replace(/[\s.!]+$/, "");
   if (NOT_A_NAME.test(name) || DATE_IN_NAME.test(name) || name.split(/\s+/).length > 8) return null;
   if (onlyIllness(name)) return null;

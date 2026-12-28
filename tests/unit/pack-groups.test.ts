@@ -777,14 +777,33 @@ describe("two fronts without a number, where only the contents tell the strength
     expect(products(numbered, front("Telmisartan Tablets IP 40 mg"))).toHaveLength(2);
     expect(products(numbered, front("Telmisartan Tablets IP 20 mg"))).toEqual([]);
   });
+  it.each(["Quelmar B12", "Quelmar Q10 Plus", "Quelmar D3", "Quelmar 3 Plus"])(
+    "are two products when the number on both is no strength: %s",
+    (name) => {
+      const [ten, twenty] = [10, 20].map((n) => shows({ name, composition: `Felicin Tablets ${n} mg` }));
+      expect(products(ten, twenty)).toHaveLength(2);
+      expect(products(twenty, ten)).toHaveLength(2);
+      expect(products(ten, shows({ name, composition: "Felicin 10 mg" }))).toEqual([]);
+    },
+  );
   it.each<[string, MedicineReading[]]>([
     ["the same contents", [front("Telmisartan Tablets IP 20 mg"), front("Telmisartan 20 mg")]],
+    [
+      "one number on both fronts that one label says, and the weight of the salt on the other",
+      [
+        shows({ name: "Quelcal 500", composition: "Calcium 500 mg" }),
+        shows({ name: "Quelcal 500", composition: "Calcium 1250 mg" }),
+      ],
+    ],
     ["contents hard to read", [front("Telmisartan 20 mg"), front("Telmisartan 40 mg", { compositionUncertain: true })]],
     [
       "one batch number: one of them was read wrongly",
       [front("Telmisartan 20 mg", { batch: "VDX00417" }), front("Telmisartan 40 mg", { batch: "VDX00417" })],
     ],
-    ["only a part of the contents", [front("Telmisartan 40 mg"), front("Telmisartan 40 mg + Amlodipine 5 mg")]],
+    [
+      "a part of the contents without its amount",
+      [front("Telmisartan and Amlodipine Tablets IP"), front("Telmisartan 40 mg + Amlodipine 5 mg")],
+    ],
     ["no amount on one side", [front("Telmisartan 40 mg"), front("Telmisartan Tablets IP")]],
     [
       "a number on both fronts, which decides",
@@ -794,4 +813,38 @@ describe("two fronts without a number, where only the contents tell the strength
       ],
     ],
   ])("are one product with %s", (_, readings) => expect(products(...readings)).toEqual([]));
+});
+
+describe("two fronts of one medicine that may be two products", () => {
+  const products = (...readings: MedicineReading[]) => groupPacks(readings).flatMap((p) => p.product ?? []);
+  const label = "Telmisartan Tablets IP 40 mg";
+  const both = (a: Partial<MedicineReading>, b: Partial<MedicineReading>) => {
+    const [x, y] = [a, b].map((r) => shows({ composition: label, ...r }));
+    expect(products(y, x)).toHaveLength(products(x, y).length);
+    return products(x, y);
+  };
+  it("are two brands with the same contents, also when no list has them", () => {
+    expect(both({ name: "Velpran 40" }, { name: "Zorvix 40" })).toEqual(["Velpran 40", "Zorvix 40"]);
+    expect(both({ name: "Velpran" }, { name: "Zorvix" })).toEqual(["Velpran", "Zorvix"]);
+    expect(both({ name: "Telma 40" }, { name: "Zorvix 40" })).toEqual(["Telma 40", "Zorvix 40"]);
+  });
+  it.each<[string, Partial<MedicineReading>, Partial<MedicineReading>]>([
+    ["the ingredient on the other side", { name: "Zorvix 40" }, { name: "Telmisartan 40 mg" }],
+    ["the brand read with a slip", { name: "Zorvix 40" }, { name: "Zorvlx 40" }],
+    ["the brand in two words", { name: "NidraTone 40" }, { name: "Nidra Tone 40" }],
+    ["a word before the brand", { name: "New Zorvix 40" }, { name: "Zorvix 40" }],
+    ["the maker read as the name", { name: "Zorvix 40" }, { name: "Northcross", manufacturer: "Northcross Labs" }],
+    ["a name that was hard to read", { name: "Zorvix 40" }, { name: "Velpran 40", uncertain: true }],
+    ["one batch number", { name: "Zorvix 40", batch: "VDX00417" }, { name: "Velpran 40", batch: "VDX00417" }],
+  ])("are one product with %s", (_, a, b) => expect(both(a, b)).toEqual([]));
+  it("are two products when one label has an ingredient more", () => {
+    const two = "Felicin 40 mg + Samtide 5 mg";
+    const three = `${two} + Norpide 10 mg`;
+    expect(both({ name: "Zorvix", composition: two }, { name: "Zorvix", composition: three })).toEqual([
+      `Zorvix (${two})`,
+      `Zorvix (${three})`,
+    ]);
+    const unsure = { name: "Zorvix", composition: three, compositionUncertain: true };
+    expect(both({ name: "Zorvix", composition: two }, unsure)).toEqual([]);
+  });
 });

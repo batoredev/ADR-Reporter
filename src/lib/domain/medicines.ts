@@ -420,7 +420,7 @@ export function medicineKey(name: string): string {
 export type MedicineMatch = "SAME" | "TYPO" | "SIMILAR" | "DIFFERENT";
 
 /** The first word of a name that is not a dosage form. */
-const headOf = (name: string) => {
+export const headOf = (name: string) => {
   const all = words(name);
   return all.find((_, i) => !isFormAt(all, i)) ?? "";
 };
@@ -617,12 +617,12 @@ const sizeless = (name: string) => {
 /** Every strength in a name: "Dolo650", "1 g", "500 mg + 62.5 mg", "60K", "12 lakh units". */
 function amountsOf(name: string): Amount[] {
   const text = sizeless(name)
-    // "15's", "10 x 15", "half a tablet", "1-0-1" and "per 5 ml" are no strength; nor is the number of "B12".
+    // "15's", "10 x 15", "half a tablet", "1-0-1" and "per 5 ml" are no strength; nor is the number of "B12" or "Q10".
     .replace(/\d+\s*(?:'s\b|x\s*\d+|doses?|pieces|pcs)/g, " ")
     .replace(/\b[13]\s*\/\s*[24]\s*(?=tab|cap)/g, " ")
     .replace(/\d+(?:\s*-\s*\d+){2,}/g, " ")
     .replace(/(?:\/|\bper\b)\s*\d*(?:\.\d+)?\s*(?:ml|g|dose|puff|spray)\b/g, " ")
-    .replace(/(?<![a-z])[bdk]-?\d{1,2}(?![\d.])/g, " ")
+    .replace(/(?<![a-z])[bdkq]-?\d{1,2}(?![\d.])/g, " ")
     // How much liquid there is: "Duolin 2.5 ml", a bottle of 60 ml.
     .replace(/\d+(?:\.\d+)?\s*ml(?![a-z])/g, " ");
   return [
@@ -724,13 +724,33 @@ function strengthDiffers(a: string, b: string): boolean | undefined {
 }
 
 /**
+ * "Zorvix 5/40" and "Zorvix 40/5", without a word on which number is of which ingredient. Most are one product written
+ * the other way round, but 5/10 and 10/5 of some combinations are two, and nothing here tells which.
+ */
+function turnedRound(a: string, b: string): boolean {
+  const [x, y] = [a, b].map((name) => TWO_NUMBERS.exec(name.toLowerCase())?.slice(1).map(Number));
+  return Boolean(x && y && !nearly(x[0], x[1]) && nearly(x[0], y[1]) && nearly(x[1], y[0]) && !samePart(a, b));
+}
+const TWO_NUMBERS =
+  /(?<![\d./])(\d+(?:\.\d+)?)\s*(?:mg|mcg)?\s*\/\s*(\d+(?:\.\d+)?)\s*(?:mg|mcg)?(?![\d./%a-z]|\s*(?:ml|gm?|l|iu|puffs?|doses?|sprays?|drops?)\b)/;
+/** The parts of a combination, each with its amounts. */
+const partsOf = (name: string) =>
+  name.split(PART_JOIN).map((part) => ({ key: medicineKey(part), amounts: amountsOf(part) }));
+/** Both say in their contents how much of one ingredient is in them, and it is as much in each. */
+const samePart = (a: string, b: string) => {
+  const [p, q] = [a, b].map((name) => partsOf(name.slice(name.indexOf("(") + 1)).filter((part) => part.amounts.length));
+  const same = (x: (typeof p)[number], y: (typeof p)[number]) =>
+    x.key === y.key && x.amounts.some((n) => y.amounts.some((m) => agree(n, m)));
+  return p.length > 1 && q.length > 1 && p.some((part) => q.some((other) => same(part, other)));
+};
+/**
  * Whether an ingredient of two combinations has another amount in each: "amoxicillin 500 mg + clavulanate 125 mg" and
  * "amoxicillin 125 mg + clavulanate 500 mg". What one of them does not say is no difference, and one amount after all
  * the ingredients ("amoxicillin + clavulanate 625 mg") is their total.
  */
 function partsDiffer(a: string, b: string): boolean {
   const [p, q] = [a, b].map((name) => {
-    const parts = name.split(PART_JOIN).map((part) => ({ key: medicineKey(part), amounts: amountsOf(part) }));
+    const parts = partsOf(name);
     return parts.length > 1 && parts.slice(0, -1).some((part) => part.amounts.length) ? parts : [];
   });
   return p.some(({ key, amounts }) => {
@@ -772,8 +792,25 @@ export function strengthDifference(a: string, b: string): boolean {
   if (partsDiffer(a, b)) return true;
   const [mix, other] = [mixOf(a), mixOf(b)];
   if (mix && other) return shareNone(mix.shares, other.shares) || amountsDiffer(mix.rest, other.rest);
-  return amountsDiffer(a, b);
+  return turnedRound(a, b) || amountsDiffer(a, b);
 }
+/** Two labels that both say how much of everything is in it, and one names an ingredient more than the other. */
+export function moreInside(a: string, b: string): boolean {
+  const [few, many] = [a, b].map(partsOf).sort((p, q) => p.length - q.length);
+  return (
+    few.length < many.length &&
+    [...few, ...many].every((part) => part.key && part.amounts.some((m) => m.unit)) &&
+    few.every((part) => many.some((other) => other.key === part.key))
+  );
+}
+/** Whether the number on a front is its strength: one of these labels says that amount, or it is the total of one. */
+export const numberIsStrength = (front: string, labels: string[]) =>
+  amountsOf(front).some((m) =>
+    labels.some((label) => {
+      const inside = amountsOf(label).filter((x) => x.unit);
+      return inside.some((x) => agree(m, x)) || (inside.length > 1 && isTotal(m.amount, total(inside), front));
+    }),
+  );
 /** A liquid of which only the volume is given. */
 const isBottle = (name: string) => /\d\s*ml(?![a-z])/i.test(name);
 /** An amount that is of the whole, as for a tablet: not per volume, no percentage and no liquid. */
@@ -1234,6 +1271,18 @@ const NOT_MEDICINES = new Set(
     "antiplatelet antidepressant antidepressants antipsychotic antipsychotics antiretroviral antispasmodic antiseptic " +
     "analgesic analgesics sedative sedatives diuretic diuretics laxative laxatives bronchodilator bronchodilators " +
     "bisphosphonate bisphosphonates vaccine vaccines hormone hormones hormonal topical systemic oral iron difficile " +
+    // Of time, place and speech: "today 650 mg", "yesterday potassium 600 mg"
+    "above across afternoon against almost alone along already although always among anyone away because become began " +
+    "begin below besides best better between beyond bought breakfast brought came cannot care case change chemist " +
+    "clear close common complete course current date dinner doubt down earlier either else enough entire even ever " +
+    "except fast feel felt fifth find form found fourth fresh friend further general girl gives gone good hard health " +
+    "heavy help here home hour however inside instead keep kept kind know known late later least left light little " +
+    "longer look lunch made main make market maybe meal meals mean medical middle moderate month myself name near " +
+    "never none noon number often open others outside part past people perhaps person pills place please possible " +
+    "present quite rather ready recent relative report rest right room seen self side sister sixth someone sometimes " +
+    "soon standard strong sudden sure tell think though through throughout time times today together told tomorrow " +
+    "tonight towards wait wake week well went whether within without word work wrong year yesterday young your " +
+    "brother daughter dentist surgeon student staff unclear loose spare triple alternate repeat additional separate " +
     // "Conjunctival injection" is a red eye
     "conjunctival scleral episcleral ciliary circumcorneal lipo acute chronic routine quick treat exceeds"
   ).split(" "),
@@ -1334,6 +1383,9 @@ const PARTNERS = new Set(
     "picosulfate picosulphate dinitrate mononitrate"
   ).split(" "),
 );
+/** A blood level of a salt, written without a unit: "sodium 130", "potassium 5.9". No strength is written so. */
+const isSaltLevel = (salt: string, n: number) => (salt === "sodium" ? n >= 100 && n <= 180 : n < 10);
+const SALT_MEASURED = /^[^\S\n]*(?:levels?|low|high|normal|raised|was|is|of)\b/i;
 /** Words for a release type, strength or variant, kept in the name: "Glycomet SR 500", "Augmentin Duo", "Olmezest Beta". */
 const MODIFIERS = new Set(
   "sr er xr cr mr xl la ds dt md ir forte plus duo advance gold trio spas beta clav kit".split(" "),
@@ -1534,6 +1586,19 @@ function mentionsIn(text: string, named: string[] = []): { quote: string; at: nu
     for (; last > i; last--) if (phraseKey(words(text.slice(tokens[i].start, tokens[last].end)))) return last - i + 1;
     return 0;
   };
+  /**
+   * Whether the word at i is the salt of the name before it ("Diclofenac sodium 50 mg"). Sodium and potassium also start
+   * a medicine of their own ("sodium valproate", "potassium chloride"), or are a test result ("sodium 130").
+   */
+  const isSaltAt = (i: number) => {
+    const { lower } = tokens[i];
+    if (!SALTS.has(lower) || !BASES.has(lower)) return SALTS.has(lower);
+    if (BASES.has(tokens[i - 1]?.lower)) return false;
+    if (!follows(i)) return true;
+    const next = tokens[i + 1].lower;
+    if (PARTNERS.has(next) || LISTED.has(next) || SALT_MEASURED.test(rest(i))) return false;
+    return !isNumber(i + 1) || strengthAt(i + 1) > 0 || !isSaltLevel(lower, Number(next));
+  };
   /** The medicine name at i: the tokens it takes, whether it is a listed one, and whether it needs no form or strength. */
   const nameAt = (i: number): { size: number; listed: boolean; alone: boolean } | null => {
     const token = tokens[i];
@@ -1581,7 +1646,7 @@ function mentionsIn(text: string, named: string[] = []): { quote: string; at: nu
         size++;
     }
     // "Metoprolol succinate", "Folic acid"
-    while (follows(i + size - 1) && SALTS.has(tokens[i + size].lower) && !BASES.has(tokens[i + size].lower)) size++;
+    while (follows(i + size - 1) && isSaltAt(i + size)) size++;
     return { size, listed, alone };
   };
   /** The end of a listed combination that starts at i: "Amoxicillin + Clavulanate", "Paracetamol/Tramadol". */

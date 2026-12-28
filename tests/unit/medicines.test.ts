@@ -1601,3 +1601,52 @@ describe("granules inside a capsule or tablet", () => {
     ["Protein powder with a scoop", "powder"],
   ])("are not its form: %s", (text, form) => expect(dosageForm(text)).toBe(form));
 });
+
+describe("a salt after the name of a medicine", () => {
+  const found = (text: string) => findMedicineMentions(text).map((m) => m.quote);
+
+  it.each([
+    "Diclofenac sodium 50 mg",
+    "Diclofenac potassium 50 mg",
+    "Losartan potassium 50 mg tablet",
+    "Pantoprazole sodium 40",
+    "Felicin sodium 10 mg",
+    "Felicin potassium 10 mg",
+    "Metformin hydrochloride 500 mg",
+    "Sodium valproate 200 mg",
+    "Potassium chloride 600 mg",
+  ])("belongs to it, and is no medicine of its own: %s", (text) => {
+    expect(found(text)).toEqual([text]);
+  });
+
+  it.each([
+    ["Diclofenac sodium valproate 200 mg", ["Diclofenac", "sodium valproate 200 mg"]],
+    ["Telmisartan potassium chloride 600 mg", ["Telmisartan", "potassium chloride 600 mg"]],
+    ["Amoxicillin 500 mg, potassium citrate 5 mg", ["Amoxicillin 500 mg", "potassium citrate 5 mg"]],
+  ])("starts the next medicine when that is its name: %s", (text, names) => {
+    expect(found(text)).toEqual(names);
+  });
+
+  it.each([
+    ["Telmisartan sodium 130", ["Telmisartan"]],
+    ["Telmisartan sodium 128 mmol/l", ["Telmisartan"]],
+    ["Telmisartan potassium 5.9", ["Telmisartan"]],
+    ["Telmisartan potassium 6", ["Telmisartan"]],
+    ["Telmisartan potassium 5.9 mEq/L", ["Telmisartan"]],
+  ])("is a test result beside a number that only a test gives: %s", (text, names) => {
+    expect(found(text)).toEqual(names);
+  });
+
+  it.each(
+    "took with then daily given also extra patient received high yesterday today later because brother iron".split(" "),
+  )("does not make a medicine of an ordinary word before it: %s", (word) => {
+    expect(found(`${word} potassium 600 mg`)).toEqual(["potassium 600 mg"]);
+  });
+
+  it.each(["today 650 mg", "his brother 500 mg", "later 40 mg", "above 10 mg", "because 500 mg was too much"])(
+    "nor of an ordinary word with an amount: %s",
+    (text) => {
+      expect(found(text)).toEqual([]);
+    },
+  );
+});

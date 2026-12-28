@@ -269,6 +269,7 @@ describe.skipIf(!hasTestDb)("the sides of one box, photographed one by one", () 
     const BATCH_A: Photo = ["pack", { batchLot: "VDX-00417", expiryDate: "2028-04" }];
     const BATCH_B: Photo = ["pack", { batchLot: "NRP-22391", expiryDate: "2027-11" }];
     const [IS_A, IS_B] = [`${A} | VDX-00417 | 2028-04 | Vedanta Labs`, `${B} | NRP-22391 | 2027-11 | Norvane Pharma`];
+    const itsBox = (text: string) => (/VDX-00417|Vedanta/.test(text) ? A : B);
     /** The suspected medicine as the report has it, and which packs the reporter was asked about on the way there. */
     async function suspected(name: string, photos: Photo[], owner?: string | ((text: string) => string)) {
       const { user, id } = await start();
@@ -303,17 +304,18 @@ describe.skipIf(!hasTestDb)("the sides of one box, photographed one by one", () 
     it.each<[string, Photo[]]>([
       ["one box after the other", [FRONT_A, BATCH_A, BATCH_B, FRONT_B]],
       ["with the makers", [FRONT_A, MAKER_A, BATCH_A, BATCH_B, MAKER_B, FRONT_B]],
-    ])("another batch number starts another box: %s", async (_, photos) => {
+      ["both fronts first", [FRONT_A, FRONT_B, MAKER_A, BATCH_A, MAKER_B, BATCH_B]],
+      ["one whole box after the other", [FRONT_A, MAKER_A, BATCH_A, FRONT_B, MAKER_B, BATCH_B]],
+    ])("one answer settles both batches, and one both makers: %s", async (_, photos) => {
       const makers = photos.length > 4;
       const [a, b] = [IS_A, IS_B].map((all) => (makers ? all : all.replace(/[^|]+$/, " ")));
-      expect(await suspected(A, photos)).toEqual({ asked: [], first: a });
-      expect(await suspected(B, photos)).toEqual({ asked: [], first: b });
-    });
-
-    it("between two boxes they are not given to the next one, and one answer settles them", async () => {
-      const photos = [FRONT_A, MAKER_A, BATCH_A, FRONT_B, MAKER_B, BATCH_B];
-      expect(await suspected(A, photos, A)).toEqual({ asked: ["VDX-00417"], first: IS_A });
-      expect(await suspected(B, photos, A)).toEqual({ asked: ["VDX-00417"], first: IS_B });
+      // Behind both fronts nothing but the reporter tells whose the first batch is either.
+      const first = photos[1] === FRONT_B ? ["NRP-22391", "VDX-00417"] : ["NRP-22391"];
+      const asked = makers ? [...first, "Norvane Pharma"] : first;
+      // Nobody says whose they are: none of them is in the report.
+      expect((await suspected(A, photos)).first).toBe(`${A} |  |  | `);
+      expect(await suspected(A, photos, itsBox)).toEqual({ asked, first: a });
+      expect(await suspected(B, photos, itsBox)).toEqual({ asked, first: b });
     });
 
     it("between two boxes they are not given to the one before, when they are the next one's", async () => {
@@ -359,8 +361,9 @@ describe.skipIf(!hasTestDb)("the sides of one box, photographed one by one", () 
       const PAPER_2: Photo = ["prescription", { name: "Dolo 650", frequency: "SOS" }];
       const photos = [FRONT_B, BATCH_B, BATCH_A, MAKER_A, PAPER_2, FRONT_A];
       // Nobody says whose they are: they stay out, and are not taken for the first box's.
-      expect((await suspected(B, photos)).first).toBe(`${B} | NRP-22391 | 2027-11 | `);
-      expect((await suspected(A, photos, A)).first).toBe(IS_A);
+      expect((await suspected(B, photos)).first).toBe(`${B} |  |  | `);
+      expect((await suspected(B, photos, itsBox)).first).toBe(`${B} | NRP-22391 | 2027-11 | `);
+      expect((await suspected(A, photos, itsBox)).first).toBe(IS_A);
     });
 
     it.each<[string, Photo[]]>([
@@ -426,5 +429,326 @@ describe.skipIf(!hasTestDb)("the sides of one box, photographed one by one", () 
     const [first, ...others] = await report(user, id);
     expect(first).toMatch(/^Nidrapan DSR.* \| VDX-00417 \| 2028-04 \| Vedanta Labs$/i);
     expect(others).toEqual([OTHER.name]);
+  });
+
+  describe("when another box on the photos has no batch yet", () => {
+    const A: Photo = ["pack", { name: "Velpran 40", composition: "Telmisartan Tablets IP 40 mg" }];
+    const B: Photo = ["pack", { name: "Nuvix 10", composition: "Amlodipine Tablets IP 10 mg" }];
+    const BACK_A: Photo = ["pack", { batchLot: "KTR-20518", expiryDate: "2029-04" }];
+    const BACK_B: Photo = ["pack", { batchLot: "MWE-77341", expiryDate: "2028-09" }];
+    const ofA = "Velpran 40 (Telmisartan Tablets IP 40 mg) | KTR-20518 | 2029-04 | ";
+    const ofB = "Nuvix 10 (Amlodipine Tablets IP 10 mg) | MWE-77341 | 2028-09 | ";
+    /** Answers "which medicine is this photo of" by the batch it shows, and gives how often that was asked. */
+    async function answerOwners(user: User, id: string, first: View) {
+      let [view, asked] = [first, 0];
+      for (; view.question?.kind === "owner" && asked < 5; asked++) {
+        const name = view.question.text.includes("MWE-77341") ? "Nuvix" : "Velpran";
+        view = await say(
+          user,
+          id,
+          view,
+          Object.keys(view.question.options!).find((o) => o.startsWith(name))!,
+        );
+      }
+      return asked;
+    }
+
+    it.each<[string, Photo, RegExp]>([
+      ["the batch", BACK_A, /KTR-20518/],
+      ["the maker", ["pack", { manufacturer: "Northcross Labs" }], /Northcross/],
+    ])(
+      "asks of which box a side is that is added after an answer: %s",
+      async (_, late, shown) => {
+        const { user, id } = await start();
+        const view = await show(user, id, A, B);
+        await say(
+          user,
+          id,
+          view,
+          Object.keys(view.question!.options!).find((o) => o.startsWith("Nuvix"))!,
+        );
+        const after = await show(user, id, late);
+        expect((await report(user, id)).join("\n")).not.toMatch(shown);
+        expect(after.question?.kind).toBe("owner");
+        expect(after.question?.text).toMatch(shown);
+      },
+      60_000,
+    );
+
+    it.each<[string, Photo[], number]>([
+      ["both fronts, then both backs", [A, B, BACK_A, BACK_B], 2],
+      ["both fronts, then the backs the other way round", [A, B, BACK_B, BACK_A], 2],
+      ["one box after the other", [A, BACK_A, B, BACK_B], 1],
+    ])(
+      "puts each batch with its own box, and none with the other before that is said: %s",
+      async (_, photos, most) => {
+        const { user, id } = await start();
+        const view = await show(user, id, ...photos);
+        const names = Object.keys(view.question!.options!).filter((o) => /^(Velpran|Nuvix)/.test(o));
+        const chosen = await say(user, id, view, names.join(" and "));
+        for (const row of await report(user, id)) {
+          if (row.startsWith("Velpran")) expect(row).not.toContain("MWE-77341");
+          if (row.startsWith("Nuvix")) expect(row).not.toContain("KTR-20518");
+        }
+        expect(await answerOwners(user, id, chosen)).toBeLessThanOrEqual(most);
+        expect((await report(user, id)).sort()).toEqual([ofB, ofA]);
+      },
+      60_000,
+    );
+
+    it("asks nothing when every other box has its own batch", async () => {
+      const { user, id } = await start();
+      const view = await show(user, id, ["pack", { ...A[1], ...BACK_A[1] }], B, BACK_B);
+      const chosen = await say(
+        user,
+        id,
+        view,
+        Object.keys(view.question!.options!).find((o) => o.startsWith("Nuvix"))!,
+      );
+      expect(chosen.question?.kind).not.toBe("owner");
+      expect((await report(user, id))[0]).toBe(ofB);
+    }, 60_000);
+
+    it("does not ask whether two strengths are one medicine when the batch number tells the box", async () => {
+      const { user, id } = await start();
+      let view = await show(user, id, ["pack", { ...A[1], batchLot: "KTR-20518" }], B, BACK_A);
+      view = await say(
+        user,
+        id,
+        view,
+        Object.keys(view.question!.options!).find((o) => o.startsWith("Velpran"))!,
+      );
+      expect(view.question?.kind).not.toBe("pair");
+      expect((await report(user, id))[0]).toBe(ofA);
+    }, 60_000);
+  });
+
+  // Packs that differ in little: neither may take the place of the other without a question, whichever came first.
+  describe("two packs that look like one medicine", () => {
+    const telmisartan = "Telmisartan Tablets IP 40 mg";
+    const twoAmounts = "Felicin 40 mg + Samtide 5 mg";
+    const pairs: [string, Shown, Shown][] = [
+      [
+        "two brands with the same contents",
+        { name: "Velpran 40", composition: telmisartan },
+        { name: "Zorvix 40", composition: telmisartan },
+      ],
+      [
+        "two brands with the same contents and other makers",
+        { name: "Velpran 40", composition: telmisartan, manufacturer: "Northcross Labs" },
+        { name: "Zorvix 40", composition: telmisartan, manufacturer: "Norwood Labs" },
+      ],
+      [
+        "a number in the brand that is no strength",
+        { name: "Zorvix B12", composition: "Felicin Tablets 10 mg" },
+        { name: "Zorvix B12", composition: "Felicin Tablets 20 mg" },
+      ],
+      [
+        "a number before the brand's second word",
+        { name: "Q10 Plus", composition: "Felicin Tablets 10 mg" },
+        { name: "Q10 Plus", composition: "Felicin Tablets 20 mg" },
+      ],
+      [
+        "the two amounts the other way round",
+        { name: "Zorvix 5/40", composition: "Telmisartan 5 mg + Amlodipine 40 mg" },
+        { name: "Zorvix 40/5", composition: "Telmisartan 40 mg + Amlodipine 5 mg" },
+      ],
+      [
+        "one ingredient more",
+        { name: "Zorvix", composition: twoAmounts },
+        { name: "Zorvix", composition: `${twoAmounts} + Norpide 10 mg` },
+      ],
+    ];
+    const named = (m: Shown) => `${m.name} (${m.composition})`;
+
+    it.each(pairs.flatMap(([what, a, b]) => [[what, a, b] as const, [`${what}, turned round`, b, a] as const]))(
+      "asks which one was taken, and takes the answer: %s",
+      async (_, first, second) => {
+        for (const taken of [first, second]) {
+          const { user, id } = await start();
+          const view = await show(user, id, ["pack", first], ["pack", second]);
+          expect(view.question?.kind).toBe("pack");
+          const options = Object.keys(view.question!.options!);
+          expect(options).toHaveLength(2);
+          const after = await say(user, id, view, options[taken === first ? 0 : 1]);
+          expect(after.question?.kind).not.toBe("pack");
+          expect(after.summary.attention.map((n) => n.message).join("\n")).not.toMatch(/the photos show/i);
+          expect(await report(user, id)).toEqual([`${named(taken)} |  |  | ${taken.manufacturer ?? ""}`]);
+        }
+      },
+      60_000,
+    );
+
+    const nuvix: Photo = ["pack", { name: "Nuvix 10", composition: "Amlodipine Tablets IP 10 mg" }];
+    it.each([false, true])(
+      "the contents of both do not choose one, and the name of one does (turned round: %s)",
+      async (round) => {
+        const both = pairs[0].slice(1).map((m): Photo => ["pack", m as Shown]);
+        if (round) both.reverse();
+        const { user, id } = await start();
+        const view = await show(user, id, nuvix, ...both);
+        const asked = await say(user, id, view, "Telmisartan 40 mg");
+        expect(asked.question?.kind).toBe("pack");
+        expect(Object.keys(asked.question!.options!).sort()).toEqual(["Velpran 40", "Zorvix 40"]);
+
+        const other = await start();
+        const again = await show(other.user, other.id, nuvix, ...both);
+        const settled = await say(other.user, other.id, again, "Zorvix 40");
+        expect(settled.question?.kind).not.toBe("pack");
+        expect((await report(other.user, other.id))[0]).toBe(`Zorvix 40 (${telmisartan}) |  |  | `);
+      },
+      60_000,
+    );
+
+    const rows = pairs.filter(([what]) => !/makers/.test(what));
+    it.each(rows.flatMap(([what, a, b]) => [[what, a, b] as const, [`${what}, turned round`, b, a] as const]))(
+      "beside another medicine, each has a button of its own, and one tap settles it: %s",
+      async (_, first, second) => {
+        for (const taken of [first, second]) {
+          const { user, id } = await start();
+          const view = await show(user, id, nuvix, ["pack", first], ["pack", second]);
+          expect(view.question?.kind).toBe("suspect");
+          const options = Object.keys(view.question!.options!);
+          expect(options).toHaveLength(3);
+          expect(options[0]).toMatch(/^Nuvix 10/);
+          const after = await say(user, id, view, options[taken === first ? 1 : 2]);
+          expect(after.question?.kind).not.toBe("pack");
+          expect(await report(user, id)).toEqual([
+            `${named(taken)} |  |  | `,
+            "Nuvix 10 (Amlodipine Tablets IP 10 mg)",
+          ]);
+        }
+      },
+      60_000,
+    );
+
+    it("has a button for each also when one of them came first", async () => {
+      const { user, id } = await start();
+      const [, velpran, zorvix] = pairs[0];
+      const view = await show(user, id, ["pack", velpran], ["pack", zorvix], nuvix);
+      const names = Object.keys(view.question!.options!).map((o) => o.split(" (")[0]);
+      expect(names.sort()).toEqual(["Nuvix 10", "Velpran 40", "Zorvix 40"]);
+      const after = await say(
+        user,
+        id,
+        view,
+        Object.keys(view.question!.options!).find((o) => o.startsWith("Velpran"))!,
+      );
+      expect(after.question?.kind).not.toBe("pack");
+      expect((await report(user, id))[0]).toBe(`Velpran 40 (${telmisartan}) |  |  | `);
+    }, 60_000);
+
+    it.each(rows.map(([what, a, b]) => [what, a, b] as const))(
+      "asks which one it was also when another medicine is suspected: %s",
+      async (_, first, second) => {
+        for (const taken of [first, second]) {
+          const { user, id } = await start();
+          const view = await show(user, id, nuvix, ["pack", first], ["pack", second]);
+          const asked = await say(user, id, view, Object.keys(view.question!.options!)[0]);
+          expect(asked.question?.kind).toBe("pack");
+          const options = Object.keys(asked.question!.options!);
+          expect(options).toHaveLength(2);
+          const after = await say(user, id, asked, options[taken === first ? 0 : 1]);
+          expect(after.question?.kind).not.toBe("pack");
+          expect(await report(user, id)).toEqual(["Nuvix 10 (Amlodipine Tablets IP 10 mg) |  |  | ", named(taken)]);
+        }
+      },
+      60_000,
+    );
+
+    it("does not ask it of another medicine whose packs differ only in the batch", async () => {
+      const { user, id } = await start();
+      const pack = { name: "Velpran 40", composition: telmisartan };
+      const view = await show(
+        user,
+        id,
+        nuvix,
+        ["pack", { ...pack, batchLot: "KTR-20518" }],
+        ["pack", { ...pack, batchLot: "MWE-77341" }],
+      );
+      const after = await say(user, id, view, Object.keys(view.question!.options!)[0]);
+      expect(after.question?.kind).not.toBe("pack");
+    }, 60_000);
+
+    it("still asks which one it was when both are said, or when one is said not to be it", async () => {
+      for (const words of ["Velpran 40 and Zorvix 40", "not Velpran 40"]) {
+        const { user, id } = await start();
+        const [, velpran, zorvix] = pairs[0];
+        const view = await show(user, id, nuvix, ["pack", velpran], ["pack", zorvix]);
+        const after = await say(user, id, view, words);
+        expect(["pack", "suspect"]).toContain(after.question?.kind);
+        expect(Object.values(after.question!.options!).join("\n")).toMatch(/Zorvix 40/);
+      }
+    }, 60_000);
+
+    // "Not Zorvix": the medicine stays open for the other pack, and Zorvix is not offered as the suspected one again.
+    const [, velpran, zorvix] = pairs[0];
+    const orders: [string, Photo[]][] = [
+      ["the other medicine first", [nuvix, ["pack", velpran], ["pack", zorvix]]],
+      ["the other medicine last", [["pack", velpran], ["pack", zorvix], nuvix]],
+      ["turned round, the other medicine first", [nuvix, ["pack", zorvix], ["pack", velpran]]],
+      ["turned round, the other medicine last", [["pack", zorvix], ["pack", velpran], nuvix]],
+    ];
+    const buttons = (view: Awaited<ReturnType<typeof show>>) =>
+      Object.keys(view.question?.options ?? {})
+        .map((o) => o.split(" (")[0])
+        .sort();
+    it.each(orders)(
+      "does not offer a pack again that was said not to be the suspected one: %s",
+      async (_, photos) => {
+        for (const [denied, left] of [
+          [zorvix, velpran],
+          [velpran, zorvix],
+        ]) {
+          const denies = async () => {
+            const { user, id } = await start();
+            const view = await show(user, id, ...photos);
+            expect(buttons(view)).toEqual(["Nuvix 10", "Velpran 40", "Zorvix 40"]);
+            const after = await say(user, id, view, `not ${denied.name!.split(" ")[0].toLowerCase()}`);
+            expect(after.question?.kind).toBe("suspect");
+            expect(buttons(after)).toEqual(["Nuvix 10", left.name]);
+            expect(after.messages.at(-1)!.content).toBe(`Noted: not ${denied.name}.`);
+            return { user, id, after };
+          };
+          const suspected = [`${named(left)} |  |  | `, "Nuvix 10 (Amlodipine Tablets IP 10 mg)"];
+
+          const tapped = await denies();
+          const button = Object.keys(tapped.after.question!.options!).find((o) => o.startsWith(left.name!))!;
+          const settled = await say(tapped.user, tapped.id, tapped.after, button);
+          expect(settled.question?.kind).not.toBe("pack");
+          expect(await report(tapped.user, tapped.id)).toEqual(suspected);
+
+          // The other two ruled out one after the other: the one that is left is the answer.
+          const both = await denies();
+          const last = await say(both.user, both.id, both.after, "not nuvix");
+          expect(last.question?.kind).not.toBe("pack");
+          expect(await report(both.user, both.id)).toEqual(suspected);
+
+          // On second thoughts it was that one.
+          const changed = await denies();
+          const again = await say(changed.user, changed.id, changed.after, denied.name!);
+          expect(again.question?.kind).not.toBe("pack");
+          expect((await report(changed.user, changed.id))[0]).toBe(`${named(denied)} |  |  | `);
+        }
+      },
+      120_000,
+    );
+
+    it("a pack that is not the suspected one may still have been taken beside it", async () => {
+      const { user, id } = await start();
+      const view = await show(user, id, ...orders[0][1]);
+      const after = await say(user, id, view, "not zorvix");
+      const asked = await say(user, id, after, Object.keys(after.question!.options!)[0]);
+      expect(asked.question?.kind).toBe("pack");
+      expect(buttons(asked)).toEqual(["Velpran 40", "Zorvix 40"]);
+    }, 60_000);
+
+    it("neither of the two packs is the suspected one", async () => {
+      const { user, id } = await start();
+      const view = await show(user, id, ...orders[0][1]);
+      const after = await say(user, id, view, "not velpran or zorvix");
+      expect(after.question?.kind).not.toBe("suspect");
+      expect((await report(user, id))[0]).toBe("Nuvix 10 (Amlodipine Tablets IP 10 mg) |  |  | ");
+    }, 60_000);
   });
 });

@@ -10,7 +10,10 @@ import {
   correctMedicineSpelling,
   differentIngredients,
   differentProducts,
+  headOf,
   medicineKey,
+  moreInside,
+  numberIsStrength,
   productDifference,
   slipDistance,
   strengthDifference,
@@ -234,13 +237,39 @@ function twoNames(a: MedicineReading, b: MedicineReading) {
   if (both.length || !told.composition || !tellsKind(told.composition)) return true;
   return strengthDifference(x, y);
 }
-/** Two photos whose labels, both clear, name different active ingredients. */
-const otherLabel = (a: MedicineReading, b: MedicineReading) =>
-  !a.compositionUncertain && !b.compositionUncertain && differentIngredients(a.composition ?? "", b.composition ?? "");
-/** Two fronts of which one has no number ("Quelmar"), and what is in them, both clear, tells two strengths. */
+const sameLetters = (text: string) => text.toLowerCase().replace(/[^a-z]/g, "");
+/**
+ * Two brands, also when the app knows neither: "Velpran 40" and "Zorvix 40", both of telmisartan 40 mg. An ingredient, a
+ * maker, a part of the other name or a slip in reading it is no brand of its own.
+ */
+function twoBrands(a: MedicineReading, b: MedicineReading) {
+  if (a.uncertain || b.uncertain) return false;
+  const [x, y] = [a, b].map((r) => sameLetters(headOf(printedName(r))));
+  if (Math.min(x.length, y.length) < 4 || slipDistance(x, y) <= 2) return false;
+  const around = [a, b].map((r) => sameLetters(`${r.composition ?? ""} ${r.manufacturer ?? ""}`)).join(" ");
+  const names = [a, b].map((r) => sameLetters(printedName(r)));
+  return ![x, y].some(
+    (word) =>
+      around.includes(word) || names.every((name) => name.includes(word)) || (isRecognised(word) && isIngredient(word)),
+  );
+}
+const isIngredient = (word: string) => medicineKey(word) === word;
+/**
+ * Two photos whose labels, both clear, name different active ingredients, or one of them an ingredient more: a part of
+ * the label may be missing on the photo, but it may be another product as well.
+ */
+const otherLabel = (a: MedicineReading, b: MedicineReading) => {
+  const [x, y] = [a.composition ?? "", b.composition ?? ""];
+  return !a.compositionUncertain && !b.compositionUncertain && (differentIngredients(x, y) || moreInside(x, y));
+};
+/**
+ * Two fronts of which one does not say its strength ("Quelmar", "Quelmar B12"), and what is in them, both clear, tells
+ * two strengths.
+ */
 const otherContents = (a: MedicineReading, b: MedicineReading) => {
   if (!a.composition || !b.composition || a.compositionUncertain || b.compositionUncertain) return false;
-  if ([a, b].every((r) => /\d/.test(printedName(r)))) return false;
+  const labels = [a.composition, b.composition];
+  if ([a, b].every((r) => numberIsStrength(printedName(r), labels))) return false;
   const [x, y] = [a, b].map((r) => `${printedName(r)} (${r.composition})`);
   return productDifference(x, y) === "strength";
 };
@@ -274,7 +303,7 @@ function productsOf(readings: MedicineReading[]): Map<MedicineReading, number> {
   const oneBatch = (a: MedicineReading, b: MedicineReading) =>
     [...(batches.get(printed(a)) ?? [])].some((batch) => batches.get(printed(b))?.has(batch));
   const twoProducts = (a: MedicineReading, b: MedicineReading) =>
-    twoNames(a, b) || ((otherLabel(a, b) || otherContents(a, b)) && !oneBatch(a, b));
+    twoNames(a, b) || ((twoBrands(a, b) || otherLabel(a, b) || otherContents(a, b)) && !oneBatch(a, b));
   const differing = names.filter((r) => names.some((o) => twoProducts(r, o)));
   const fitsTwo = (r: MedicineReading) => {
     const fitting = differing.filter((o) => !twoProducts(r, o));
@@ -433,7 +462,9 @@ export function groupPacks(readings: MedicineReading[]): MedicinePack[] {
   const productName = (of: number) => {
     const name = nameOnly(of);
     // "Zorvix 10" twice, with other ingredients: only what is in them tells the two apart.
-    const twin = [...new Set(products.values())].some((o) => o !== of && productDifference(name, nameOnly(o)) === null);
+    const twin = [...new Set(products.values())].some(
+      (o) => o !== of && productDifference(name, nameOnly(o)) === null && headOf(name) === headOf(nameOnly(o)),
+    );
     const contents = [...products].find(([r, i]) => i === of && r.composition && !r.compositionUncertain)?.[0]
       .composition;
     return twin && contents && !says(name, contents) ? nameForForm(`${name} (${contents})`) : name;

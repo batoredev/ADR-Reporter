@@ -4,11 +4,11 @@
 // (for anticoagulation)", stopped today) is worse than a missing one.
 import { dateAtEnd, datesWritten, FREQUENCY, medicinesNamed, reactionAndStart, REASON, ROUTE } from "./chat-answers";
 import { unclearDose } from "./amounts";
-import { MEASURES, PLAIN, sameWord, wordsOf } from "./evidence";
+import { MEASURES, numberOfSomethingElse, PLAIN, sameWord, wordsOf } from "./evidence";
 import { saidInOtherWords } from "./short-forms";
 import { monthYearOnly, parseIndianDate, resolveRelativeDate, type DateAnchors } from "./clinical-dates";
 import { findMedicineMentions, frequencyCode, inferRoute } from "./medicines";
-import { noneAnswer } from "./report-chat";
+import { ageUnitIn, noneAnswer } from "./report-chat";
 
 export interface ReadValue {
   entity: string;
@@ -397,19 +397,76 @@ function heldDate(u: ReadValue, message: string, said: SaidDate[], asked: string
 }
 
 // ---------------------------------------------------------------------------
+// Age
+
+const ASKS_AGE = new Set(["patient", "ageValue", "ageUnit", "dateOfBirth"]);
+/** What a medicine is counted in: "40 mg", "2 tablets", "5 ml", "20 %", "10/325". "6/12" is six months. */
+const MEDICINE_AMOUNT =
+  /^\s*-?\s*(?:(?:mg|mcg|[µμ]g|ug|gm?|ml|iu|units?|tab(?:let)?s?|cap(?:sule)?s?|puffs?|drops?|sprays?|amp(?:oule)?s?|vials?|sachets?|strips?|doses?|times?|x)(?![a-z])|%|\/\s*(?!(?:12|52)(?!\d))\d)/i;
+/** "aged 40", "age: 40", "he is 40", "M/40" */
+const AGE_BEFORE =
+  /(?<![a-z])(?:aged?(?:\s+(?:is|was|of|about|around))?[\s:=.-]*|(?:he|she|patient|pt|child|baby|boy|girl|man|woman)(?:\s+(?:is|was)|['’]s)\s+(?:(?:now|about|around|only|just|almost|nearly)\s+)*|(?:male|female|[mf])[\s,/-]+)$|(?:उम्र|आयु|वय|ವಯಸ್ಸು|வயது|వయస్సు|വയസ്സ്|বয়স|ઉંમર|ਉਮਰ|عمر)[^\p{L}\d]*$/iu;
+/** "40 male", "40/F", "40 M", "6 months old", "6 month baby" */
+const AGE_AFTER =
+  /^(?:[\s,/-]*(?:male|female|boy|girl|man|woman|lady|gentleman)(?![a-z])|\s*\/\s*[mf](?![a-z])|\s*(?:years?|yrs?|months?|mths?|mo|weeks?|wks?|days?|[ymwd])?[\s-]*(?:old|of\s+age|baby|infant|child|boy|girl|male|female)(?![a-z]))/i;
+/** "for 3 days", "10 years": how long something lasted, unless the words around it made it an age. */
+const DURATION = /^\s*-?\s*(?:years?|yrs?|months?|mths?|weeks?|wks?|days?)(?![a-z])/i;
+const LETTER_AFTER = /^\s?[MF](?![A-Za-z.'])/;
+
+/**
+ * Whether the message gives this number as the patient's age. The answer to a question about the patient does, unless
+ * the number is a medicine's or something else's; any other answer only when its own words say so: "20" and "40 mg", in
+ * reply to "Which medicine is suspected?", are no ages, whatever the AI made of them.
+ */
+export function saysAge(message: string, age: string, asked: string[] = [], medicines: string[] = []): boolean {
+  const isAsked = asked.some((field) => ASKS_AGE.has(field));
+  const places = [...message.matchAll(/(?<![\d.,]|\d[/-])\d+(?:\.\d+)?(?!\d)/g)].filter(
+    (m) => Number(m[0]) === Number(age),
+  );
+  const unit = ageUnitIn(message, age);
+  // In words or in another script, or counted together: "forty years", "1 year 6 months".
+  if (!places.length)
+    return isAsked || Boolean(unit) || /(?<![a-z])(?:aged?|old|years?|yrs?|months?|born|dob)(?![a-z])/i.test(message);
+  // Months, weeks and days are more often how long something lasted; what other scripts say of that is not known here.
+  if (unit === "YEARS" || (unit && /[^\u0000-\u024f\u2000-\u22ff]/.test(message))) return true;
+  const named = [
+    ...medicinesNamed(message).map((m) => m.quote),
+    ...medicines.flatMap((name) => name.match(/^\p{L}{3,}/u) ?? []).map((word) => `${word} ${age}`),
+  ].map((quote) => quote.toLowerCase());
+  return places.some((m) => {
+    const [before, after] = [message.slice(0, m.index), message.slice(m.index + m[0].length)];
+    if (MEDICINE_AMOUNT.test(after)) return false;
+    if (AGE_BEFORE.test(before) || AGE_AFTER.test(after) || LETTER_AFTER.test(after))
+      return !numberOfSomethingElse("ageValue", age, message);
+    if (!unit && DURATION.test(after)) return false;
+    const upTo = `${before}${m[0]}`.toLowerCase().replace(/\s+/g, " ");
+    return isAsked && !named.some((quote) => upTo.endsWith(quote)) && !numberOfSomethingElse("ageValue", age, message);
+  });
+}
+
+// ---------------------------------------------------------------------------
 
 /**
  * The AI's reading of one message, held to its words. `asked`: the fields the question on the screen asked for; `known`:
- * the reaction and the medicines already in the report.
+ * the reaction and the medicines already in the report; `medicines`: the names of all medicines typed or read so far.
  */
 export function heldToWords<T extends ReadValue>(
   message: string,
   updates: T[],
-  { anchors, asked = [], known = [] }: { anchors?: DateAnchors; asked?: string[]; known?: string[] } = {},
+  {
+    anchors,
+    asked = [],
+    known = [],
+    medicines = known,
+  }: { anchors?: DateAnchors; asked?: string[]; known?: string[]; medicines?: string[] } = {},
 ): T[] {
   // One space for many: long runs of them are slow to search.
   message = message.replace(/[^\S\n]{2,}/g, " ");
   updates = updates.map((u) => ({ ...u, sourceText: u.sourceText.replace(/[^\S\n]{2,}/g, " ") }));
+  // A number that is no age takes the unit that came with it along.
+  const isAge = (u: ReadValue) => u.entity === "case" && u.field === "ageValue";
+  if (updates.some((u) => isAge(u) && !saysAge(message, u.value, asked, medicines)))
+    updates = updates.filter((u) => !isAge(u) && !(u.entity === "case" && u.field === "ageUnit"));
   const said = updates.some((u) => HELD_DATES.has(u.field)) ? datesSaid(message, anchors) : [];
   const held = (treatmentAndHistory(message, updates, asked, known) as T[]).flatMap((u): T[] => {
     if (HELD_DATES.has(u.field)) {

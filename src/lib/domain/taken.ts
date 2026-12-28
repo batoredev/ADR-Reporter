@@ -1,5 +1,6 @@
 import type { CaseFormValues } from "./case-form";
 import { packSaid, placeNamed } from "./chat-answers";
+import { strengthOf } from "./medicines";
 import {
   BOTH_TAKEN,
   equivalentValues,
@@ -17,9 +18,15 @@ const TOOK = /^(?:(?:was|were|is|are|had|has|have)\s+)?(?:took|taken|takes|takin
 /**
  * The answer to "Which one did the patient take?": one of the names offered, the first of which is the one written, or
  * all of them. The batch number on the pack of one of them names it too. Null when it does not say one of them beyond
- * doubt: "80 mg?" asks back, and "both" of three leaves open which two.
+ * doubt: "80 mg?" asks back, and "both" of three leaves open which two. So does "the prescribed one" when the one written
+ * is what the reporter typed, and not what a prescription says.
  */
-export function takenSaid(content: string, names: string[], batches: string[][] = []): string | null {
+export function takenSaid(
+  content: string,
+  names: string[],
+  batches: string[][] = [],
+  source: "PRESCRIPTION" | "REPORT" = "PRESCRIPTION",
+): string | null {
   const text = content.trim().replace(/[.!]+$/, "");
   const exact = names.find((name) => name.toLowerCase() === text.toLowerCase());
   if (exact) return exact;
@@ -30,14 +37,12 @@ export function takenSaid(content: string, names: string[], batches: string[][] 
     const count = /^both$/i.test(every[1]) ? "two" : every[2]?.toLowerCase();
     return !count || ["two", "three", "four"].indexOf(count) + 2 === names.length ? BOTH_TAKEN : null;
   }
-  const one = String.raw`(?:\s+(?:one|medicine))?`;
-  if (
-    new RegExp(
-      String.raw`^(?:as\s+)?(?:the\s+)?(?:one\s+(?:on|in)\s+the\s+)?(?:prescribed|prescription)${one}$`,
-      "i",
-    ).test(said)
-  )
-    return names[0];
+  const prescribed =
+    /^(?:as\s+)?(?:the\s+)?(?:one\s+(?:on|in)\s+the\s+)?(?:prescribed|prescription)(?:\s+(?:one|medicine))?$/i;
+  const typed =
+    /^(?:(?:as|what|the\s+one(?:\s+that)?)\s+(?:i|we)\s+(?:typed|wrote|entered)|the\s+one\s+(?:on|in)\s+the\s+report)$/i;
+  if (prescribed.test(said)) return source === "PRESCRIPTION" ? names[0] : null;
+  if (source === "REPORT" && typed.test(said)) return names[0];
   if (
     names.length === 2 &&
     /^(?:the\s+)?(?:one\s+(?:on|in)\s+the\s+)?(?:pack|box|strip|bottle)(?:\s+one)?$/i.test(said)
@@ -64,8 +69,9 @@ const emptied = (value: unknown) =>
 /**
  * The reporter has said which product was taken. The others leave the report, and what a document gave for them goes
  * with them: the dose of the prescribed product is not that of the pack, and the batch of a pack is no other product's.
- * What the reporter said or typed is about the medicine that was taken, so it stays. `fromDocument` tells for each value
- * with a known source whether a document gave it. Returns the places whose source is no longer true.
+ * What the reporter said or typed is about the medicine that was taken, so it stays; only a dose that is no more than the
+ * strength in the other one's name goes. `fromDocument` tells for each value with a known source whether a document gave
+ * it. Returns the places whose source is no longer true.
  */
 export function settleTaken(
   values: CaseFormValues,
@@ -97,10 +103,11 @@ export function settleTaken(
     row.unknownFields = [...known];
   };
   const itsPair = pairs.find((pair) => pair.endsWith(`|${taken}`));
-  const name = itsPair ? state.pairs[itsPair].b : state.pairs[pairs[0]].a;
+  const name =
+    offered.find((o) => o.key === taken)?.product ?? (itsPair ? state.pairs[itsPair].b : state.pairs[pairs[0]].a);
   for (const pair of pairs) Object.assign(state.pairs[pair], { answer: "DIFFERENT", taken });
 
-  for (const { key: dropped } of offered.filter((o) => o.key !== taken)) {
+  for (const dropped of new Set(offered.map((o) => o.key).filter((key) => key !== taken))) {
     const its = facts.filter((f) => f.entity === "medicine" && f.entityKey === dropped);
     const from = place(dropped);
     if (from) {
@@ -118,6 +125,14 @@ export function settleTaken(
       // Worked out by the app from the form of the product that was not taken.
       if (state.notes.some((n) => n.key === path("route") && n.kind === "INFERRED" && n.value === row.route))
         cleared.add("route");
+      const droppedPair = pairs.find((pair) => pair.endsWith(`|${dropped}`));
+      const itsName = droppedPair ? state.pairs[droppedPair].b : state.pairs[pairs[0]].a;
+      const strengths = offered.filter((o) => o.key === dropped).map((o) => strengthOf(o.product ?? itsName));
+      const onlyIts = (dose: string) => {
+        const strength = strengthOf(dose);
+        return strength !== null && strength !== strengthOf(name) && strengths.includes(strength);
+      };
+      if (its.some((f) => f.messageId && f.field === "dose" && onlyIts(f.value) && holds(f))) cleared.add("dose");
       for (const field of cleared) if (field in row) row[field] = emptied(row[field]);
       row.unknownFields = row.unknownFields.filter((f) => !PACK_FIELDS.includes(f));
       for (const field of [...cleared, "name"]) gone.push(path(field));

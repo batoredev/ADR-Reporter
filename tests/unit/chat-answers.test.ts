@@ -524,6 +524,11 @@ describe("the medicine typed when its name was hard to read", () => {
     ["No-Spa 40 mg", "No-Spa 40 mg"],
     ["Yees D tablet", "Yees D tablet"],
     ["COVID vaccine", "COVID vaccine"],
+    // How old the patient is, typed before the name.
+    ["40 yrs old, Zorvix 10", "Zorvix 10"],
+    ["40 years old female, Zorvix 10", "Zorvix 10"],
+    ["aged 40, Zorvix 10", "Zorvix 10"],
+    ["Zorvix 40", "Zorvix 40"],
   ])("%s", (text, name) => expect(nameTyped(text)).toBe(name));
   it.each([
     "same",
@@ -541,6 +546,15 @@ describe("the medicine typed when its name was hard to read", () => {
     "tablet",
     "not clear",
     "maybe Yees D",
+    "40 years",
+    "aged 40",
+    "he is 40 years old",
+    "6 months old",
+    "for 3 months",
+    "for 3 days",
+    "after 2 days",
+    "10 days ago",
+    "for two weeks now",
   ])("gives no name: %s", (text) => expect(nameTyped(text)).toBeNull());
   it("tells a kind of medicine from a name, in any script", () => {
     for (const kind of ["the antibiotic", "a painkiller tablet", "none of these"])

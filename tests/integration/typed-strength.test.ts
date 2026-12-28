@@ -95,11 +95,14 @@ describe.skipIf(!hasTestDb)("a name typed for a button that shows the contents",
     "amlodipine 20 mg",
     "Quelmar 40",
     "quelmar 40 mg",
-  ])("is another product with another strength, and is asked about: %s", async (text) => {
+  ])("is another product with another strength, and which one was taken is asked: %s", async (text) => {
     const { say, suspected, question } = await packs();
     await say(text);
     expect(await suspected()).toEqual([text]);
-    expect((await question())?.kind).toBe("pair");
+    const asked = await question();
+    expect(asked?.field).toBe("taken");
+    expect(asked?.text.toLowerCase()).toContain(`the report says "${text.toLowerCase()}", the pack "`);
+    expect(asked?.options).not.toHaveProperty("SAME");
   });
 
   it.each(["Zorvix 10", "zorvix", "zorvix 10 mg", "Zorvix 10mg", "zorvix-10", "amlodipine", "amlodipine 10 mg"])(
@@ -119,23 +122,26 @@ describe.skipIf(!hasTestDb)("a name typed for a button that shows the contents",
     expect((await question())?.kind).not.toBe("pair");
   });
 
-  it.each(["Zorvix 5", "Quelmar 40"])("stays apart from the pack when they are two medicines: %s", async (text) => {
+  it.each(["Zorvix 5", "Quelmar 40"])("stays apart from the pack when both were taken: %s", async (text) => {
     const { say, suspected, others, question } = await packs();
     await say(text);
-    await say("DIFFERENT");
+    await say("Both");
     expect(await suspected()).toEqual([text]);
     expect((await others()).sort()).toEqual(["Quelmar 20", "Zorvix 10"]);
     expect((await question())?.kind).not.toBe("pair");
   });
 
   it.each([
-    ["Zorvix 5", ["Quelmar 20"]],
-    ["Quelmar 40", ["Zorvix 10"]],
-  ])("is one entry with the pack when they are the same: %s", async (text, left) => {
+    ["Zorvix 5", "the pack", "Zorvix 10", ["Quelmar 20"]],
+    ["Zorvix 5", "10 mg", "Zorvix 10", ["Quelmar 20"]],
+    ["Zorvix 5", "Zorvix 5", "Zorvix 5", ["Quelmar 20"]],
+    ["Quelmar 40", "the pack", "Quelmar 20", ["Zorvix 10"]],
+    ["Quelmar 40", "the one I typed", "Quelmar 40", ["Zorvix 10"]],
+  ])("is one entry, of the one that was taken: %s, then “%s”", async (text, answer, taken, left) => {
     const { say, suspected, others, question } = await packs();
     await say(text);
-    await say("SAME");
-    expect(await suspected()).toHaveLength(1);
+    await say(answer);
+    expect(await suspected()).toEqual([taken]);
     expect(await others()).toEqual(left);
     expect((await question())?.kind).not.toBe("pair");
   });
@@ -165,14 +171,14 @@ describe.skipIf(!hasTestDb)("a name typed for a button that shows the contents",
     expect(await others()).toEqual(["Zorvix 10"]);
     expect(["pair", "pack"]).not.toContain((await question())?.kind);
   });
-  // The button itself does not tell that there are two, so whoever chose it is asked once.
+  // Each pack has a button of its own, so the one that is chosen is not asked about again.
   it.each([
     ["Quelmar 40", [ten, forty, twenty]],
     ["Quelmar 20", [ten, twenty, forty]],
-  ])("the button of two packs asks which one was taken: %s", async (text, labels) => {
+  ])("two packs have two buttons, and the chosen one is the pack that was taken: %s", async (text, labels) => {
     const { say, suspected, others, question } = await packs(labels);
-    await say(text);
-    expect(Object.keys((await question())?.options ?? {}).sort()).toEqual(["Quelmar 20", "Quelmar 40"]);
+    const buttons = Object.keys((await question())?.options ?? {}).map((o) => o.split(" (")[0]);
+    expect(buttons.sort()).toEqual(["Quelmar 20", "Quelmar 40", "Zorvix 10"]);
     await say(text);
     expect(await suspected()).toEqual([text]);
     expect(await others()).toEqual(["Zorvix 10"]);
@@ -209,6 +215,24 @@ describe.skipIf(!hasTestDb)("a name typed for a button that shows the contents",
     expect((await chat.question())?.kind).not.toBe("pair");
     expect(await whole(chat)).toContain(`${mg}`);
     expect(await whole(chat)).not.toContain(`${60 - mg} mg`);
+  });
+
+  // Two brands of one medicine: the question names both packs, and the one of the typed brand can be chosen.
+  it.each([
+    ["Zorvix 80", "Zorvix 40"],
+    ["Velpran 80", "Velpran 40"],
+  ])("is compared with the pack of its own brand: %s", async (text, packed) => {
+    const chat = await packs([
+      ["Nuvix 10", "Amlodipine Tablets IP 10 mg"],
+      ["Velpran 40", "Telmisartan Tablets IP 40 mg"],
+      ["Zorvix 40", "Telmisartan Tablets IP 40 mg"],
+    ]);
+    await chat.say(text);
+    const asked = await chat.question();
+    expect(asked?.field).toBe("taken");
+    expect(asked?.text).toContain(`The report says "${text}", the packs "Velpran 40" and "Zorvix 40"`);
+    expect(Object.keys(asked?.options ?? {})).toContain(packed);
+    expect(await chat.suspected()).toEqual([text]);
   });
 
   it("is not taken for a patient with an age", async () => {
