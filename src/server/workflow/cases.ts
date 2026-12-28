@@ -452,7 +452,12 @@ export async function submitCase(
   input: { lockVersion: number; declaration: boolean; patient?: PatientState; responseNote?: string },
 ) {
   if (!input.declaration) throw new WorkflowError("Please confirm the declaration before submitting.");
-  const note = (input.responseNote ?? "").trim().slice(0, 4000);
+  const note = (input.responseNote ?? "").trim();
+  // Never cut: the reviewer would miss the end without anybody knowing.
+  if (note.length > 4000)
+    throw new WorkflowError(
+      "Your note to the reviewer is too long. Shorten it to 4,000 characters, then submit again.",
+    );
   return db.$transaction(async (tx) => {
     const { c, access } = await lockCase(user, caseId, tx);
     if (!access.edit) {

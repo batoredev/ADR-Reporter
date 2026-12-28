@@ -251,13 +251,29 @@ describe.skipIf(!hasTestDb)("whether the patient is alive, said when the report 
       },
     );
 
-    it("a very long note is still known again", async () => {
-      const id = await draft();
-      const page = await lockOf(id);
-      const body = { patient: "ALIVE", responseNote: "word ".repeat(1000) };
-      const sent = await send(id, body, page);
-      expect(await send(id, body, page)).toEqual(sent);
-    });
+    it.each(["x".repeat(3998) + "💊", "word ".repeat(800)])(
+      "a note as long as allowed is known again",
+      async (responseNote) => {
+        const id = await draft();
+        const page = await lockOf(id);
+        const sent = await send(id, { patient: "ALIVE", responseNote }, page);
+        expect(await send(id, { patient: "ALIVE", responseNote }, page)).toEqual(sent);
+        const [note] = await db.reviewComment.findMany({ where: { caseId: id, kind: "NOTE" } });
+        expect(note.body).toBe(responseNote.trim());
+      },
+    );
+
+    it.each(["x".repeat(3999) + "💊", "x".repeat(4000) + "First"])(
+      "a longer note is refused before anything is sent, never cut",
+      async (responseNote) => {
+        const id = await draft();
+        await expect(send(id, { patient: "ALIVE", responseNote })).rejects.toThrow(/note.*too long.*4,000/);
+        expect(await answersOf(id)).toEqual([]);
+        expect(await db.reviewComment.count({ where: { caseId: id } })).toBe(0);
+        await send(id, { patient: "ALIVE", responseNote: "Short enough." });
+        expect(await answersOf(id)).toEqual(["ALIVE"]);
+      },
+    );
   });
 
   it("when nobody knows it: the report is sent as urgent, and not approved until the reporter has found out", async () => {

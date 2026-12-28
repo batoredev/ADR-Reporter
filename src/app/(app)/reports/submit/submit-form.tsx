@@ -52,7 +52,6 @@ export function SubmitForm({
             id="responseNote"
             rows={3}
             value={responseNote}
-            maxLength={4000}
             disabled={pending}
             onChange={(e) => setResponseNote(e.target.value)}
             className="w-full rounded-lg border border-input px-2.5 py-1.5 text-sm focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
