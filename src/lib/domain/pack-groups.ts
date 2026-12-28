@@ -210,8 +210,18 @@ export function joinByBatch(readings: Omit<MedicineReading, "key">[], prescribed
 }
 
 const printedName = (r: MedicineReading) => r.name ?? r.saidOf ?? "";
-/** "XR", "DS": what a name says of its kind. */
-const tellsKind = (name: string) => productDifference(name, "-") === "kind";
+/** "XR", "DS", "Prolonged-Release": what a name or a label says of its kind. */
+export const tellsKind = (name: string) => productDifference(name, "-") === "kind";
+/**
+ * What the sides of one box say is in it, the side in hand first. One side says "Prolonged-Release Tablets" and another
+ * only "Metformin 500 mg": the box is slow release, whichever side is in the photo.
+ */
+export function labelsOfBox(own: string[], sides: string[]): string[] {
+  const agrees = (side: string) =>
+    own.every((label) => !differentIngredients(label, side) && !strengthDifference(label, side));
+  const telling = [...own, ...sides.filter(agrees)].filter(tellsKind);
+  return telling.length ? [...new Set(telling)] : own;
+}
 /**
  * Two photos whose names cannot both be printed on one pack: 250 mg and 500 mg, a tablet and a capsule. A strip read
  * without the "XR" that the label confirms is still that pack.

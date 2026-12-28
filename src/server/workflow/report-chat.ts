@@ -101,6 +101,7 @@ import {
   groupPacks,
   isRecognised,
   joinByBatch,
+  labelsOfBox,
   looksAlike,
   mergeDuplicateRows,
   sameWording,
@@ -464,9 +465,19 @@ async function loadChatContext(user: CurrentUser, caseId: string, client: Client
       b = joinedKey(to);
     if (a !== b && !mustStayApart(a, b)) joined.set(a, b);
   };
+  /** What is in a brand, by its pack: also when the prescription writes it a little differently ("Em Tonin"). */
+  const contentsOfBrand = (brand: string) => {
+    if (aliases.has(brand)) return aliases.get(brand);
+    const found = new Set(
+      [...aliases].flatMap(([printed, generic]) => (compareMedicines(printed, brand) === "TYPO" ? [generic] : [])),
+    );
+    const [generic, ...others] = found;
+    const apart = separate.some((pair) => [brand, generic].every((key) => pair.includes(`medicine:${key}`)));
+    return others.length || apart ? undefined : generic;
+  };
   const writtenKey = (name: string) => {
     const key = entityKey("medicine", name);
-    const alias = aliases.get(key.slice("medicine:".length));
+    const alias = contentsOfBrand(key.slice("medicine:".length));
     return alias ? `medicine:${alias}` : key;
   };
   /** The medicine a name stands for, among those known so far. */
@@ -567,7 +578,7 @@ async function loadChatContext(user: CurrentUser, caseId: string, client: Client
   const madeFor = (key: string, medicine: string) => {
     const [name, now] = [key, medicine].map((k) => k.split("#")[0].slice("medicine:".length));
     return (
-      joinedKey(`medicine:${aliases.get(name) ?? name}`) === medicine.split("#")[0] ||
+      joinedKey(`medicine:${contentsOfBrand(name) ?? name}`) === medicine.split("#")[0] ||
       compareMedicines(name, now) === "TYPO"
     );
   };
@@ -734,14 +745,20 @@ async function loadChatContext(user: CurrentUser, caseId: string, client: Client
   const maybeOnePack = (a: PackRead, b: PackRead) =>
     sameWording(a.name, b.name) && !(a.maker && b.maker && otherMaker(a.maker, b.maker));
   /** What the label of a pack says is in it. The front may show only the brand, and another photo the rest. */
-  const labelsOf = (pack: PackRead) =>
-    pack.composition
+  const labelsOf = (pack: PackRead) => {
+    const own = pack.composition
       ? [pack.composition]
       : packsRead.flatMap((p) => {
           if (sameWording(p.name, pack.name))
             return p.composition && (sameBatch(p, pack) || maybeOnePack(p, pack)) ? [p.composition] : [];
           return sameBatch(p, pack) ? [p.composition ?? p.name] : [];
         });
+    const otherSide = (p: PackRead) => maybeOnePack(p, pack) && !(p.batch && pack.batch && p.batch !== pack.batch);
+    return labelsOfBox(
+      own,
+      packsRead.flatMap((p) => (p.composition && !p.unclear && otherSide(p) ? [p.composition] : [])),
+    );
+  };
   /** What is in a pack as far as a photo shows it clearly; nothing when it may be one of two. */
   const contentsOf = (pack: PackRead): string | undefined => {
     if (pack.composition) return pack.unclear ? undefined : pack.composition;
@@ -1352,6 +1369,10 @@ async function loadChatContext(user: CurrentUser, caseId: string, client: Client
   };
   // A photo still to be read may show the name: until then nothing is guessed.
   const unread = jobs.some((j) => ["WAITING_PAGES", "QUEUED", "RUNNING"].includes(j.status));
+  // The box of a medicine that was not taken is on the photos too, though not in the report: a photo without a name may
+  // be of that one. It is, when it follows another side of it; otherwise the reporter is asked.
+  const ofBoxNotTaken = (key: string) => notTaken.has(key) && seen.some((r) => r.key === key && r.pack);
+  const boxNotTaken = seen.some((r) => ofBoxNotTaken(r.key));
   // Those first: another photo of the same pack goes with them, by its batch number.
   orphans.sort((a, b) => Number(ownerKey.has(b)) - Number(ownerKey.has(a)));
   for (const o of orphans) {
@@ -1389,9 +1410,11 @@ async function loadChatContext(user: CurrentUser, caseId: string, client: Client
                 : null
               : sameMaker.length === 1
                 ? guess(sameMaker[0])
-                : everywhere.length === 1
-                  ? guess(everywhere[0])
-                  : null);
+                : boxNotTaken
+                  ? (seen.find((r) => r.documentId === documentOrder[at - 1] && ofBoxNotTaken(r.key))?.key ?? null)
+                  : everywhere.length === 1
+                    ? guess(everywhere[0])
+                    : null);
     // A photo of another pack is not the back of this one: if the medicine already has a different batch or
     // expiry from its own pack photo, these details belong to something else.
     let reason: string | undefined;
@@ -1936,32 +1959,28 @@ async function applyFacts(
     return "";
   };
 
-  // 0. A pack without a name was put with the only medicine there was, and now another one may be meant, or the reporter
-  // has said so. What only that photo gave the entry is taken out; what the reporter typed or changed stays.
-  for (const pack of data.nameless) {
-    const was = state.placed[pack.key];
-    const at = pack.target
-      ? rowFor(values, state, { entity: "medicine", entityKey: pack.target, entityName: pack.name })
-      : null;
-    if (!was || was.taken || was.key === pack.target || (at && values[at.list][at.index].id === was.rowId)) continue;
-    was.taken = true;
-    const list = LISTS.find((l) => values[l].some((r) => r.id === was.rowId));
-    const row = list && (values[list].find((r) => r.id === was.rowId) as Record<string, unknown>);
+  /**
+   * Takes out of an entry what only this photo gave it, now that the photo is of another medicine. What the reporter
+   * typed or changed stays.
+   */
+  const takeOut = async (rowId: string, photo: ChatFact[]) => {
+    const list = LISTS.find((l) => values[l].some((r) => r.id === rowId));
+    const row = list && (values[list].find((r) => r.id === rowId) as Record<string, unknown>);
     const written = (field: string) => {
       const v = row?.[field];
       return typeof v === "object" && v && "value" in v ? String(v.value ?? "") : typeof v === "string" ? v : "";
     };
-    const own = new Set(pack.facts.map((f) => f.id));
+    const own = new Set(photo.map((f) => f.id));
     const others = facts.filter((f) => {
       const place = f.entity === "medicine" && !own.has(f.id) ? rowFor(values, state, f) : null;
-      return place && values[place.list][place.index].id === was.rowId;
+      return place && values[place.list][place.index].id === rowId;
     });
-    for (const f of pack.facts) {
+    for (const f of photo) {
       delete state.decisions[f.id];
       const same = (value: string) => Boolean(value) && equivalentValues(f.field, value, f.value);
       const rest = others.filter((o) => o.field === f.field);
       if (!row || !same(written(f.field)) || rest.some((o) => same(o.value))) continue;
-      const path = `${list}.${was.rowId}.${f.field}`;
+      const path = `${list}.${rowId}.${f.field}`;
       const source = await tx.fieldProvenance.findUnique({ where: { caseId_fieldPath: { caseId, fieldPath: path } } });
       // Typed in the form, before or after the photo said the same.
       if (source?.extractedItemId !== f.itemId) continue;
@@ -1972,6 +1991,27 @@ async function applyFacts(
       // What another photo says of it was passed over, and is looked at again.
       for (const o of rest) if (state.decisions[o.id] === "SKIPPED") delete state.decisions[o.id];
     }
+  };
+
+  // 0. A pack without a name was put with the only medicine there was, and now another one may be meant, or the reporter
+  // has said so.
+  for (const pack of data.nameless) {
+    const was = state.placed[pack.key];
+    const at = pack.target
+      ? rowFor(values, state, { entity: "medicine", entityKey: pack.target, entityName: pack.name })
+      : null;
+    if (!was || was.taken || was.key === pack.target || (at && values[at.list][at.index].id === was.rowId)) continue;
+    was.taken = true;
+    await takeOut(was.rowId, pack.facts);
+  }
+  // One side of a box was read as the prescribed medicine, until another side showed that the box is another product.
+  for (const {
+    keys: [from, to],
+  } of data.otherProducts) {
+    const entry = state.entities[from];
+    if (!entry || state.entities[to]) continue;
+    const used = facts.filter((f) => f.entityKey === to && f.onPack && f.field !== "name");
+    if (used.some((f) => state.decisions[f.id] === "USED")) await takeOut(entry.rowId, used);
   }
 
   // 0a. Which one was taken is asked again when a photo added after that answer shows the pack of one that was not taken,
@@ -2728,7 +2768,23 @@ async function applyFacts(
     const makers = [chosen?.manufacturer, ...(chosen?.otherManufacturers ?? [])].filter((m) => m !== undefined);
     const ofAnother = (r: MedicineReading) =>
       !inChosen(r) && r.manufacturer && makers.length > 0 && makers.every((m) => otherMaker(m, r.manufacturer!));
-    const composition = [...onPacks, ...shown].find((r) => r.composition && !ofAnother(r))?.composition;
+    const label = [...onPacks, ...shown].find((r) => r.composition && !ofAnother(r));
+    // Another side of that box may say of what kind it is ("Prolonged-Release"): the reviewer must not miss that.
+    const sides = onPacks.filter(
+      (r) =>
+        isClear(r) &&
+        !ofAnother(r) &&
+        !(r.batch && chosen?.batch && packCode(r.batch) !== packCode(chosen.batch)) &&
+        !(r.name && label?.name && !sameWording(r.name, label.name)),
+    );
+    const composition =
+      label?.composition &&
+      (label.pack
+        ? labelsOfBox(
+            [label.composition],
+            sides.flatMap((r) => r.composition ?? []),
+          )[0]
+        : label.composition);
     const onPack = brandOnPacks(shown, chosen);
     const clearly = shown.some((r) => r.pack && r.name === onPack.brand && !r.uncertain);
     const brand = clearly || !prescribed.length ? onPack.brand : undefined;

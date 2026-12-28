@@ -4,6 +4,7 @@ import {
   compareMedicines,
   differentIngredients,
   findMedicineMentions,
+  foodOf,
   frequencyCode,
   inferRoute,
   isFormWord,
@@ -505,6 +506,12 @@ describe("what a pack says that the prescribed name does not", () => {
     // Drops for a child are sold as a suspension.
     ["Paracetamol drops", "Calpol", "Paracetamol Paediatric Oral Suspension IP 100 mg/ml", null],
     ["Paracetamol 500 mg", "Calpol", "Paracetamol 500 mg", null],
+    // A brand spelt almost like its ingredient does not say "not extended release"; the ingredient itself does.
+    ["Gliclazin 60 mg", "Gliclazin GRX - 60", "Gliclazide Extended Release Tablets", null],
+    ["Gliclazin 60 mg", "Gliclazin 60", "Gliclazide Extended Release Tablets", null],
+    ["Gliclazide 60 mg", "Gliclazin GRX - 60", "Gliclazide Extended Release Tablets", "kind"],
+    ["Gliclazide 60 mg", "Gliclazide 60", "Gliclazide Extended Release Tablets", "kind"],
+    ["Metformin 500 mg", "Metformin 500", "Metformin Prolonged-Release Tablets IP", "kind"],
   ])("takes the form from the composition: %s / %s + %s", (prescribed, name, composition, difference) => {
     expect(packDifference(prescribed, { name, composition })).toBe(difference);
   });
@@ -802,6 +809,34 @@ describe("frequencies in different words", () => {
     expect(frequencyCode("0-0-1")).toBe(frequencyCode("at night"));
     expect(frequencyCode("BD")).toBe("2/day");
     expect(frequencyCode("when the itch is bad")).toBeNull();
+  });
+  it.each([
+    ["1-0-0 A/F", "1/day"],
+    ["1-0-0 B-F", "1/day"],
+    ["OD B/F", "1/day"],
+    ["A/F 1-0-1", "2/day"],
+    ["TDS (after food)", "3/day"],
+    ["three times a day, before meals", "3/day"],
+    ["1-0-1 p.c.", "2/day"],
+    ["HS with food", "night"],
+    // Food alone does not say how often, and neither does another note.
+    ["A/F", null],
+    ["after food", null],
+    ["1-0-0 if BP is high", null],
+    ["OD x 5 days", null],
+  ])("reads %s without the note about food", (text, code) => {
+    expect(frequencyCode(text)).toBe(code);
+  });
+  it.each([
+    ["1-0-0 A/F", "after"],
+    ["OD B-F", "before"],
+    ["TDS before meals", "before"],
+    ["BD p.c.", "after"],
+    ["with food", "with"],
+    ["1-0-0", null],
+    ["once a day", null],
+  ])("knows whether %s is before or after food", (text, food) => {
+    expect(foodOf(text)).toBe(food);
   });
 });
 

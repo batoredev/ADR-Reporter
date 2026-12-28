@@ -309,6 +309,10 @@ describe("checks added after the reporter's live tests (1 November 2026)", () =>
 
   it("treats the same value in other words as agreeing", () => {
     expect(equivalentValues("frequency", "TID", "three times a day")).toBe(true);
+    expect(equivalentValues("frequency", "1-0-0 A/F", "once a day")).toBe(true);
+    expect(equivalentValues("frequency", "1-0-0 A/F", "OD after food")).toBe(true);
+    expect(equivalentValues("frequency", "1-0-0 A/F", "OD before food")).toBe(false);
+    expect(equivalentValues("frequency", "1-0-0 A/F", "1-0-1 A/F")).toBe(false);
     expect(equivalentValues("dose", "1 cap", "1 capsule")).toBe(true);
     expect(equivalentValues("dose", "500mg", "500 mg")).toBe(true);
     expect(equivalentValues("route", "orally", "Oral")).toBe(true);
@@ -317,6 +321,12 @@ describe("checks added after the reporter's live tests (1 November 2026)", () =>
     expect(equivalentValues("indication", "fever", "sinusitis")).toBe(false);
     expect(equivalentValues("dose", "1 cap", "500 mg")).toBe(false);
     expect(equivalentValues("outcome", "RECOVERED", "recovered")).toBe(false);
+  });
+
+  it("checks a frequency against its words, and also what it says of food", () => {
+    expect(needsEvidenceCheck("frequency", "TDS after food", "three times a day after food")).toBe(false);
+    expect(needsEvidenceCheck("frequency", "TDS after food", "three times a day before food")).toBe(true);
+    expect(needsEvidenceCheck("frequency", "TDS after food", "three times a day")).toBe(true);
   });
 
   it("checks yes/no readings and pack readings against their words", () => {

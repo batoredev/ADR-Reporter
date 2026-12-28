@@ -17,6 +17,7 @@ import * as labels from "./labels";
 import type { ReporterProfile } from "./completeness";
 import {
   bestMedicineName,
+  foodOf,
   frequencyCode,
   inferRoute,
   medicineKey,
@@ -717,7 +718,7 @@ export function needsEvidenceCheck(field: string, value: string, quote: string):
   if (dateOfSomethingElse(field, quote) || numberOfSomethingElse(field, value, quote)) return true;
   if (field === "manufacturer" && /\bmarketed\b/i.test(quote) && !/\bm(?:fd|fg|fr|anufactur\w*)\b/i.test(quote))
     return true;
-  if (field === "frequency" && frequencyCode(value) && frequencyCode(value) === frequencyCode(quote)) return false;
+  if (field === "frequency" && sameFrequency(value, quote) && (!foodOf(value) || foodOf(quote))) return false;
   if (field === "dose") quote = plainFractions(quote);
   // "14.10.26" is a date, not 14.1 and 26.
   if (DATE_FIELDS.has(field)) quote = quote.replace(/(?<=\d)\.(?=\d)/g, "/");
@@ -1445,6 +1446,12 @@ const canonicalText = (text: string) =>
     // Two numbers stay two: "1 500 mg" is not "1500 mg".
     .replace(/(?<!\d)\s+|\s+(?!\d)/g, "")
     .replace(/[.,;]+$/, "");
+/** "1-0-0 A/F" and "once a day", but not "once a day before food". */
+function sameFrequency(a: string, b: string): boolean {
+  const [x, y] = [foodOf(a), foodOf(b)];
+  return frequencyCode(a) !== null && frequencyCode(a) === frequencyCode(b) && !(x && y && x !== y);
+}
+
 /**
  * True when two values say the same thing in different words: "TDS" and "three
  * times a day", "500mg" and "500 mg", "orally" and "Oral". Used so that agreeing
@@ -1460,7 +1467,7 @@ export function equivalentValues(field: string, a: string, b: string): boolean {
     return false;
   if (field === "name") return sameMedicine(x, y);
   if (field === "route") return normalizeRoute(x).toLowerCase() === normalizeRoute(y).toLowerCase();
-  if (field === "frequency" && frequencyCode(x) && frequencyCode(x) === frequencyCode(y)) return true;
+  if (field === "frequency" && sameFrequency(x, y)) return true;
   if (canonicalText(x) === canonicalText(y)) return true;
   // A code is one only when every character is, in order: "A-100" is not "100-A".
   const code = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, "");

@@ -854,7 +854,7 @@ export function packDifference(
   if (named.some((kind) => !asked.includes(kind))) return "kind";
   if (
     contained.some((kind) => !slowIn([...asked, ...named]).includes(kind)) &&
-    namesIngredient(prescribed, composition)
+    namesIngredient(prescribed, composition, name)
   )
     return "kind";
   if (shareNone(new Set(saltsOf(prescribed)), new Set(saltsOf(name))) || saltsDiffer(prescribed, composition))
@@ -902,16 +902,21 @@ function packFormDiffers(prescribed: string, name: string, composition: string):
 }
 /** The words of a name that say what the medicine is, without its salt. */
 const nameWords = (text: string) => words(text).filter((w) => w.length >= 4 && !NOISE.has(w) && !SALTS.has(w));
-/** Whether the name is that of what the composition contains, and not a brand. */
-function namesIngredient(name: string, composition: string): boolean {
+/**
+ * Whether the name is that of what the composition contains, and not a brand. A word that is also printed as the name
+ * of the pack is its brand, however much it is spelt like the ingredient: "Gliclazin" of gliclazide.
+ */
+function namesIngredient(name: string, composition: string, printed: string): boolean {
   if (brandsOf(name).length) return false;
   const contained = nameWords(composition);
+  const brand = (w: string) => words(printed).includes(w) && !contained.includes(w) && !snap(w);
   return words(name).some(
     (w) =>
       GENERICS.has(w) ||
       SHORT_FORMS.has(w) ||
       (nameWords(w).length > 0 &&
         kindsOf(w).length === 0 &&
+        !brand(w) &&
         contained.some((c) => slipDistance(w, c) <= slipLimit(Math.min(w.length, c.length)))),
   );
 }
@@ -1664,9 +1669,24 @@ export function medicinesNotTaken(text: string, named: string[] = []): string[] 
   return [...new Set(names)];
 }
 
-/** A frequency in one wording ("TDS", "1-1-1", "three times a day" are all "3/day"), or null when unrecognised. */
+/** "A/F", "p.c.", "before meals": says how a medicine is taken with food, and nothing of how often. */
+const FOOD_NOTE = String.raw`\(?(?:[ab] ?[/-] ?f|[ap]c|(?:after|before|with) (?:food|meals?))\)?`;
+const FOOD_BESIDE = new RegExp(`^${FOOD_NOTE}[ ,]+|[ ,]+${FOOD_NOTE}$`, "g");
+const plainFrequency = (text: string) => text.toLowerCase().replace(/[.]/g, "").replace(/\s+/g, " ").trim();
+/** Whether a frequency is before, after or with food, or null when it does not say. */
+export function foodOf(text: string): "before" | "after" | "with" | null {
+  const note = plainFrequency(text)
+    .match(new RegExp(`(?:^|[ ,])${FOOD_NOTE}(?=[ ,]|$)`))?.[0]
+    .replace(/[ ,(]+/, "");
+  if (!note) return null;
+  return note.startsWith("with") ? "with" : /^b|^ac/.test(note) ? "before" : "after";
+}
+/**
+ * A frequency in one wording ("TDS", "1-1-1", "three times a day" are all "3/day"), or null when unrecognised. What it
+ * says of food ("1-0-0 A/F") is left out: see foodOf.
+ */
 export function frequencyCode(text: string): string | null {
-  const v = text.toLowerCase().replace(/[.]/g, "").replace(/\s+/g, " ").trim();
+  const v = plainFrequency(text).replace(FOOD_BESIDE, "");
   const rules: [RegExp, string][] = [
     [/^(?:od|qd|once (?:a |per )?day|once daily|daily|every day|1-0-0|0-1-0|1 time (?:a|per) day|q24h)$/, "1/day"],
     [

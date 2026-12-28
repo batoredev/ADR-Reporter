@@ -4,6 +4,7 @@ import {
   choosePack,
   groupPacks,
   joinByBatch,
+  labelsOfBox,
   looksAlike,
   mergeDuplicateRows,
   reportName,
@@ -734,5 +735,24 @@ describe("two entries of one medicine", () => {
     });
     expect(merge(values, true)).toMatchObject([{ lost: [{ field: "dose", value: "2 tabs" }] }]);
     expect(values.suspectedMedicines).toHaveLength(1);
+  });
+});
+
+describe("what the sides of one box say is in it", () => {
+  const SLOW = "Metformin Hydrochloride Prolonged-Release Tablets IP";
+  const PLAIN = "Metformin Hydrochloride IP 500 mg";
+  it("is the side that tells the kind, whichever side is in hand", () => {
+    expect(labelsOfBox([PLAIN], [SLOW])).toEqual([SLOW]);
+    expect(labelsOfBox([SLOW], [PLAIN])).toEqual([SLOW]);
+    // A side with only the brand or the maker.
+    expect(labelsOfBox([], [PLAIN, SLOW])).toEqual([SLOW]);
+  });
+  it("is the side in hand when no side tells a kind", () => {
+    expect(labelsOfBox([PLAIN], ["Metformin Tablets IP"])).toEqual([PLAIN]);
+    expect(labelsOfBox([], [])).toEqual([]);
+  });
+  it("takes nothing from a label with another ingredient or strength", () => {
+    expect(labelsOfBox([PLAIN], ["Gliclazide Prolonged-Release Tablets"])).toEqual([PLAIN]);
+    expect(labelsOfBox([PLAIN], ["Metformin Prolonged-Release Tablets 1000 mg"])).toEqual([PLAIN]);
   });
 });

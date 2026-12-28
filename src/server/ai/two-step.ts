@@ -463,6 +463,9 @@ const AMOUNT = /\d\s*(?:mg|mcg|[µμ]g|g|gm|iu|i\.u\.|%)(?![a-z])/i;
 const SLOGAN =
   /\b(?:relie\w*|help\w*|treat\w*|fast|rapid|action|acting|formula|natural|flavou?r\w*|effective|heals?|remov\w*|softe\w*|taste)\b/i;
 
+/** A heading or footnote of a "Supplement facts" table: "Amount per Serving %RDA Value", "***No RDA established." */
+const TABLE_NOTE = /\bR\.?D\.?A\b|\bdaily\s+values?\b|\bper\s+serving\b|\bserving\s+size\b/i;
+
 /**
  * The composition without the words printed around it. The model copies neighbouring lines in with it ("Metronidazole
  * 500 mg Antiprotozoal | Anaerobicidal", "... LAMISIL 1% Broad spectrum antifungal Cream 15 g"): each printed line that
@@ -470,7 +473,12 @@ const SLOGAN =
  * is kept, because the same brand may also be a syrup.
  */
 function withoutNeighbours(composition: string, name: string | null, lines: string[]): string {
-  let text = ` ${composition.replace(/\s+/g, " ").trim()} `;
+  const table = lines.some((line) => TABLE_NOTE.test(line));
+  // The stars that lead to a footnote, and the full stop before them: "Melatonin 5 mg. ***".
+  const own = table
+    ? composition.replace(/\*+/g, " ").replace(/(\d\s*(?:mg|mcg|g|iu))\.(?=\s|$)/gi, "$1")
+    : composition;
+  let text = ` ${own.replace(/\s+/g, " ").trim()} `;
   let form: string | undefined;
   const take = (words: string, by = " ") => {
     const parts = words.split(/[\s|,;]+/).filter(Boolean);
@@ -487,10 +495,14 @@ function withoutNeighbours(composition: string, name: string | null, lines: stri
     .toLowerCase();
   for (const [i, line] of lines.entries()) {
     const t = fold(line)
-      .replace(/[®™]/g, "")
+      .replace(/[®™]|^\*+|\*+$/g, "")
       .replace(/\s+/g, " ")
       .replace(/[\s;:,]+$/, "")
       .trim();
+    if (TABLE_NOTE.test(t) && !(AMOUNT.test(t) && ingredientsIn(t).length)) {
+      take(t);
+      continue;
+    }
     const purpose = t.replace(DOSAGE_FORM, "").replace(/[\s.]+$/, "");
     const parts = purpose
       .split(/[|,;&/]|\band\b/i)
@@ -564,6 +576,8 @@ const KEPT_NAME = new WeakSet<object>();
 /** How often, as prescriptions write it: "TDS", "T.i.d.", "Q6H", "1-0-1", "once daily", "at bedtime". */
 const FREQUENCY_WORDS =
   /(?<![\w-])(?:[obt]\.?\s?d\.?(?:\s?s\.?)?|[btq]\.?\s?i\.?\s?d\.?|q\.?d\.?s\.?|h\.?\s?s\.?|sos|prn|stat|q\s?\d{1,2}\s?h|(?:once|twice|thrice|(?:two|three|four|[234])\s+times)\s+(?:a\s+day|daily|per\s+day|a\s+week|weekly)|every\s+\d{1,2}\s+hours?|at\s+(?:bedtime|night)|(?:[0-4]|½|1\/2)(?:\s?[-+]\s?(?:[0-4]|½|1\/2)){2,3})(?![\w-])/gi;
+/** With or without food, which says nothing of how often: "A/F", "B-F", "after meals". */
+const FOOD_NOTE = /^\(?((?:[ab]\s?[/.-]\s?f|[ap]\.\s?c)\.?|(?:after|before|with)\s+(?:food|meals?))\)?$/i;
 /** How much at a time. A strength ("500 mg") is part of the medicine's name, not a dose. */
 const DOSE_WORDS = new RegExp(
   `${WHOLE_AMOUNT}\\s?(?:ml|tabs?|tablets?|caps?|capsules?|drops?|puffs?|sprays?|units?|amps?|ampoules?|tsp|teaspoons?|sachets?)\\b`,
@@ -611,6 +625,39 @@ function onlyOne(own: string[], pattern: RegExp, accept = (_value: string) => tr
   return null;
 }
 
+// The words before a history label that belong to it: without its "no", "No H/O DM" would say the opposite.
+const BEFORE_HISTORY =
+  "(?:\\b(?:no|nil|not|a|any|significant|relevant|past|personal|previous|denies|without|other|known)\\s+)*";
+/** "H/O", "K/C/O": wherever they stand in a line, but not "F/H/O". */
+const HISTORY_SIGN = new RegExp(`${BEFORE_HISTORY}(?<![\\w/])(?:h\\s?/\\s?o|k\\s?/\\s?c\\s?/\\s?o)\\b`, "i");
+/** In words, only at the start of a line: "history of allergy" is also in warnings and on printed forms. */
+const HISTORY_LABEL =
+  /^(?:(?:no|nil|not\s+a)\s+)?(?:(?:significant|relevant|known|past|medical|drug|food)\s+)*(?:(?<=known\s+)case\s+of|history(?:\s+of(?!\s+present)|\s*[:-])|allerg(?:y|ies|ic)(?:\s+to\b|\s*[:-]))|^pmhx?\b/i;
+/** Complete without anything after it. */
+const NO_ALLERGY = /^(?:nkd?a\b|(?:no|nil)\s+(?:known\s+)?(?:(?:drug|food)\s+)?allerg(?:y|ies)\b)/i;
+/** "x 3 days", "since 2 weeks", "2 days back": what the patient came with, not what they had before. */
+const OF_LATE = /\b\d{1,3}\s*(?:hrs?|hours?|d|days?|wks?|weeks?)\b/i;
+
+/**
+ * The patient's history as each line of a prescription gives it ("K/C/O DM, HTN", "Known allergy to Penicillin"), in
+ * the words written there. Not a relative's, not today's complaint, and not a printed heading left empty.
+ */
+function historyLines(lines: string[]): string[] {
+  return lines.flatMap((line) => {
+    const t = line.replace(/^[\s•*>-]+/, "").trim();
+    if (/\bfamily\b/i.test(t)) return [];
+    const at = NO_ALLERGY.test(t) || HISTORY_LABEL.test(t) ? 0 : t.search(HISTORY_SIGN);
+    if (at < 0) return [];
+    const written = t
+      .slice(at)
+      .split(VITALS)[0]
+      .replace(/[\s.,;:-]+$/, "");
+    const told = written.replace(HISTORY_LABEL, "").replace(HISTORY_SIGN, "");
+    if (!NO_ALLERGY.test(written) && (!/[a-z]{2}/i.test(told) || /^\W*y(?:es)?\W+no?\W*$/i.test(told))) return [];
+    return written.length > 160 || OF_LATE.test(written) ? [] : [written];
+  });
+}
+
 /**
  * Corrects what a small model gets wrong in predictable ways, as a careful reader would:
  * - a box with pack markings and no patient or date is a pack, even if it says "Rx";
@@ -619,7 +666,8 @@ function onlyOne(own: string[], pattern: RegExp, accept = (_value: string) => tr
  * - on a pack, the brand ("MEFTAL-P", "Moxikind® CV") is the name and the generic text is the composition;
  * - a "Composition" block's ingredient lines together are the composition;
  * - the diagnosis written after "Clinical Description" or "Dx", without the vital signs beside it;
- * - handwriting slips in frequencies and courses ("50S" and "SDS" are SOS, "x sd" is x 5d).
+ * - handwriting slips in frequencies and courses ("50S" and "SDS" are SOS, "x sd" is x 5d);
+ * - the patient's history on a line of its own ("H/O Migraine with Vertigo") that was left out.
  */
 export function reviseReading(compact: CompactReading, transcript: string): CompactReading {
   const out: CompactReading = { ...compact, medicines: compact.medicines.map((m) => ({ ...m })) };
@@ -657,8 +705,13 @@ export function reviseReading(compact: CompactReading, transcript: string): Comp
       const line = lines.find((l) => l.toLowerCase().includes(name));
       const rest = line ? line.slice(line.toLowerCase().indexOf(name) + name.length) : "";
       const own = line ? [rest, ...dosingLines(lines, lines.indexOf(line), out.medicines, m)] : [];
-      // "0-0-1" or "TDS" written beside the medicine, or on the line under it, that the model left out.
-      if (!m.frequency) m.frequency = onlyOne(own, FREQUENCY_WORDS);
+      // "0-0-1" or "TDS" written beside the medicine, or on the line under it, that the model left out; of "1-0-0 A/F"
+      // it may give only the "A/F".
+      const food = m.frequency?.trim().match(FOOD_NOTE)?.[1];
+      if (!m.frequency || food) {
+        const often = onlyOne(own, FREQUENCY_WORDS);
+        m.frequency = often && food ? `${often} ${food}` : often;
+      }
       if (!m.dose) m.dose = onlyOne(own, DOSE_WORDS, isOneDose);
       if (!m.duration) {
         const course = rest.match(
@@ -834,7 +887,8 @@ export function reviseReading(compact: CompactReading, transcript: string): Comp
     const block: string[] = [];
     if (start >= 0)
       for (const line of lines.slice(start + 1, start + 12)) {
-        if (/\b(?:excipients?|colou?r|storage|dosage|keep out|mfg|batch|schedule)\b/i.test(line)) break;
+        if (/\b(?:excipients?|other\s+ingredients|colou?r|storage|dosage|keep out|mfg|batch|schedule)\b/i.test(line))
+          break;
         if (looksGeneric(line)) block.push(line.replace(/\s*(?:[.…·_]\s?){3,}\s*/g, " ").trim());
       }
     const blockText = block.join(" ");
@@ -918,7 +972,17 @@ export function reviseReading(compact: CompactReading, transcript: string): Comp
     } else m.manufacturer = null;
   }
 
-  if (!out.diagnosis && ["PRESCRIPTION", "CLINICAL_NOTE", "DISCHARGE_SUMMARY"].includes(out.documentType)) {
+  const clinical = ["PRESCRIPTION", "CLINICAL_NOTE", "DISCHARGE_SUMMARY"].includes(out.documentType);
+  if (clinical) {
+    const same = (a: string, b: string) => sharedWords(a, b) >= 0.8 || sharedWords(b, a) >= 0.8;
+    // "H/O rash after Amoxicillin" that was read as the reaction is no history as well.
+    const reactions = [out.reaction, out.reactionDetails].filter((v): v is string => !!v?.trim());
+    const history = out.medicalHistory?.split(";").filter((part) => part.trim()) ?? [];
+    for (const line of historyLines(lines))
+      if (![...history, ...reactions].some((known) => same(known, line))) history.push(line);
+    if (history.length) out.medicalHistory = history.map((part) => part.trim()).join("; ");
+  }
+  if (!out.diagnosis && clinical) {
     // Not "c/o": it also means "care of" before a name in an address.
     const at = lines.findIndex((l) => /\b(?:clinical description|diagnosis|dx|impression)\b\s*[:-]?/i.test(l));
     if (at >= 0) {
