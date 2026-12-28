@@ -1,9 +1,11 @@
-"""ADR Reporter photo reader on a Kaggle notebook (GPU T4 x2), reached through a fixed Cloudflare Tunnel address.
+"""ADR Reporter photo reader on a Kaggle notebook (GPU T4 x2), reached through a Cloudflare Tunnel address.
 
 Run it as the only cell of a private Kaggle notebook with: Accelerator "GPU T4 x2", Internet on, the private dataset
-with the model files added, and two Kaggle secrets attached (Add-ons > Secrets):
-    CF_TUNNEL_TOKEN      the token of the Cloudflare tunnel whose public hostname points at http://localhost:8080
+with the model files added, and these Kaggle secrets attached (Add-ons > Secrets):
     MODEL_SERVER_TOKEN   the access key; the same value goes in Supabase as OLLAMA_API_KEY
+    CF_TUNNEL_TOKEN      only with a domain of your own: the token of the Cloudflare tunnel whose public hostname points
+                         at http://localhost:8080. Without it a free temporary address is used, and the log shows the
+                         two values for Supabase. That address is new at every start.
 Use "Save Version > Save & Run All" for the demo: the run keeps going with the browser closed, up to Kaggle's limit.
 
 Nothing secret is printed or written under /kaggle/working (Kaggle keeps that folder as the run's output).
@@ -12,6 +14,7 @@ Nothing secret is printed or written under /kaggle/working (Kaggle keeps that fo
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -44,13 +47,16 @@ def run(cmd, **kw):
     subprocess.run(cmd, check=True, shell=isinstance(cmd, str), **kw)
 
 
-def secret(name):
+def secret(name, required=True):
     from kaggle_secrets import UserSecretsClient
 
-    value = UserSecretsClient().get_secret(name)
-    if not value:
+    try:
+        value = (UserSecretsClient().get_secret(name) or "").strip()
+    except Exception:  # Kaggle raises an error of its own for a secret that is missing or not attached
+        value = ""
+    if not value and required:
         sys.exit(f"Kaggle secret {name} is missing: attach it under Add-ons > Secrets.")
-    return value.strip()
+    return value
 
 
 def start(name, cmd, env=None):
@@ -71,6 +77,36 @@ def wait_http(url, headers=None, tries=90):
     raise RuntimeError(f"{url} did not answer")
 
 
+def temporary_address(log, start_at, access_key):
+    """Waits for the free trycloudflare.com address in the tunnel's log, checks it from outside and shows it."""
+    for _ in range(60):
+        text = log.read_bytes()[start_at:].decode("utf-8", "replace") if log.exists() else ""
+        found = re.findall(r"https://(?!api\.)[a-z0-9-]+\.trycloudflare\.com", text)
+        if found:
+            break
+        time.sleep(2)
+    else:
+        say("NO ADDRESS: Cloudflare gave no temporary address. Stop the notebook and run it again.")
+        return
+    address = found[-1]
+    say("PUT THESE TWO VALUES IN SUPABASE (they change at every start):")
+    print(f"    OLLAMA_BASE_URL    {address}\n    PACK_DETECTOR_URL  {address}/detector", flush=True)
+    # Asking for a new name too early makes name servers remember for a while that it does not exist.
+    headers = {"Authorization": f"Bearer {access_key}", "User-Agent": "adr-reader-check"}
+    status = "no answer yet"
+    for _ in range(9):
+        time.sleep(20)
+        try:
+            with urllib.request.urlopen(urllib.request.Request(f"{address}/api/tags", headers=headers), timeout=10) as r:
+                status = r.status
+            break
+        except urllib.error.HTTPError as e:
+            status = e.code
+        except Exception:
+            pass
+    say(f"address from outside: {status} (want 200; what counts is <API URL>/health/reader)")
+
+
 def model_dir():
     """The private dataset folder that holds Modelfile, the structurer .gguf and detector/model.pt + result.json."""
     for modelfile in pathlib.Path("/kaggle/input").rglob("Modelfile"):
@@ -87,12 +123,14 @@ def download(url, dest):
 
 
 def main():
-    tunnel_token = secret("CF_TUNNEL_TOKEN")
     access_key = secret("MODEL_SERVER_TOKEN")
+    tunnel_token = secret("CF_TUNNEL_TOKEN", required=False)
     models = model_dir()
     run("nvidia-smi --query-gpu=index,name,memory.total --format=csv")
 
     # 1. Ollama, pinned, listening on loopback only.
+    if not shutil.which("zstd"):  # Ollama's installer stops without it
+        run("apt-get update -qq && apt-get install -y -qq zstd")
     if not shutil.which("ollama"):
         run(f"curl -fsSL https://ollama.com/install.sh | OLLAMA_VERSION={OLLAMA_VERSION} sh")
     start("ollama", ["ollama", "serve"], {
@@ -135,12 +173,16 @@ def main():
     start("gateway", [str(caddy), "run", "--config", str(caddyfile), "--adapter", "caddyfile"],
           {"MODEL_SERVER_TOKEN": access_key})
 
-    # 5. The tunnel: the fixed public hostname set in Cloudflare points at http://localhost:8080.
+    # 5. The tunnel: with a token, the fixed public hostname set in Cloudflare points at http://localhost:8080. Without
+    #    one, Cloudflare gives a free temporary address.
     cloudflared = WORK / "cloudflared"
     if not cloudflared.exists():
         download("https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64", cloudflared)
         cloudflared.chmod(0o755)
-    start("tunnel", [str(cloudflared), "tunnel", "--no-autoupdate", "run"], {"TUNNEL_TOKEN": tunnel_token})
+    if tunnel_token:
+        start("tunnel", [str(cloudflared), "tunnel", "--no-autoupdate", "run"], {"TUNNEL_TOKEN": tunnel_token})
+    else:
+        start("tunnel", [str(cloudflared), "tunnel", "--no-autoupdate", "--url", "http://localhost:8080"])
 
     # 6. Checks through the gateway, and load every model once so the first real photo is not slow.
     auth = {"Authorization": f"Bearer {access_key}"}
@@ -156,7 +198,10 @@ def main():
         t = time.time()
         urllib.request.urlopen(req, timeout=600).read()
         say(f"warmed {name} in {time.time() - t:.0f} s")
-    say("READY. Check from outside: https://<your hostname>/api/tags with the access key.")
+    tunnel_log = LOGS / "tunnel.log"
+    if not tunnel_token:
+        temporary_address(tunnel_log, 0, access_key)
+    say("READY. Now open <API URL>/health/reader: it should say reader ok and helper ok.")
 
     # 7. Stay up, restart anything that stops, until the session limit is near.
     end = time.time() + KEEP_HOURS * 3600
@@ -165,7 +210,10 @@ def main():
         for name, (cmd, env, p) in list(procs.items()):
             if p.poll() is not None:
                 say(f"{name} stopped (exit {p.returncode}); restarting")
+                logged = tunnel_log.stat().st_size if tunnel_log.exists() else 0
                 start(name, cmd, env)
+                if name == "tunnel" and not tunnel_token:
+                    temporary_address(tunnel_log, logged, access_key)
         say("alive: " + ", ".join(f"{n}={'up' if p.poll() is None else 'down'}" for n, (_, _, p) in procs.items()))
 
 

@@ -1,10 +1,15 @@
 # ADR Reporter photo reader on Kaggle (for the Jan 5 showing)
 
 The Kaggle version of `deploy/model-server`: Ollama (photo reader, trained structurer, chat model), the pack helper and
-the access-key gateway, reached through a fixed Cloudflare Tunnel address. Fictional data only.
-Not yet run on Kaggle: the first run is the test.
+the access-key gateway, reached through a Cloudflare Tunnel address. Fictional data only.
+Not yet run on Kaggle: the first run is the test. The script itself was run in a Linux container with stand-in models.
 
-## Once: Cloudflare (Srinivaas)
+The whole cloud test, step by step (Kaggle, Supabase, website): [docs/CLOUD_TESTING.md](../../docs/CLOUD_TESTING.md).
+
+Without a domain of your own, skip the Cloudflare part and leave out `CF_TUNNEL_TOKEN`: the script then uses a free
+temporary address and shows it in its log. It is new at every start, so set the two Supabase secrets each time.
+
+## Once: Cloudflare, only with a domain of your own (Srinivaas)
 
 1. Zero Trust > Networks > Tunnels > Create a tunnel (cloudflared), name it `adr-reader`. Copy its token.
 2. Public hostname: a subdomain such as `models.<your domain>` -> service `http://localhost:8080`.
@@ -19,15 +24,15 @@ Not yet run on Kaggle: the first run is the test.
    `detector/model.pt`, `detector/result.json` (tested run 20261128-195650), and this folder's
    `adr_kaggle_reader.py` and `Caddyfile.kaggle`. Never make it public.
 3. New PRIVATE notebook: Accelerator GPU T4 x2, Internet on, add the dataset, and under Add-ons > Secrets add
-   `CF_TUNNEL_TOKEN` and `MODEL_SERVER_TOKEN` (make it with `openssl rand -hex 32`).
-4. One cell: `!python /kaggle/input/adr-reader-models/adr_kaggle_reader.py`
+   `MODEL_SERVER_TOKEN` (make it with `openssl rand -hex 32`) and, with your own domain, `CF_TUNNEL_TOKEN`.
+4. One cell: `!python -u "$(find -L /kaggle/input -name adr_kaggle_reader.py | head -1)"`
 
 ## Each showing
 
 Save Version > Save & Run All at least 45 minutes before. The log ends with READY and lists the models. It stays up
 for 11.5 hours (ADR_KEEP_HOURS) and restarts any part that stops.
 
-## Supabase secrets (once; the address never changes)
+## Supabase secrets (once with your own domain; otherwise the address changes at every start)
 
 ```
 AI_PROVIDER=ollama

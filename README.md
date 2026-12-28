@@ -212,6 +212,8 @@ npm run db:reset
 
 ## Deploy: Supabase + Cloudflare Pages
 
+To test everything in the cloud with free services, follow [docs/CLOUD_TESTING.md](docs/CLOUD_TESTING.md).
+
 How the deployed app is put together:
 
 - **Website:** static files on **Cloudflare Pages**. The free plan is enough. Every page loads its data from the API.
