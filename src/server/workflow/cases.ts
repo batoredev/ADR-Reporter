@@ -516,7 +516,9 @@ export async function submitCase(
       where: { id: c.id },
       data: {
         status: resubmission ? "RESUBMITTED" : "SUBMITTED",
-        ...(open.length || input.patient === "UNKNOWN" ? { isPotentiallySerious: true } : {}),
+        // Worked out again each time: what made an earlier version urgent may be settled by now.
+        isPotentiallySerious:
+          caseFieldsFromForm(values).isPotentiallySerious || open.length > 0 || input.patient === "UNKNOWN",
         firstSubmittedAt: c.firstSubmittedAt ?? now,
         lastSubmittedAt: now,
         currentVersion: versionNo,

@@ -294,4 +294,24 @@ describe.skipIf(!hasTestDb)("whether the patient is alive, said when the report 
     await verify(id);
     await expect(approveCase(reviewer, id, 2)).resolves.toHaveProperty("versionNo", 3);
   });
+
+  it("is not urgent any more once the patient is known to be alive, also when nothing else was changed", async () => {
+    const id = await draft({ outcome: "RECOVERING", seriousAnswer: "NO", seriousnessCriteria: [] });
+    const urgent = async () => (await db.adrCase.findUniqueOrThrow({ where: { id } })).isPotentiallySerious;
+    await send(id, { patient: "UNKNOWN" });
+    expect(await urgent()).toBe(true);
+    await claimCase(reviewer, id);
+    await returnCase(reviewer, id, "Please find out how the patient is", 1);
+    await send(id, { patient: "ALIVE" });
+    expect(await urgent()).toBe(false);
+  });
+
+  it("stays urgent when the reaction itself was serious", async () => {
+    const id = await draft({ outcome: "RECOVERING", seriousAnswer: "YES", seriousnessCriteria: ["LIFE_THREATENING"] });
+    await send(id, { patient: "UNKNOWN" });
+    await claimCase(reviewer, id);
+    await returnCase(reviewer, id, "Please find out how the patient is", 1);
+    await send(id, { patient: "ALIVE" });
+    expect((await db.adrCase.findUniqueOrThrow({ where: { id } })).isPotentiallySerious).toBe(true);
+  });
 });
