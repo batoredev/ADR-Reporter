@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  dosageForm,
   bestMedicineName,
   compareMedicines,
   differentIngredients,
@@ -501,6 +502,8 @@ describe("what a pack says that the prescribed name does not", () => {
     ["Clotrimazole cream", "Candid cream", "Clotrimazole Gel 1% w/w", "form"],
     ["Omeprazole capsule", "Omez capsule", "Omeprazole IP (as enteric coated granules) 20 mg", null],
     ["Omeprazole capsule", "Omez capsule", "Omeprazole gastro-resistant granules 20 mg", null],
+    ["Domperidone SR capsule", "Zorvane SR capsule", "Domperidone (prolonged release granules) 30 mg", null],
+    ["Domperidone SR capsule", "Zorvane SR capsule", "Domperidone (as sustained-release pellets) 30 mg", null],
     ["Inj. Pantoprazole 40 mg", "Pan 40 injection", "Pantoprazole Sodium freeze-dried powder 40 mg", null],
     ["Paracetamol drops", "Calpol drops", "Paracetamol Paediatric Oral Suspension IP 100 mg/ml", null],
     // Drops for a child are sold as a suspension.
@@ -1498,4 +1501,103 @@ describe("labels of two packs that name different active ingredients", () => {
     expect(differentIngredients(a, b)).toBe(two);
     expect(differentIngredients(b, a)).toBe(two);
   });
+});
+
+describe("DSR, which is domperidone in slow release", () => {
+  const LABEL =
+    "Rabeprazole 20 mg (gastro-resistant granules) with Domperidone 25 mg (Prolonged release granules) in a capsule";
+  it.each([
+    ["Nidrapan DSR", LABEL],
+    ["Nidrapan DSR OD", LABEL],
+    ["Nidrapan DSR", "Rabeprazole + Domperidone SR"],
+    ["Nidrapan DSR (Rabeprazole & Domperidone Sustained Release Capsules)", "Nidrapan DSR"],
+    ["Nidrapan DSR (Rabeprazole & Domperidone Sustained Release Capsules)", LABEL],
+  ])("is what the label says in words: %s / %s", (name, label) => {
+    expect(productDifference(name, label)).toBeNull();
+    expect(productDifference(label, name)).toBeNull();
+    expect(packDifference(name, { name: label, composition: label })).toBeNull();
+    expect(packDifference(label, { name, composition: LABEL })).toBeNull();
+  });
+  it.each([
+    ["Nidrapan DSR", "Rabeprazole 20 mg + Domperidone 10 mg capsule"],
+    ["Nidrapan DSR", "Rabeprazole SR 20 mg"],
+    ["Nidrapan DSR", "Nidrapan D"],
+    ["Rabeprazole + Domperidone", LABEL],
+    ["Domperidone 10 mg", "Domperidone SR 30 mg"],
+  ])("is not every medicine with domperidone or slow release: %s / %s", (a, b) => {
+    expect(productDifference(a, b)).toBe("kind");
+    expect(productDifference(b, a)).toBe("kind");
+    expect(packDifference(a, { name: b })).toBe("kind");
+  });
+});
+
+describe("a kind written with full stops", () => {
+  it.each([
+    ["Norvamet S.R. 500", "Norvamet SR 500"],
+    ["Norvamet-850 X.R.", "Norvamet-850 XR"],
+    ["norvamet x.r 850", "Norvamet XR 850"],
+    ["Metformin C. R. 500 mg", "Metformin CR 500 mg"],
+    ["Nidrapan D.S.R.", "Nidrapan DSR"],
+    ["Crolin D.S. syrup", "Crolin DS syrup"],
+  ])("is the same product: %s / %s", (dotted, plain) => {
+    expect(productDifference(dotted, plain)).toBeNull();
+    expect(packDifference(dotted, { name: plain })).toBeNull();
+    expect(packDifference(plain, { name: dotted })).toBeNull();
+    expect(medicineKey(dotted)).toBe(medicineKey(plain));
+  });
+  it("is still another product than the one without it", () => {
+    expect(productDifference("Norvamet S.R. 500", "Norvamet 500")).toBe("kind");
+    expect(productDifference("Nidrapan D.S.R.", "Nidrapan D")).toBe("kind");
+  });
+  it.each([
+    // The price, the rectum, a doctor's degree, and initials are no kinds.
+    ["Norvamet 500 M.R.P. 120", "Norvamet 500"],
+    ["Paracetamol 170 mg P.R.", "Paracetamol 170 mg"],
+    ["Norvamet 500 (Dr. S.R.Mehta)", "Norvamet 500"],
+  ])("is not found in: %s", (text, name) => expect(productDifference(text, name)).not.toBe("kind"));
+});
+
+describe("the strength on the front of a pack that also shows its contents", () => {
+  it.each([
+    ["Telma 40 (Telmisartan Tablets IP 40 mg)", "Telma 80"],
+    ["Telma 40 (Telmisartan Tablets IP 40 mg)", "Telma 20"],
+    ["Telma 40 (Telmisartan Tablets IP 40 mg)", "Telmisartan 80 mg"],
+    ["Norvamet 500 (Metformin 500 mg)", "Norvamet 1000"],
+    ["Rozavel EZ 10 (Rosuvastatin 10 mg + Ezetimibe 10 mg)", "Rozavel EZ 20"],
+    ["Rozavel EZ 20 (Rosuvastatin 20 mg + Ezetimibe 10 mg)", "Rozavel EZ 10"],
+    ["Rozavel EZ 20 (Rosuvastatin 20 mg + Ezetimibe 10 mg)", "Rozavel EZ 10 mg"],
+    ["Telma 40 mg (Telmisartan 40 mg)", "Telma 80"],
+    ["Augmentin 625 (Amoxycillin 500 mg + Clavulanic acid 125 mg)", "Augmentin 1250"],
+    ["Shelcal 500 (Calcium 500 mg + Vitamin D3 250 IU)", "Shelcal 1000"],
+    ["Encorate Chrono 300 (Sodium Valproate 200 mg + Valproic acid 87 mg)", "Encorate Chrono 600"],
+    ["Encorate Chrono 300 (Sodium Valproate 200 mg + Valproic acid 87 mg)", "Encorate Chrono 500"],
+  ])("is not added to them: %s / %s", (label, name) => {
+    expect(productDifference(label, name)).toBe("strength");
+    expect(productDifference(name, label)).toBe("strength");
+  });
+  it.each([
+    ["Telma 40 (Telmisartan Tablets IP 40 mg)", "Telma 40"],
+    ["Telma 40 (Telmisartan Tablets IP 40 mg)", "Telmisartan 40 mg"],
+    ["Rozavel EZ 10 (Rosuvastatin 10 mg + Ezetimibe 10 mg)", "Rozavel EZ 10"],
+    ["Augmentin 625 (Amoxycillin 500 mg + Clavulanic acid 125 mg)", "Augmentin 625"],
+    ["Augmentin (Amoxycillin 500 mg + Clavulanic acid 125 mg)", "Augmentin 625"],
+    ["Augmentin 500/125 mg", "Augmentin 625"],
+    ["Encorate Chrono 300 (Sodium Valproate 200 mg + Valproic acid 87 mg)", "Encorate Chrono 300"],
+    ["Encorate Chrono (Sodium Valproate 200 mg + Valproic acid 87 mg)", "Encorate Chrono 300"],
+    ["Shelcal 500 (Calcium 500 mg + Vitamin D3 250 IU)", "Shelcal 500"],
+  ])("is the same product: %s / %s", (label, name) => {
+    expect(productDifference(label, name)).toBeNull();
+    expect(productDifference(name, label)).toBeNull();
+  });
+});
+
+describe("granules inside a capsule or tablet", () => {
+  it.each([
+    ["Rabeprazole 20 mg (gastro-resistant granules) in a capsule", "capsule"],
+    ["Omeprazole Capsules IP 20 mg (as enteric coated granules)", "capsule"],
+    ["Zorvane tablet, 20 mg as coated granules", "tablet"],
+    ["Racecadotril granules 15 mg", "powder"],
+    ["Fosfomycin granules, 3 g sachet", "powder"],
+    ["Protein powder with a scoop", "powder"],
+  ])("are not its form: %s", (text, form) => expect(dosageForm(text)).toBe(form));
 });

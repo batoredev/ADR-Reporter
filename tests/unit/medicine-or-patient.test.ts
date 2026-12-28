@@ -47,6 +47,34 @@ describe("a medicine whose name ends in M or F", () => {
   });
 });
 
+describe("a medicine of several words with its strength", () => {
+  const texts = ["quelmar forte 40", "Quelmar Trio 40", "the quelmar gold 40", "quelmar sr 40"];
+  it.each([...texts, "Quelmar Nova 40", "I think quelmar 40", "probably quelmar 40"])(
+    "keeps its name where a medicine is asked for: %s",
+    (text) => expect(hidePatientName(text, false, { wanted: true })).toBe(text),
+  );
+  it.each(texts)("keeps it in any message: %s", (text) => expect(hidePatientName(text)).toBe(text));
+  it("keeps the name of a medicine in the report", () => {
+    expect(hidePatientName("Nova Quelmar 40", false, { known: ["Tab. Quelmar 20"] })).toBe("Nova Quelmar 40");
+    expect(hidePatientName("I think quelmar 40", false, { known: ["Quelmar 20"] })).toBe("I think quelmar 40");
+  });
+  it.each(["Nova Velmaron 40", "Ravi Kumar 34", "I think Ravi Kumar 34"])(
+    "is told from a patient only by the question, the report or such a word: %s",
+    (text) => expect(hidePatientName(text)).not.toMatch(/Velmaron|Kumar/),
+  );
+  it.each([
+    ["Ravi Kumar 34 M", "R.K. 34 M"],
+    ["Ravi Kumar 34 years", "R.K. 34 years"],
+    ["Mrs Lakshmi Devi 60", "Mrs L.D. 60"],
+    ["Mr Ravi Kumar 34", "Mr R.K. 34"],
+  ])("is no patient, whose name is hidden there too: %s", (text, hidden) =>
+    expect(hidePatientName(text, false, { wanted: true })).toBe(hidden),
+  );
+  it.each(["Ravi Kumar 34", "Maria La 34"])("is never seen where the patient is asked for: %s", (text) =>
+    expect(hidePatientName(text, true)).not.toContain(text.split(" ")[0]),
+  );
+});
+
 describe("a patient", () => {
   it.each([
     ["Ravi M", "R. M"],

@@ -237,6 +237,13 @@ function twoNames(a: MedicineReading, b: MedicineReading) {
 /** Two photos whose labels, both clear, name different active ingredients. */
 const otherLabel = (a: MedicineReading, b: MedicineReading) =>
   !a.compositionUncertain && !b.compositionUncertain && differentIngredients(a.composition ?? "", b.composition ?? "");
+/** Two fronts of which one has no number ("Quelmar"), and what is in them, both clear, tells two strengths. */
+const otherContents = (a: MedicineReading, b: MedicineReading) => {
+  if (!a.composition || !b.composition || a.compositionUncertain || b.compositionUncertain) return false;
+  if ([a, b].every((r) => /\d/.test(printedName(r)))) return false;
+  const [x, y] = [a, b].map((r) => `${printedName(r)} (${r.composition})`);
+  return productDifference(x, y) === "strength";
+};
 /** The same name with a digit read differently: "260 mg", hard to read, beside a clear "250 mg". */
 function digitSlip(a: string, b: string) {
   const [x, y] = [a, b].map((name): string[] => name.match(/\d+(?:\.\d+)?/g) ?? []);
@@ -267,7 +274,7 @@ function productsOf(readings: MedicineReading[]): Map<MedicineReading, number> {
   const oneBatch = (a: MedicineReading, b: MedicineReading) =>
     [...(batches.get(printed(a)) ?? [])].some((batch) => batches.get(printed(b))?.has(batch));
   const twoProducts = (a: MedicineReading, b: MedicineReading) =>
-    twoNames(a, b) || (otherLabel(a, b) && !oneBatch(a, b));
+    twoNames(a, b) || ((otherLabel(a, b) || otherContents(a, b)) && !oneBatch(a, b));
   const differing = names.filter((r) => names.some((o) => twoProducts(r, o)));
   const fitsTwo = (r: MedicineReading) => {
     const fitting = differing.filter((o) => !twoProducts(r, o));

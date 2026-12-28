@@ -7,6 +7,7 @@ import {
   labelsOfBox,
   looksAlike,
   mergeDuplicateRows,
+  packsNamed,
   reportName,
   type MedicineReading,
 } from "@/lib/domain/pack-groups";
@@ -755,4 +756,42 @@ describe("what the sides of one box say is in it", () => {
     expect(labelsOfBox([PLAIN], ["Gliclazide Prolonged-Release Tablets"])).toEqual([PLAIN]);
     expect(labelsOfBox([PLAIN], ["Metformin Prolonged-Release Tablets 1000 mg"])).toEqual([PLAIN]);
   });
+});
+
+describe("two fronts without a number, where only the contents tell the strength", () => {
+  const front = (composition: string, more: Partial<MedicineReading> = {}) =>
+    shows({ name: "Quelmar", composition, ...more });
+  const products = (...readings: MedicineReading[]) => groupPacks(readings).flatMap((p) => p.product ?? []);
+  it("are two products, and a name with the strength finds the right one", () => {
+    const packs = groupPacks([front("Telmisartan Tablets IP 20 mg"), front("Telmisartan Tablets IP 40 mg")]);
+    expect(packs.map((p) => p.product)).toEqual([
+      "Quelmar (Telmisartan Tablets IP 20 mg)",
+      "Quelmar (Telmisartan Tablets IP 40 mg)",
+    ]);
+    expect(packsNamed(packs, ["Quelmar 40"])).toEqual([packs[1]]);
+    expect(packsNamed(packs, ["Quelmar 20"])).toEqual([packs[0]]);
+    expect(packsNamed(packs, ["Quelmar"])).toEqual(packs);
+  });
+  it("are two products when one of them has its number on the front", () => {
+    const numbered = shows({ name: "Quelmar 20", composition: "Telmisartan Tablets IP 20 mg" });
+    expect(products(numbered, front("Telmisartan Tablets IP 40 mg"))).toHaveLength(2);
+    expect(products(numbered, front("Telmisartan Tablets IP 20 mg"))).toEqual([]);
+  });
+  it.each<[string, MedicineReading[]]>([
+    ["the same contents", [front("Telmisartan Tablets IP 20 mg"), front("Telmisartan 20 mg")]],
+    ["contents hard to read", [front("Telmisartan 20 mg"), front("Telmisartan 40 mg", { compositionUncertain: true })]],
+    [
+      "one batch number: one of them was read wrongly",
+      [front("Telmisartan 20 mg", { batch: "VDX00417" }), front("Telmisartan 40 mg", { batch: "VDX00417" })],
+    ],
+    ["only a part of the contents", [front("Telmisartan 40 mg"), front("Telmisartan 40 mg + Amlodipine 5 mg")]],
+    ["no amount on one side", [front("Telmisartan 40 mg"), front("Telmisartan Tablets IP")]],
+    [
+      "a number on both fronts, which decides",
+      [
+        shows({ name: "Quelmar 20", composition: "Telmisartan 20 mg" }),
+        shows({ name: "Quelmar 20", composition: "Telmisartan 200 mg" }),
+      ],
+    ],
+  ])("are one product with %s", (_, readings) => expect(products(...readings)).toEqual([]));
 });

@@ -257,4 +257,174 @@ describe.skipIf(!hasTestDb)("the sides of one box, photographed one by one", () 
     }
     expect(all).toMatch(/Zolv[ie]ra/);
   });
+
+  describe("when several sides in a row show no name", () => {
+    const A = "Okamet 500";
+    const B = "Zorvix 10";
+    const PAPER: Photo = ["prescription", { name: A, frequency: "BD" }, { name: B, frequency: "OD" }, OTHER];
+    const FRONT_A: Photo = ["pack", { name: A, composition: "Metformin Hydrochloride Tablets IP 500 mg" }];
+    const FRONT_B: Photo = ["pack", { name: B, composition: "Amlodipine Besylate Tablets IP 10 mg" }];
+    const MAKER_A: Photo = ["pack", { manufacturer: "Vedanta Labs" }];
+    const MAKER_B: Photo = ["pack", { manufacturer: "Norvane Pharma" }];
+    const BATCH_A: Photo = ["pack", { batchLot: "VDX-00417", expiryDate: "2028-04" }];
+    const BATCH_B: Photo = ["pack", { batchLot: "NRP-22391", expiryDate: "2027-11" }];
+    const [IS_A, IS_B] = [`${A} | VDX-00417 | 2028-04 | Vedanta Labs`, `${B} | NRP-22391 | 2027-11 | Norvane Pharma`];
+    /** The suspected medicine as the report has it, and which packs the reporter was asked about on the way there. */
+    async function suspected(name: string, photos: Photo[], owner?: string | ((text: string) => string)) {
+      const { user, id } = await start();
+      let view = await show(user, id, PAPER, ...photos);
+      const asked: string[] = [];
+      for (let i = 0; i < 6 && ["name", "owner"].includes(view.question?.field ?? ""); i++) {
+        const options = Object.keys(view.question!.options!);
+        const about = view.question!.field === "owner";
+        if (about) asked.push(/VDX-00417|NRP-22391|Vedanta Labs|Norvane Pharma/.exec(view.question!.text)![0]);
+        const its = typeof owner === "function" ? owner(view.question!.text) : owner;
+        const wanted = about ? (its ?? "NONE") : name;
+        view = await say(
+          user,
+          id,
+          view,
+          options.find((o) => o.startsWith(wanted))!,
+        );
+      }
+      const [first] = await report(user, id);
+      return { asked, first: first.replace(/ \([^)]*\)/, "") };
+    }
+
+    it.each<[string, Photo[]]>([
+      ["front, maker, batch", [FRONT_A, MAKER_A, BATCH_A]],
+      ["front, batch, maker", [FRONT_A, BATCH_A, MAKER_A]],
+      ["maker, batch, front", [MAKER_A, BATCH_A, FRONT_A]],
+      ["maker, front, batch", [MAKER_A, FRONT_A, BATCH_A]],
+    ])("they all belong to the only box: %s", async (_, photos) => {
+      expect(await suspected(A, photos)).toEqual({ asked: [], first: IS_A });
+    });
+
+    it.each<[string, Photo[]]>([
+      ["one box after the other", [FRONT_A, BATCH_A, BATCH_B, FRONT_B]],
+      ["with the makers", [FRONT_A, MAKER_A, BATCH_A, BATCH_B, MAKER_B, FRONT_B]],
+    ])("another batch number starts another box: %s", async (_, photos) => {
+      const makers = photos.length > 4;
+      const [a, b] = [IS_A, IS_B].map((all) => (makers ? all : all.replace(/[^|]+$/, " ")));
+      expect(await suspected(A, photos)).toEqual({ asked: [], first: a });
+      expect(await suspected(B, photos)).toEqual({ asked: [], first: b });
+    });
+
+    it("between two boxes they are not given to the next one, and one answer settles them", async () => {
+      const photos = [FRONT_A, MAKER_A, BATCH_A, FRONT_B, MAKER_B, BATCH_B];
+      expect(await suspected(A, photos, A)).toEqual({ asked: ["VDX-00417"], first: IS_A });
+      expect(await suspected(B, photos, A)).toEqual({ asked: ["VDX-00417"], first: IS_B });
+    });
+
+    it("between two boxes they are not given to the one before, when they are the next one's", async () => {
+      const photos = [FRONT_B, MAKER_A, BATCH_A, FRONT_A];
+      expect(await suspected(A, photos, A)).toEqual({ asked: ["VDX-00417", "Vedanta Labs"], first: IS_A });
+      expect((await suspected(B, photos, A)).first).toBe(`${B} |  |  | `);
+    });
+
+    it("a prescription between a box and its back does not give the back to the next box", async () => {
+      const PAPER_2: Photo = ["prescription", { name: "Dolo 650", frequency: "SOS" }];
+      const photos = [FRONT_A, PAPER_2, BATCH_A, FRONT_B];
+      expect(await suspected(A, photos, A)).toEqual({ asked: ["VDX-00417"], first: `${A} | VDX-00417 | 2028-04 | ` });
+      // The other way round it may be the next box's too: the same question as without the prescription.
+      expect(await suspected(A, [FRONT_A, BATCH_A, PAPER_2, FRONT_B], A)).toEqual({
+        asked: ["VDX-00417"],
+        first: `${A} | VDX-00417 | 2028-04 | `,
+      });
+    });
+
+    it("the back of one of two boxes on one photo is not given to the next box", async () => {
+      const both: Photo = ["pack", ...(FRONT_A.slice(1) as Shown[]), { name: "Dolo 650" }];
+      const { asked, first } = await suspected(A, [both, BATCH_A, FRONT_B], A);
+      expect({ asked, first }).toEqual({ asked: ["VDX-00417"], first: `${A} | VDX-00417 | 2028-04 | ` });
+    });
+
+    it("the second batch number after one box is asked about, and the first one stays", async () => {
+      expect(await suspected(A, [FRONT_A, BATCH_A, BATCH_B])).toEqual({
+        asked: ["NRP-22391"],
+        first: `${A} | VDX-00417 | 2028-04 | `,
+      });
+    });
+
+    it("a maker that both boxes have does not decide while one of them shows none yet", async () => {
+      const PAPER_2: Photo = ["prescription", { name: "Dolo 650", frequency: "SOS" }];
+      const back: Photo = ["pack", { ...(BATCH_A[1] as Shown), ...(MAKER_A[1] as Shown) }];
+      const photos = [MAKER_A, FRONT_B, FRONT_A, PAPER_2, back];
+      const its = (text: string) => (/VDX-00417/.test(text) ? A : B);
+      expect((await suspected(B, photos, its)).first).toBe(`${B} |  |  | Vedanta Labs`);
+      expect((await suspected(A, photos, its)).first).toBe(IS_A);
+    });
+
+    it("a side behind another box's batch is not given to the box before that", async () => {
+      const PAPER_2: Photo = ["prescription", { name: "Dolo 650", frequency: "SOS" }];
+      const photos = [FRONT_B, BATCH_B, BATCH_A, MAKER_A, PAPER_2, FRONT_A];
+      // Nobody says whose they are: they stay out, and are not taken for the first box's.
+      expect((await suspected(B, photos)).first).toBe(`${B} | NRP-22391 | 2027-11 | `);
+      expect((await suspected(A, photos, A)).first).toBe(IS_A);
+    });
+
+    it.each<[string, Photo[]]>([
+      ["a side of each before it, two companies", [MAKER_B, BATCH_A, MAKER_A]],
+      ["a side of each before it, one company", [MAKER_A, BATCH_A, MAKER_A]],
+      ["one side before it", [BATCH_A]],
+      ["one side before and one behind it", [MAKER_B, BATCH_A]],
+    ])(
+      "a prescription in the middle of the next box does not give its batch to the first: %s",
+      async (label, sides) => {
+        const PAPER_2: Photo = ["prescription", { name: "Dolo 650", frequency: "SOS" }];
+        const behind = label.endsWith("behind it") ? [MAKER_A] : [];
+        const photos = [FRONT_B, ...sides, PAPER_2, ...behind, FRONT_A];
+        const of = (text: string) => (/Norvane/.test(text) ? B : A);
+        expect((await suspected(B, photos, of)).first).not.toMatch(/VDX-00417/);
+        expect((await suspected(A, photos, of)).first).toMatch(/^Okamet 500 \| VDX-00417 \| 2028-04 \| /);
+      },
+    );
+
+    it("are still the box's when the prescription says the medicine without the kind", async () => {
+      const { user, id } = await start();
+      const kind = { name: "Okamet", composition: "Metformin Hydrochloride Sustained Release Tablets IP 500 mg" };
+      const paper: Photo = ["prescription", { name: "Metformin 500 mg" }, { name: B, frequency: "OD" }, OTHER];
+      let view = await show(user, id, paper, ["pack", kind], ["pack", kind], MAKER_A, BATCH_A);
+      expect(view.question?.field).toBe("taken");
+      for (const wanted of [/^Okamet/, /^Okamet/])
+        view = await say(
+          user,
+          id,
+          view,
+          Object.keys(view.question!.options!).find((o) => wanted.test(o))!,
+        );
+      expect(view.question?.field).not.toBe("owner");
+      expect((await report(user, id))[0]).toMatch(/^Okamet.* \| VDX-00417 \| 2028-04 \| Vedanta Labs$/);
+    });
+  });
+
+  it("a side that says in words what DSR means is the same box", async () => {
+    const { user, id } = await start();
+    const view = await show(
+      user,
+      id,
+      ["prescription", { name: "Nidrapan DSR", frequency: "OD" }, OTHER],
+      ["pack", { name: "NIDRAPAN DSR", composition: "Rabeprazole & Domperidone Prolonged Release Capsules IP" }],
+      [
+        "pack",
+        {
+          composition:
+            "Rabeprazole 20 mg (gastro-resistant granules) with Domperidone 25 mg (Prolonged release granules) in a capsule",
+          manufacturer: "Vedanta Labs",
+        },
+      ],
+      ["pack", { batchLot: "VDX-00417", expiryDate: "2028-04" }],
+    );
+    expect(view.question?.field).toBe("name");
+    expect(Object.keys(view.question!.options!)).toHaveLength(2);
+    await say(
+      user,
+      id,
+      view,
+      Object.keys(view.question!.options!).find((o) => /nidrapan/i.test(o))!,
+    );
+    const [first, ...others] = await report(user, id);
+    expect(first).toMatch(/^Nidrapan DSR.* \| VDX-00417 \| 2028-04 \| Vedanta Labs$/i);
+    expect(others).toEqual([OTHER.name]);
+  });
 });

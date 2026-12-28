@@ -91,6 +91,7 @@ import {
   strengthAdded,
   suspectsNamed,
   suspectWords,
+  calledAs,
   courseNamed,
   packSaid,
   placeNamed,
@@ -695,6 +696,19 @@ async function loadChatContext(user: CurrentUser, caseId: string, client: Client
     const its = [...notTaken].find(([key, other]) => key.split("#")[0] === base && !saysAnother(other.name, name));
     return its?.[0] ?? null;
   };
+  /** A pack that is on a photo only and is another product than the typed name; none when one of the packs fits it. */
+  const packOnPhoto = (base: string, typed: string): Entry | undefined => {
+    // "Zorvix", with 10 mg only in its contents, is told apart from "Zorvix 5" by the two together.
+    const packs = packsRead
+      .filter((p) => keyOf(p.name) === base)
+      .map(({ name, composition, unclear }) => ({
+        name,
+        label: composition && !unclear && !sameWording(name, composition) ? `${name} (${composition})` : name,
+      }));
+    if (packs.some(({ label }) => /\d/.test(label) && !saysAnother(label, typed))) return undefined;
+    const other = packs.find(({ label }) => saysAnother(label, typed));
+    return other && { key: base, name: saysAnother(other.name, typed) ? other.name : other.label };
+  };
   /**
    * "He also took Cefixime 200 mg" with Cefixime 400 mg in the report: another strength, type, salt or form is another
    * medicine. It gets a key of its own; unless the words say that it is added, the reporter is asked whether the two
@@ -705,8 +719,8 @@ async function loadChatContext(user: CurrentUser, caseId: string, client: Client
     if (![words, withoutPack(words)].some((text) => ` ${wordsOf(text)} `.includes(` ${wordsOf(name)} `))) return null;
     const base = resolveMedicine(name);
     const entries = entriesOf(base);
-    if (entries.length !== 1) return null;
-    const [entry] = entries;
+    const entry = entries.length ? entries[0] : packOnPhoto(base, name);
+    if (entries.length > 1 || !entry) return null;
     if (!saysAnother(entry.name, name) || namesNotTaken(name)) return null;
     // "Dolo 650 for fever. She also used a spray. Not serious." adds and corrects nothing about Dolo.
     const naming = splitSentences(words)
@@ -1329,7 +1343,7 @@ async function loadChatContext(user: CurrentUser, caseId: string, client: Client
     });
   }
   // A nameless pack photo belongs, as a person would decide: to the medicine whose named photo shows the same batch
-  // number (whatever the upload order); else to the one medicine on the photo next to it (the other side of the
+  // number (whatever the upload order); else to the one medicine on the photos next to it (the other sides of the
   // pack); else to the only medicine from the same maker; else to the only medicine in the report. Otherwise it is
   // listed for the reporter instead of guessed.
   const documentOrder = [...new Set(jobs.map((j) => j.documentId))];
@@ -1373,20 +1387,93 @@ async function loadChatContext(user: CurrentUser, caseId: string, client: Client
   // be of that one. It is, when it follows another side of it; otherwise the reporter is asked.
   const ofBoxNotTaken = (key: string) => notTaken.has(key) && seen.some((r) => r.key === key && r.pack);
   const boxNotTaken = seen.some((r) => ofBoxNotTaken(r.key));
+  /** The medicine that a photo without a name was put with. */
+  const given = new Map<string, string>();
+  const alone = (documentId: string) =>
+    !readFrom.has(documentId) && orphans.filter((o) => o.documentId === documentId).length === 1;
+  const give = (o: (typeof orphans)[number], key: string) => alone(o.documentId) && given.set(o.documentId, key);
+  for (const [o, key] of ownerKey) give(o, key);
+  /** Another batch number or expiry date: the side of another box. One character read differently is the same. */
+  const ofOtherBox = (a: (typeof orphans)[number], b: (typeof orphans)[number]) => {
+    const [x, y] = [a, b].map((o) => ({ batch: packCode(o.med.batchLot.value ?? ""), expiry: o.med.expiryDate.value }));
+    if (x.expiry && y.expiry && !sameExpiry(x.expiry, y.expiry)) return true;
+    return Boolean(x.batch && y.batch && x.batch !== y.batch && !(x.expiry && y.expiry && oneApart(x.batch, y.batch)));
+  };
+  /**
+   * A photo of another pack is not the back of this one: if the medicine already has a different batch or expiry from
+   * its own pack photo, these details belong to something else.
+   */
+  const clashWith = (o: (typeof orphans)[number], key: string) =>
+    facts.find(
+      (f) =>
+        f.entityKey === key &&
+        (f.field === "batchLot" || f.field === "expiryDate") &&
+        f.documentId !== o.documentId &&
+        o.med[f.field].value &&
+        (f.field === "expiryDate"
+          ? !sameExpiry(o.med.expiryDate.value!, f.value)
+          : packCode(o.med.batchLot.value!) !== packCode(f.value) &&
+            // One character read differently, on packs with one expiry: the same pack. The reporter is asked which
+            // reading is right.
+            !(
+              oneApart(packCode(o.med.batchLot.value!), packCode(f.value)) &&
+              facts.some(
+                (e) =>
+                  e.entityKey === key &&
+                  e.field === "expiryDate" &&
+                  o.med.expiryDate.value &&
+                  sameExpiry(o.med.expiryDate.value, e.value),
+              )
+            )),
+    );
+  /**
+   * The medicine of the nearest pack photo before (-1) or after (1) this one that has a medicine, past other sides
+   * without a name. Only a pack has another side: a prescription next to this one says nothing about it. The box behind
+   * a prescription, or one of several boxes on the photo before, may still be this one (`apart`).
+   */
+  const nearest = (o: (typeof orphans)[number], step: -1 | 1): { keys: string[]; apart: boolean } | undefined => {
+    const sides = [o];
+    let apart = false;
+    // A side on the way there shows another batch or expiry than that medicine's box: this one is of another box too.
+    const past = (key: string, side?: (typeof orphans)[number]) =>
+      sides.slice(1).some((s) => (side && ofOtherBox(s, side)) || clashWith(s, key));
+    for (let i = documentOrder.indexOf(o.documentId) + step; documentOrder[i]; i += step) {
+      const d = documentOrder[i];
+      if (given.has(d)) {
+        const key = given.get(d)!;
+        const side = orphans.find((other) => other.documentId === d);
+        return past(key, side) ? undefined : { keys: [key], apart };
+      }
+      const keys = seen.some((r) => r.documentId === d && r.pack) ? [...(readFrom.get(d) ?? [])] : [];
+      if (keys.length === 1 && past(keys[0])) return undefined;
+      if (keys.length === 1 || (keys.length && step === -1)) return { keys, apart: apart || keys.length > 1 };
+      const next = alone(d) ? orphans.find((other) => other.documentId === d) : undefined;
+      if (next && sides.some((side) => ofOtherBox(side, next))) return undefined;
+      if (next) sides.push(next);
+      // Another photo of packs. Before their front, sides are photographed one by one.
+      else if (step === 1 && (keys.length || orphans.some((other) => other.documentId === d))) return undefined;
+      else apart = true;
+    }
+    return undefined;
+  };
+  /** Sides that may be of the box before them or of the one after them. */
+  const between: (typeof orphans)[number][] = [];
   // Those first: another photo of the same pack goes with them, by its batch number.
-  orphans.sort((a, b) => Number(ownerKey.has(b)) - Number(ownerKey.has(a)));
+  const sure = new Map(
+    orphans.map((o) => [
+      o,
+      ownerKey.has(o) ? 2 : Number(medicinesWith("batchLot", o.med.batchLot.value, packCode).length === 1),
+    ]),
+  );
+  orphans.sort((a, b) => sure.get(b)! - sure.get(a)!);
   for (const o of orphans) {
     const at = documentOrder.indexOf(o.documentId);
-    const beside = [
-      ...new Set(
-        [documentOrder[at - 1], documentOrder[at + 1]].flatMap((d) =>
-          // Only a pack has another side: a prescription uploaded next to it says nothing about this one.
-          d && readFrom.get(d)?.size === 1 && seen.some((r) => r.documentId === d && r.pack)
-            ? [...readFrom.get(d)!]
-            : [],
-        ),
-      ),
+    const [back, on] = [nearest(o, -1), nearest(o, 1)];
+    // Behind a prescription alone it is only a possibility.
+    const near = [
+      ...new Set([...(back?.apart && !on ? [] : (back?.keys ?? [])), ...(on?.apart && !back ? [] : (on?.keys ?? []))]),
     ];
+    const beside = near.length > 1 ? near.filter((key) => !clashWith(o, key)) : near;
     const everywhere = [...namesByKey.keys()].filter((key) => !notTaken.has(key));
     // Put with a medicine before. While photos are read it stays there, and when it now looks like another one's, the
     // reporter is asked: what stood in the report never changes medicine by a guess.
@@ -1395,7 +1482,15 @@ async function loadChatContext(user: CurrentUser, caseId: string, client: Client
       !was || joinedKey(was.key) === key || Boolean(was.rowId && state.entities[key]?.rowId === was.rowId);
     const guess = (key: string) => (stays(key) ? key : null);
     const sameBatch = medicinesWith("batchLot", o.med.batchLot.value, packCode);
-    const sameMaker = medicinesWith("manufacturer", o.med.manufacturer.value, company);
+    // One maker makes many medicines: when a box beside this side shows no maker yet, the maker does not tell which it is.
+    const byMaker = medicinesWith("manufacturer", o.med.manufacturer.value, company);
+    const noMakerYet = [...(back?.keys ?? []), ...(on?.keys ?? [])].some(
+      (key) =>
+        !byMaker.includes(key) &&
+        !clashWith(o, key) &&
+        !facts.some((f) => f.entityKey === key && f.field === "manufacturer" && f.value),
+    );
+    const sameMaker = noMakerYet ? [] : byMaker;
     let target =
       ownerKey.get(o) ??
       (sameBatch.length === 1
@@ -1415,32 +1510,9 @@ async function loadChatContext(user: CurrentUser, caseId: string, client: Client
                   : everywhere.length === 1
                     ? guess(everywhere[0])
                     : null);
-    // A photo of another pack is not the back of this one: if the medicine already has a different batch or
-    // expiry from its own pack photo, these details belong to something else.
     let reason: string | undefined;
     if (target && !ownerKey.has(o)) {
-      const clash = facts.find(
-        (f) =>
-          f.entityKey === target &&
-          (f.field === "batchLot" || f.field === "expiryDate") &&
-          f.documentId !== o.documentId &&
-          o.med[f.field].value &&
-          (f.field === "expiryDate"
-            ? !sameExpiry(o.med.expiryDate.value!, f.value)
-            : packCode(o.med.batchLot.value!) !== packCode(f.value) &&
-              // One character read differently, on packs with one expiry: the same pack. The reporter is asked which
-              // reading is right.
-              !(
-                oneApart(packCode(o.med.batchLot.value!), packCode(f.value)) &&
-                facts.some(
-                  (e) =>
-                    e.entityKey === target &&
-                    e.field === "expiryDate" &&
-                    o.med.expiryDate.value &&
-                    sameExpiry(o.med.expiryDate.value, e.value),
-                )
-              )),
-      );
+      const clash = clashWith(o, target);
       if (clash) {
         const name = [...(namesByKey.get(target) ?? [])][0] ?? "the medicine beside it";
         reason = `${name} already has ${clash.field === "batchLot" ? "batch" : "expiry"} ${clash.value} from ${clash.documentName ?? "another photo"}, so this is a different pack`;
@@ -1462,9 +1534,11 @@ async function loadChatContext(user: CurrentUser, caseId: string, client: Client
       target = null;
     if (!target) {
       sayFor(o, null, "");
-      unmatched(o.source, o.index, o.med, { reason });
+      if (beside.length > 1) between.push(o);
+      else unmatched(o.source, o.index, o.med, { reason });
       continue;
     }
+    give(o, target);
     const name =
       [...(namesByKey.get(target) ?? [])][0] ??
       target.split(PRODUCT)[1]?.split("#")[0] ??
@@ -1486,6 +1560,9 @@ async function loadChatContext(user: CurrentUser, caseId: string, client: Client
     remember({ ...shownOn(o.source, o.index, target), ...(saidOf ? { saidOf } : {}) }, o.source.output, o.index);
     sayFor(o, target, name);
   }
+  // The last of them is asked about first: most boxes are photographed front first, and when it is of the box before,
+  // so are the sides between them.
+  for (const o of between.reverse()) unmatched(o.source, o.index, o.med, {});
   // Two products that shared an entry: each photo's details now go to its own. The entry gives up what only the other
   // product's photos said, and what was passed over there is read again.
   for (const { rowId, keys } of splits) {
@@ -3024,9 +3101,10 @@ async function applyFacts(
   );
   // Which medicine a pack without a name is, is asked while nothing else tells it.
   state.owners = Object.fromEntries(Object.entries(state.owners).filter(([, o]) => o.answer));
-  for (const p of data.unmatchedPacks)
+  for (const [turn, p] of data.unmatchedPacks.entries())
     if (!p.name && !state.owners[p.key])
       state.owners[p.key] = {
+        turn,
         shows:
           [
             p.batch ? `batch ${p.batch}` : "",
@@ -4646,14 +4724,18 @@ async function takeAnswer(
       // the reporter is asked whether the two are one medicine.
       if (!Object.hasOwn(question.options ?? {}, body.content.trim()))
         for (const name of suspects) {
-          const part = body.content.split(/[,;&]|\band\b/i).find((p) => namesMedicine(p, name));
+          const part = body.content
+            .split(/[,;&]|\band\b/i)
+            .find((p) => calledAs(name).some((called) => namesMedicine(p, called)));
           const typed = part && nameTyped(suspectWords(part));
           // "Volibo M 0.2/500", with Volibo M to choose from: the strength is added to its name.
           const said = part ?? (suspects.length === 1 ? body.content : "");
-          const full = nameFor(name) === name ? strengthAdded(said.trim(), name) : null;
+          // Unless the contents of its pack say another strength.
+          const apart = Boolean(typed && data.typedProduct(typed, body.content));
+          const full = nameFor(name) === name && !apart ? strengthAdded(said.trim(), name) : null;
           if (full)
             updates.push({ ...caseAnswer("name", full, body.content), entity: "medicine" as const, entityName: name });
-          if (full || !typed || !saysAnother(name, typed)) continue;
+          if (full || !typed || !(apart || saysAnother(name, typed))) continue;
           suspects = suspects.filter((n) => n !== name);
           updates.push({ ...caseAnswer("name", typed, body.content), entity: "medicine" as const, entityName: typed });
           roles.push({ entityName: typed, role: "SUSPECTED", sourceText: body.content });

@@ -140,12 +140,18 @@ export const plainAmounts = (text: string) =>
     .replace(/(?<![\d.,])(\d{1,3}),(\d{1,2})(?=\s*(?:(?:mg|mcg|gm?|ml|iu|units?|meq)(?![a-z])|%|$))/gi, "$1.$2")
     .replace(/(?<![\d.,])[1-9]\d{0,2}(?:,\d{2,3})*,\d{3}(?![\d,])/g, (number) => number.replaceAll(",", ""));
 
+/** "S.R.", "X. R", "D.S.R." are SR, XR and DSR. "M.R.P." is the price, "P.R." the rectum, "S.R.Mehta" a person. */
+const plainKinds = (text: string) =>
+  text.replace(/(?<![a-z.])(?:d\.\s?s\.\s?r|[sxecm]\.\s?r|d\.\s?[st])\b\.?(?!\.?[a-z])/gi, (kind) =>
+    kind.replace(/[.\s]/g, ""),
+  );
+
 /**
  * The words of a name. A hyphen or digit only separates the strength or variant: "Pan-40", "Dolo650", "Telma AM40",
  * "Telma H40" (but "vitamin B12"). "C Flox" and "G Flox" are names of their own.
  */
 const words = (text: string) =>
-  plainMicrograms(text)
+  plainMicrograms(plainKinds(text))
     .toLowerCase()
     .replace(/(\d)([a-z%µ])/g, "$1 $2")
     .replace(/([a-z]{2,})(\d)/g, "$1 $2")
@@ -395,7 +401,7 @@ function ingredientsOf(part: string): string[] {
  * "paracetamol"), salts and forms removed, sorted, "+"-joined.
  */
 export function medicineKey(name: string): string {
-  const raw = name
+  const raw = plainKinds(name)
     .toLowerCase()
     // "e/d" (eye drops), "i/v", "s/c" are not two medicines.
     .replace(/\b(?:e\/[do]|i\/[vm]|s\/[cl]|p\/o)\b/g, " ")
@@ -518,7 +524,9 @@ export function strengthOf(text: string): string | null {
 
 /** The dosage form a name or composition states, in plain words, or null when none is written. */
 export function dosageForm(text: string): string | null {
-  const t = text.toLowerCase();
+  const lower = text.toLowerCase();
+  // "20 mg (as enteric coated granules) capsule": what is in the capsule.
+  const t = /\b(?:cap|caps|capsules?|tab|tabs|tablets?)\b/.test(lower) ? lower.replace(/\bgranules\b/g, " ") : lower;
   const forms: [string, RegExp][] = [
     ["syrup", /\b(?:syp|syr|syrup|suspension|susp|elixir|oral solution|oral drops)\b/],
     ["nasal spray", /\bnasal\b|\bspray\b/],
@@ -771,6 +779,23 @@ const isBottle = (name: string) => /\d\s*ml(?![a-z])/i.test(name);
 /** An amount that is of the whole, as for a tablet: not per volume, no percentage and no liquid. */
 const isSolid = (name: string) =>
   !LIQUID.has(dosageForm(name) ?? "") && measuresOf(name).every((m) => m.per !== "volume" && m.unit !== "percent");
+const total = (of: Amount[]) => of.reduce((sum, m) => sum + m.amount, 0);
+/** The strength on the front, in a name that also shows its contents: before their bracket, or a number without a unit. */
+function frontAmount(name: string, parts: Amount[]): Amount | undefined {
+  const says = (m: Amount, inside: Amount[]) =>
+    inside.length > 0 && (inside.some((x) => nearly(m.amount, x.amount)) || isTotal(m.amount, total(inside), name));
+  const [before, ...contents] = name.split("(");
+  const [outside, inside] = [amountsOf(before), amountsOf(contents.join(" ")).filter((m) => m.unit)];
+  if (outside.length === 1 && says(outside[0], inside)) return outside[0];
+  return parts.find(
+    (m) =>
+      !m.unit &&
+      says(
+        m,
+        parts.filter((x) => x.unit),
+      ),
+  );
+}
 function amountsDiffer(a: string, b: string): boolean {
   const told = strengthDiffers(a, b);
   if (told !== undefined) return told;
@@ -783,10 +808,13 @@ function amountsDiffer(a: string, b: string): boolean {
     // One number on the front is that of the main part: "Shelcal 500" is not the 250 IU of vitamin D beside 500 mg.
     const main = !one.unit && many.some((m) => m.unit === "mg");
     const parts = main ? many.filter((m) => !m.unit || MASS.has(m.unit)) : many;
+    // "Telma 40 (Telmisartan 40 mg)", "Augmentin 625 (500 mg + 125 mg)": the number on the front says an amount inside or
+    // their total once more. It is no part to be added, and another number is another strength.
+    const front = frontAmount(few === p ? b : a, parts);
+    if (front) return !nearly(one.amount, front.amount);
     if (parts.some((m) => (main ? nearly(one.amount, m.amount) : agree(one, m)))) return false;
     // "Augmentin 625" is 500 mg + 125 mg.
-    const total = parts.reduce((sum, m) => sum + m.amount, 0);
-    return !isTotal(one.amount, total, `${a} ${b}`);
+    return !isTotal(one.amount, total(parts), `${a} ${b}`);
   }
   const missing = (from: Amount[], to: Amount[]) => from.some((n) => !to.some((m) => agree(n, m)));
   return missing(few, many) || (few.length === many.length && missing(many, few));
@@ -803,7 +831,7 @@ export const differentProducts = (a: string, b: string): boolean => productDiffe
 export function productDifference(a: string, b: string): "form" | "brand" | "kind" | "salt" | "strength" | null {
   if (formsDiffer(a, b)) return "form";
   if (otherBrand(a, b)) return "brand";
-  if (kindsOf(a).join() !== kindsOf(b).join()) return "kind";
+  if (kindsBeside(a, b).join() !== kindsBeside(b, a).join()) return "kind";
   if (shareNone(new Set(saltsOf(a)), new Set(saltsOf(b)))) return "salt";
   return strengthDifference(a, b) ? "strength" : null;
 }
@@ -826,7 +854,19 @@ function otherBrand(a: string, b: string): boolean {
   const [c, d] = [brandsOf(a), brandsOf(b)];
   return c.length > 0 && d.length > 0 && !c.some((brand) => d.includes(brand));
 }
-const kindsOf = (name: string) => KINDS.flatMap(([words, kind]) => (words.test(name) ? [kind] : []));
+const kindsOf = (name: string) => {
+  const text = plainKinds(name);
+  return KINDS.flatMap(([words, kind]) => (words.test(text) ? [kind] : []));
+};
+/**
+ * The kinds of one text, as they compare with those of another. DSR is domperidone in slow release, and the label of
+ * such a box says it in words: "Domperidone (prolonged release)" is what "Pantocid DSR" says.
+ */
+function kindsBeside(text: string, other: string): string[] {
+  const kinds = kindsOf(text);
+  const inWords = kinds.includes("dsr") || (kindsOf(other).includes("dsr") && /\bdomperidone\b/i.test(text));
+  return inWords ? [...new Set(kinds.map((kind) => (kind === "slow" ? "dsr" : kind)))] : kinds;
+}
 
 /** Kinds that say how a brand is sold, by strength or by what is added: they tell nothing about another brand. */
 const KINDS_OF_A_BRAND = new Set(["ds", "forte", "plus", "child"]);
@@ -844,7 +884,7 @@ export function packDifference(
   const composition = pack.composition?.trim() ?? "";
   if (packFormDiffers(prescribed, name, composition)) return "form";
   const compared = (kind: string) => !KINDS_OF_A_BRAND.has(kind) || !otherBrand(prescribed, name);
-  const [asked, named] = [prescribed, name].map((text) => kindsOf(text).filter(compared));
+  const [asked, named] = [kindsBeside(prescribed, name), kindsBeside(name, prescribed)].map((k) => k.filter(compared));
   const contained = kindsOf(composition).filter((kind) => !KINDS_OF_A_BRAND.has(kind));
   // DSR is domperidone in slow release.
   const slowIn = (kinds: string[]) => (kinds.includes("dsr") ? [...kinds, "slow"] : kinds);
@@ -879,7 +919,7 @@ function packFormDiffers(prescribed: string, name: string, composition: string):
   const unit = dosageForm(each)
     ? each
     : label.replace(
-        /\b(?:as|(?:enteric|gastro)[\s-]*(?:coated|resistant))\b[^,;()]*\b(?:granules|pellets|beads|powder)\b/gi,
+        /\b(?:as|(?:enteric|gastro)[\s-]*(?:coated|resistant)|[a-z]+ed[\s-]release)\b[^,;()]*\b(?:granules|pellets|beads|powder)\b/gi,
         " ",
       );
   const [asked, named, form] = [prescribed, name, unit].map(dosageForm);

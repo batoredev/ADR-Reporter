@@ -2,7 +2,7 @@
 // finding its quote there proves little. Every value must be made of the reporter's own words and dates: if it is not,
 // those words are used instead, or the value is left out and stays visible as missing. An invented value ("Clopidogrel
 // (for anticoagulation)", stopped today) is worse than a missing one.
-import { dateAtEnd, datesWritten, FREQUENCY, medicinesNamed, REASON, ROUTE } from "./chat-answers";
+import { dateAtEnd, datesWritten, FREQUENCY, medicinesNamed, reactionAndStart, REASON, ROUTE } from "./chat-answers";
 import { unclearDose } from "./amounts";
 import { MEASURES, PLAIN, sameWord, wordsOf } from "./evidence";
 import { saidInOtherWords } from "./short-forms";
@@ -421,6 +421,13 @@ export function heldToWords<T extends ReadValue>(
     const value = detailOnly(u, message);
     return value === null ? [] : [{ ...u, value }];
   });
+  // The question was the reaction, and the AI gave its date at most ("Fever with chills since 2 days"): what the fixed
+  // rules read there is shown for a look, instead of asking the same again.
+  if (asked.includes("reactionTerms") && updates.every((u) => u.entity === "case" && u.field === "reactionStartDate")) {
+    const reaction = reactionAndStart(message, anchors)?.reaction;
+    const base = { entity: "case", entityName: "", field: "reactionTerms", approximate: false, uncertain: true };
+    if (reaction) held.push({ ...base, value: reaction, sourceText: reaction } as T);
+  }
   // "Still going on" once, also when the AI said so itself.
   return held.filter(
     (u, at) =>

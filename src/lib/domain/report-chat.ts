@@ -313,6 +313,8 @@ export interface ChatState {
 }
 interface PackOwner {
   shows: string;
+  /** Its place among the packs asked about: the saved entries come back in the order of their photos. */
+  turn?: number;
   /** A medicine's key, its name as the reporter typed it, or one of the two below. */
   answer?: string;
   /** What that medicine was called in the report then: "Dolo 500", when there is a Dolo 650 too. */
@@ -440,6 +442,7 @@ export function chatState(raw: unknown): ChatState {
           z.string(),
           z.object({
             shows: z.string(),
+            turn: z.number().optional().catch(undefined),
             answer: z.string().optional().catch(undefined),
             name: z.string().optional().catch(undefined),
           }),
@@ -2177,7 +2180,9 @@ export function openQuestions(
   // 4a. A pack photographed without its name, which nothing links to a medicine. Asked before the details, which it gives.
   const inReport = [...named(values.suspectedMedicines), ...named(values.concomitantProducts)].map((m) => m.name);
   if (!state.skipOptional)
-    for (const [pack, { shows, answer }] of Object.entries(state.owners)) {
+    for (const [pack, { shows, answer }] of Object.entries(state.owners).sort(
+      ([, a], [, b]) => (a.turn ?? 0) - (b.turn ?? 0),
+    )) {
       if (answer) continue;
       const names = [...new Set([...inReport, ...open])];
       questions.push({

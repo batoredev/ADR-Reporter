@@ -116,9 +116,20 @@ const REACTION_LEAD = new RegExp(
 );
 // What is left must be the reaction's name: no person, no other event, nothing denied.
 const NOT_A_REACTION = new RegExp(
-  `\\b(?:${PERSON}|no|not|never|denies|without|know|sure|unknown|stopped|started|given|gave|took|taken|taking|use[ds]?|using|prescribed|admitted|went|came|visited|was|were|is|are|has|had|have|having|developed|noticed|complain\\w*|then|but|when|while|which|that|resolved|recovered|improved|subsided|reduced|increased|doctor|hospital|clinic|medicines?|drugs?|tablets?|capsules?|injections?|syrup|doses?|after|due to|following|because|caused|from|with|within|post)\\b|\\d|n't\\b`,
+  `\\b(?:${PERSON}|no|not|never|denies|without|know|sure|unknown|stopped|started|given|gave|took|taken|taking|use[ds]?|using|prescribed|admitted|went|came|visited|was|were|is|are|has|had|have|having|developed|noticed|complain\\w*|then|but|when|while|which|that|resolved|recovered|improved|subsided|reduced|increased|doctor|hospital|clinic|medicines?|drugs?|tablets?|capsules?|injections?|syrup|doses?|after|due to|following|because|caused|from|within|post)\\b|n't\\b`,
   "i",
 );
+// "Fever with chills" is one reaction, "rash with Zorvix" names its cause: each side of a "with" must be a symptom.
+const SYMPTOM =
+  /^(?:rash(?:es)?|itch(?:es|y|ing)?|pruritus|hives|wheals?|urticaria|(?:angio)?o?edema|swellings?|swollen|blisters?|bullae?|vesicles?|papules?|macules?|patch(?:es)?|lesions?|ulcers?|ulceration|sores?|boils?|erythema|purpura|petechiae?|bruis(?:es?|ing)|bleed(?:s|ing)?|ha?emorrhage|epistaxis|mela?ena|fever|chills?|rigors?|shivering|sweating|seizures?|fits|convulsions?|tremors?|spasms?|cramps?|(?:head|back|stomach|tooth|body)?aches?|pains?|burning|tingling|peeling|flushing|fainting|syncope|vertigo|giddy|dizzy|fatigue|lethargy|malaise|discomfort|nausea|vomit(?:s|ing|ed)?|diarrh?o?h?ea|motions?|stools?|heartburn|acidity|gastritis|indigestion|bloating|constipation|upset|jaundice|hiccups?|dyspno?ea|breathing|wheez(?:es?|ing)|cough(?:ing)?|palpitations?|insomnia|confusion|irritation|cold|(?!ill|busi|wit)[a-z]{3,}ness)$/i;
+/** Where a symptom is, how bad it is and what it looks like. */
+const OF_A_SYMPTOM =
+  /^(?:and|of|on|in|over|around|the|a|all|both|few|many|multiple|severe|mild|moderate|slight|intense|acute|sudden|continuous|generali[sz]ed|locali[sz]ed|bilateral|left|right|upper|lower|whole|entire|high|low|grade|red|dark|pale|yellow|black|white|watery|bloody|loose|dry|hot|painful|tender|raised|scaly|small|large|big|round|spots?|bumps?|edges|pus|filled|runny|running|difficulty|loss|appetite|skin|face|facial|eyes?|eyelids?|ears?|nose|nasal|mouth|oral|lips?|tongue|throat|neck|head|scalp|hands?|arms?|forearms?|legs?|foot|feet|fingers?|toes?|chest|back|abdom(?:en|inal)|stomach|belly|body|limbs?|joints?|knees?|muscles?|trunk|palms?|soles?|cheeks?|thighs?)$/i;
+const sidesOfWith = (text: string) => text.split(/\bwith\b/i).map((side) => side.match(/\p{L}+/gu) ?? []);
+const joinsSymptoms = (text: string) =>
+  sidesOfWith(text).every(
+    (words) => words.some((w) => SYMPTOM.test(w)) && words.every((w) => SYMPTOM.test(w) || OF_A_SYMPTOM.test(w)),
+  );
 
 const UNSURE = /\?|\b(?:may\s?be|might|perhaps|probably|possibly|think)\b|^(?:the\s+)?(?:reaction|symptoms?|problem)$/i;
 
@@ -160,7 +171,9 @@ export function reactionAndStart(
     reaction.length < 2 ||
     reaction.length > 80 ||
     onlyDateWords(reaction) ||
+    /\d/.test(reaction) ||
     NOT_A_REACTION.test(reaction) ||
+    (/\bwith\b/i.test(reaction) && !joinsSymptoms(reaction)) ||
     UNSURE.test(reaction) ||
     findMedicineMentions(reaction).length
   )
@@ -215,8 +228,13 @@ const STOP =
   /\b(?:to|till|until|upto|up to|stop(?:ped)?(?:\s+date)?(?:\s+(?:on|from))?)\s*:?\s+([^,;]+?)(?=\s+(?:for|and|start\w*)\b|[,;]|\.?\s*$)/i;
 const START_CUE = "(?:from|since|start(?:ed|ing)?(?:\\s+date)?(?:\\s+(?:on|from))?)\\s*:?";
 const STOP_CUE = "(?:to|till|until|upto|up to|stop(?:ped)?(?:\\s+date)?(?:\\s+on)?)\\s*:?";
-export const REASON =
-  /\b(?:for|to treat)\s+(?:an?\s+|the\s+|his\s+|her\s+|their\s+)?([a-z][a-z\s'/-]{1,60}?)\s*(?=[,;.]|$)/i;
+/** What a medicine was for. A number is part of it only in "type 2 diabetes", "covid 19" and "vitamin B12 deficiency". */
+const A_REASON =
+  "(?!(?:type|stage|grade)[\\s-]*\\d\\s*(?:[,;.]|$))[a-z](?:[a-z\\s'/-]|(?<=\\b(?:type|stage|grade)[\\s-]*)[1-5](?!\\d)|(?<=\\bcovid[\\s-]*)19(?!\\d)|(?<=\\bvitamin\\s+[a-z])\\d{1,2}(?=\\s+defici))";
+export const REASON = new RegExp(
+  `\\b(?:for|to treat)\\s+(?:an?\\s+|the\\s+|his\\s+|her\\s+|their\\s+)?(${A_REASON}{1,60}?)\\s*(?=[,;.]|$)`,
+  "i",
+);
 /** Words that show the text after "for" is more than a reason ("for pain by Dr Sharma"). */
 const MORE_THAN_REASON = /\b(?:by|from|when|after|before|because|but|dr|doctor|given|since|also|with|along|in)\b/i;
 const FILLER =
@@ -319,7 +337,7 @@ export function medicineDetails(
   if (asked.length === 1 && asked[0] === "indication" && !found.indication) {
     const words = content.trim().replace(/[.]+$/, "");
     if (
-      /^[a-z][a-z\s'/-]{1,60}$/i.test(words) &&
+      new RegExp(`^${A_REASON}{1,60}$`, "i").test(words) &&
       words.split(/\s+/).length <= 4 &&
       !MORE_THAN_REASON.test(words) &&
       !reactionWords.some((w) => words.toLowerCase().includes(w)) &&
@@ -741,6 +759,16 @@ const nameWords = (name: string) =>
       .replace(/(?<=\d)(?=(?:mg|mcg|ml|gm?|iu)\b)/g, " ")
       .match(/[a-z\d]+(?:\.\d+)?/g) ?? []
   ).filter((word) => !KIND_ONLY.test(word));
+/** What a medicine offered can be called: whole, by its name, or by the contents a pack shows in brackets behind it. */
+export const calledAs = (offered: string) => {
+  const [, name, contents] = offered.match(/^([^(]+?)\s*\((.+)\)\s*$/) ?? [];
+  return name ? [offered, name, contents] : [offered];
+};
+/** The medicines offered that these words are the whole name of or, when they are no name, the contents of. */
+const calledSo = (words: string[], offered: string[]) =>
+  [0, 1, 2]
+    .map((i) => offered.filter((o) => words.length && nameWords(calledAs(o)[i] ?? "").join(" ") === words.join(" ")))
+    .find((called) => called.length) ?? [];
 /**
  * The medicines offered that a typed name could all mean: "telma" for "Telma 40" and "Telma H", "celip" for "Celin 500"
  * and "Celib 100". Null when it fits one of them, or none.
@@ -748,7 +776,10 @@ const nameWords = (name: string) =>
 export function alikeOffered(content: string, offered: string[]): string[] | null {
   const said = nameWords(suspectWords(content.replace(/\bnot\b/gi, " ")));
   const names = offered.map((name) => ({ name, words: nameWords(name) }));
-  if (!said.length || names.some(({ words }) => words.join(" ") === said.join(" "))) return null;
+  if (!said.length || offered.some((name) => nameWords(name).join(" ") === said.join(" "))) return null;
+  // Two packs with the same contents, named by these: nobody said which.
+  const called = calledSo(said, offered);
+  if (called.length) return called.length > 1 ? called : null;
   const several = (found: typeof names) => (found.length > 1 ? found.map(({ name }) => name) : null);
   const holding = names.filter(({ words }) => said.every((word) => words.includes(word)));
   if (holding.length) return several(holding);
@@ -769,10 +800,13 @@ export function alikeOffered(content: string, offered: string[]): string[] | nul
  */
 export function offeredInWords(content: string, name: string, offered: string[]): string[] {
   const said = nameWords(content);
-  const inFull = (o: string) => nameWords(o).every((word) => said.includes(word));
+  const holds = (called = "") => Boolean(called) && nameWords(called).every((word) => said.includes(word));
+  // The contents say which only when no name does: another pack can have the same.
+  const named = offered.filter((o) => holds(calledAs(o)[0]) || holds(calledAs(o)[1]));
+  const inFull = (o: string) => (named.length ? named.includes(o) : holds(calledAs(o)[2]));
   if (offered.includes(name) && inFull(name)) return [];
   // The same name in other letters: "telma h" is "Telma H".
-  const own = offered.filter((o) => nameWords(o).join(" ") === nameWords(name).join(" "));
+  const own = calledSo(nameWords(name), offered);
   if (own.length === 1 && inFull(own[0])) return own;
   const like =
     alikeOffered(name, offered) ??
@@ -790,12 +824,13 @@ function oneOffered(part: string, offered: string[]): string | null {
   const same = offered.filter(
     (name) =>
       words &&
-      sameMedicine(name, words) &&
+      calledAs(name).some((called) => sameMedicine(called, words)) &&
       (words.match(/[a-z]+/gi) ?? []).every(
         (word) => KIND_ONLY.test(word) || name.toLowerCase().includes(word.toLowerCase()) || sameMedicine(name, word),
       ),
   );
-  if (same.length === 1) return same[0];
+  const own = same.length > 1 ? calledSo(nameWords(words), same) : same;
+  if (own.length === 1) return own[0];
   // The start of a name: "Zorv" for "T. Zorvix 10", when no other one offered starts so.
   const [start, ...more] = words.split(" ").filter((word) => !KIND_ONLY.test(word));
   if (same.length || more.length || !/^[a-z]{4,}$/i.test(start ?? "")) return null;
