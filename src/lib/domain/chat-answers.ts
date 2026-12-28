@@ -590,6 +590,21 @@ export function nameTyped(content: string): string | null {
   return words.length && (!TELLING.test(name) || words.some(isRecognised)) ? name : null;
 }
 
+const NAME_AND_NUMBER =
+  /^[a-z][a-z-]*(?:\s+[a-z][a-z-]*){0,3}\s*\d+(?:\.\d+)?(?:\/\d+(?:\.\d+)?)*\s*(?:mg|mcg|gm?|ml|iu|units?)?$/i;
+const NO_PART = /\b(?:not?|nor|or|but|then|with|without|since|for|on|day|days|bed|ward|age|aged)\b/i;
+/**
+ * "Zorvix 80 and Nuvix 10" typed as the name: two medicines, also when the app knows neither brand. Only when every
+ * part is a name with a number. With a plus it may be one product: "Telmisartan 40 + Amlodipine 5".
+ */
+export function namesInList(name: string): string[] {
+  const parts = name.split(/\s*[,;&]\s*(?:and\s+)?|\s+and\s+/i).map((part) => part.replace(/[\s.!]+$/, ""));
+  return parts.length > 1 &&
+    parts.every((part) => NAME_AND_NUMBER.test(part) && !NO_PART.test(part) && nameTyped(part) === part)
+    ? parts
+    : [name];
+}
+
 // How a medicine is introduced in a sentence: "also took celin", "was on celin".
 const TAKEN = String.raw`\b(?:took|takes?|taken|taking|given|gave|on|used?|using|started|prescribed|tab|cap|syp|inj)\b\.?\s+(?:(?:some|also|the|an?|only)\s+)*`;
 /**

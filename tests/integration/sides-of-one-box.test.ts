@@ -2,12 +2,13 @@ import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import sharp from "sharp";
 import { db } from "@/server/db";
-import { toFormValues } from "@/lib/domain/case-form";
+import { emptyConcomitantProduct, toFormValues } from "@/lib/domain/case-form";
 import { chatExtractionSchema, type ChatExtraction } from "@/lib/domain/chat-extraction";
 import * as provider from "@/server/ai/provider";
 import { createDraft, loadCase, saveDraft } from "@/server/workflow/cases";
 import { processChatJob, uploadChatBatch } from "@/server/workflow/chat-documents";
-import { getReportChat, sendReportChatMessage } from "@/server/workflow/report-chat";
+import { getReportChat, sendReportChatMessage, undoMedicinePair } from "@/server/workflow/report-chat";
+import { notesForReviewer } from "@/server/workflow/report-summary";
 import { form } from "../fixtures/form";
 import { hasTestDb, userFor } from "./helpers";
 
@@ -741,6 +742,138 @@ describe.skipIf(!hasTestDb)("the sides of one box, photographed one by one", () 
       const asked = await say(user, id, after, Object.keys(after.question!.options!)[0]);
       expect(asked.question?.kind).toBe("pack");
       expect(buttons(asked)).toEqual(["Velpran 40", "Zorvix 40"]);
+    }, 60_000);
+
+    it("two brands typed in one answer are two medicines, also when no photo shows them", async () => {
+      for (const words of ["Zorvix 80 and Nuvix 10", "Zorvix 80, Nuvix 10"]) {
+        const { user, id } = await start();
+        await say(user, id, await getReportChat(user, id), words);
+        expect(await report(user, id)).toEqual(["Zorvix 80 |  |  | ", "Nuvix 10 |  |  | "]);
+      }
+    }, 60_000);
+
+    const notListed = (view: Awaited<ReturnType<typeof show>>) =>
+      view.summary.attention
+        .map((n) => n.message)
+        .filter((m) => /not in the report/.test(m) && /photos also show/.test(m));
+    const said = (names: string) =>
+      `The photos also show ${names} in the report. If the patient took ${/ are not$/.test(names) ? "them" : "it"} too, add ${/ are not$/.test(names) ? "them" : "it"} in the form.`;
+    it.each(orders)(
+      "says which photographed pack is not in the report: %s",
+      async (_, photos) => {
+        const { user, id } = await start();
+        const view = await show(user, id, ...photos);
+        expect(notListed(view)).toEqual([]);
+        const button = Object.keys(view.question!.options!).find((o) => o.startsWith("Zorvix 40"))!;
+        const after = await say(user, id, view, button);
+        expect(notListed(after)).toEqual([said("a pack of Velpran 40, which is not")]);
+
+        // A third product, photographed later, is named too.
+        const cardomir: Photo = ["pack", { name: "Cardomir 40", composition: telmisartan }];
+        const more = await show(user, id, cardomir);
+        expect(notListed(more)).toHaveLength(1);
+        expect(notListed(more)[0]).toMatch(/Velpran 40 and Cardomir 40|Cardomir 40 and Velpran 40/);
+
+        // The reviewer reads it too, without what only the reporter can do.
+        const forReviewer = async () => {
+          const { c } = await loadCase(user, id);
+          const notes = await notesForReviewer(db, id, toFormValues(c));
+          return notes.map((n) => n.message).filter((m) => /photos also show/.test(m));
+        };
+        const [read, ...others] = await forReviewer();
+        expect(others).toEqual([]);
+        expect(read).toMatch(/^The photos also show packs of [^.]*, which are not in the report\.$/);
+
+        // Added in the form, however it is written there: the note names only the other one, before the chat is opened too.
+        for (const name of ["Velpran 40", "Velpran 40 mg", "Velpran 40 (Telmisartan Tablets IP 40 mg)"]) {
+          const { c } = await loadCase(user, id);
+          const values = toFormValues(c);
+          const kept = values.concomitantProducts.filter((r) => !/velpran/i.test(r.name));
+          const row = { ...emptyConcomitantProduct(), name };
+          await saveDraft(user, id, c.lockVersion, { ...values, concomitantProducts: [...kept, row] });
+          const only = "The photos also show a pack of Cardomir 40, which is not in the report.";
+          expect(await forReviewer(), name).toEqual([only]);
+          expect(notListed(await getReportChat(user, id)), name).toEqual([said("a pack of Cardomir 40, which is not")]);
+          expect(await forReviewer(), name).toEqual([only]);
+        }
+        // Another strength of it is another product.
+        const { c } = await loadCase(user, id);
+        const values = toFormValues(c);
+        const rows = values.concomitantProducts.map((r) =>
+          /velpran/i.test(r.name) ? { ...r, name: "Velpran 80" } : r,
+        );
+        await saveDraft(user, id, c.lockVersion, { ...values, concomitantProducts: rows });
+        expect((await forReviewer()).join()).toMatch(/Velpran 40/);
+      },
+      60_000,
+    );
+
+    describe("a pack that the question about the packs did not name", () => {
+      const withBatch = (medicine: Shown, batchLot: string, expiryDate: string): Photo => [
+        "pack",
+        { ...medicine, batchLot, expiryDate },
+      ];
+      const cardomir: Shown = { name: "Cardomir 40", composition: telmisartan };
+      it.each([
+        ["by its name", "Zorvix 40"],
+        ["by its batch number", "ZX30003"],
+      ])(
+        "is said when it is photographed after the answer: %s",
+        async (_, answer) => {
+          const { user, id } = await start();
+          const view = await show(
+            user,
+            id,
+            withBatch(velpran, "VP20002", "2028-02"),
+            withBatch(zorvix, "ZX30003", "2029-03"),
+          );
+          expect(view.question?.kind).toBe("pack");
+          expect(notListed(await say(user, id, view, answer))).toEqual([]);
+          const more = await show(user, id, withBatch(cardomir, "CM40004", "2030-04"));
+          expect(notListed(more)).toEqual([said("a pack of Cardomir 40, which is not")]);
+          // Another side of the pack that was asked about brings nothing new.
+          const side = await show(user, id, withBatch(velpran, "VP20002", "2028-02"));
+          expect(notListed(side)).toEqual([said("a pack of Cardomir 40, which is not")]);
+        },
+        60_000,
+      );
+
+      it("is said when only two batches of the product that was named were asked about", async () => {
+        const { user, id } = await start();
+        await say(user, id, await getReportChat(user, id), "Zorvix 40");
+        const view = await show(
+          user,
+          id,
+          withBatch(zorvix, "ZX30003", "2029-03"),
+          withBatch(zorvix, "ZX50005", "2031-05"),
+          withBatch(velpran, "VP20002", "2028-02"),
+        );
+        expect(Object.keys(view.question?.options ?? {})).toEqual(["ZX30003", "ZX50005"]);
+        const after = await say(user, id, view, "ZX30003");
+        expect(notListed(after)).toEqual([said("a pack of Velpran 40, which is not")]);
+      }, 60_000);
+    });
+
+    it("does not say it when the reporter was asked which pack the patient took", async () => {
+      const { user, id } = await start();
+      const view = await show(user, id, ["pack", velpran], ["pack", zorvix]);
+      expect(view.question?.kind).toBe("pack");
+      expect(notListed(view)).toEqual([]);
+      const after = await say(user, id, view, Object.keys(view.question!.options!)[0]);
+      expect(notListed(after)).toEqual([]);
+
+      const other = await start();
+      const typed = await say(other.user, other.id, await getReportChat(other.user, other.id), "Zorvix 80");
+      const asked = await show(other.user, other.id, ["pack", velpran], ["pack", zorvix]);
+      expect(asked.question?.field ?? typed.question?.field).toBe("taken");
+      const chosen = await say(other.user, other.id, asked, "Velpran 40");
+      expect(notListed(chosen)).toEqual([]);
+
+      // Taken back: the question is open again, and it names every pack itself.
+      expect(notListed(asked)).toEqual([]);
+      const { undoPair, revision, lockVersion } = chosen;
+      await undoMedicinePair(other.user, other.id, { id: undoPair!.id, revision, lockVersion });
+      expect(notListed(await getReportChat(other.user, other.id))).toEqual([]);
     }, 60_000);
 
     it("neither of the two packs is the suspected one", async () => {

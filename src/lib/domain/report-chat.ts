@@ -1,3 +1,4 @@
+import { oneProduct } from "./pack-fit";
 import { z } from "zod";
 import {
   caseFormSchema,
@@ -226,6 +227,10 @@ export const TAKEN_NOTE = "taken:";
 export interface ChatPair extends MedicinePair {
   source?: "PRESCRIPTION" | "REPORT";
   taken?: string;
+  /** The message with that answer. An earlier one, undone or asked again since, says nothing any more. */
+  takenBy?: string;
+  /** Open again after an answer: a photo added later shows a product that was not offered then. */
+  again?: boolean;
 }
 
 /** How many of each the form has room for. */
@@ -242,6 +247,22 @@ export function noRoomMessage(list: RowList, names: string[]) {
   const several = names.length > 1;
   const all = several ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0];
   return `${all} ${several ? "are" : "is"} not in the report: the form has room for ${MAX_ROWS[list]} ${ROW_NAMES[list]}. Write ${several ? "them" : "it"} under "${CASE_FIELDS.additionalInformation}" in the form.`;
+}
+/** Names photographed packs of other products than the one that was named: nobody has said whether they were taken. */
+export const UNLISTED_NOTE = "unlisted:";
+/** Which of these products have no entry. An entry may tell more: "Velpran 40 mg", "Velpran 40 (Telmisartan 40 mg)". */
+export const notListed = (names: string[], entries: { name: string }[]) =>
+  names.filter(
+    (name) =>
+      !entries.some((entry) =>
+        [entry.name, entry.name.replace(/\s*\([^()]*\)\s*$/, "")].some((said) => oneProduct({ name: said }, { name })),
+      ),
+  );
+export function unlistedMessage(names: string[]) {
+  const several = names.length > 1;
+  const all = several ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0];
+  const them = several ? "them" : "it";
+  return `The photos also show ${several ? "packs" : "a pack"} of ${all}, which ${several ? "are" : "is"} not in the report. If the patient took ${them} too, add ${them} in the form.`;
 }
 /** The form has no place left for another medicine or test of this kind. */
 export class NoRoomError extends Error {
@@ -437,6 +458,8 @@ export function chatState(raw: unknown): ChatState {
             answer: z.enum(["SAME", "DIFFERENT"]).optional().catch(undefined),
             source: z.enum(["PRESCRIPTION", "REPORT"]).optional().catch(undefined),
             taken: z.string().optional().catch(undefined),
+            takenBy: z.string().optional().catch(undefined),
+            again: z.boolean().optional().catch(undefined),
           }),
         )
         .catch({})
@@ -1244,6 +1267,8 @@ export interface ChatQuestion {
   check?: boolean;
   /** What each option fills in, when one tap settles several details. */
   fills?: Record<string, Record<string, string>>;
+  /** The photos of the packs to choose from. Kept with the answer, which says nothing about a pack seen later. */
+  packPhotos?: string[];
 }
 
 /** What the photos say about the medicine in this row of the report. */
@@ -1282,10 +1307,11 @@ export function unplacedMedicines(values: CaseFormValues, state: ChatState, fact
  * What a medicine is offered as: every product on its packs when the photos show several ("Velpran 40" and "Zorvix 40",
  * with the same contents) and nobody has said which was taken. One tap then says the medicine and the pack.
  */
-export function productsOffered(state: ChatState, key: string): string[] {
+export function productsOffered(state: ChatState, key: string, every = false): string[] {
   const record = state.medicines[key];
   const packs = (record?.packs ?? []).filter((p) => p.product);
-  const said = [record?.typed, record?.prescribed].filter((name) => name !== undefined);
+  // Asked again, the entry has the name of the product that was chosen before: that one is not the only choice.
+  const said = every ? [] : [record?.typed, record?.prescribed].filter((name) => name !== undefined);
   const names = packsNamed(packs, said).map((p) => medicineDisplayName(p.product!));
   return new Set(names).size > 1 ? [...new Set(names)] : [];
 }
@@ -1866,7 +1892,7 @@ export function takenChoice(state: ChatState, pair: string): TakenChoice | null 
     { key: written, name: state.pairs[pair].a },
     ...pairs.flatMap((id) => {
       const key = id.slice(written.length + 1);
-      const products = productsOffered(state, key);
+      const products = productsOffered(state, key, state.pairs[id].again);
       return products.length
         ? products.map((product) => ({ key, name: product, product }))
         : [{ key, name: state.pairs[id].b }];
@@ -1898,7 +1924,8 @@ function takenQuestion(state: ChatState, { pairs, offered }: TakenChoice): ChatQ
   const pair = pairs.find((p) => !state.deferred.includes(`${p}.taken`)) ?? pairs[0];
   const from = state.pairs[pair].source === "REPORT" ? "report" : "prescription";
   // A pack of the one written was photographed too.
-  const shown = state.medicines[written.key]?.packs.length
+  const ofOthers = new Set(packs.flatMap((o) => packsOffered(state, o)).flatMap((p) => p.photos));
+  const shown = state.medicines[written.key]?.packs.some((p) => p.photos.some((photo) => !ofOthers.has(photo)))
     ? `, and the photos show packs of ${quoted(offered)}`
     : `, the pack${packs.length > 1 ? "s" : ""} ${quoted(packs)}`;
   return {
@@ -2210,7 +2237,7 @@ export function openQuestions(
         m.name,
         "pack",
         `${m.name}: the photos show ${packs.length} packs. Which one did the patient take?`,
-        { kind: "pack", check: true, fills, options },
+        { kind: "pack", check: true, fills, options, packPhotos: packs.flatMap((p) => p.photos) },
       ),
     );
   };

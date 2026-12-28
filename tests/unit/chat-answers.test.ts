@@ -5,6 +5,7 @@ import {
   madeNotExpiry,
   medicineDetails,
   medicinesNamed,
+  namesInList,
   nameTyped,
   onlyKind,
   packDetails,
@@ -725,5 +726,34 @@ describe("a role or a treatment that is denied", () => {
       "a rash caused by amoxicillin two years ago",
     ])
       expect(causeStated(text, "Amoxicillin"), text).toBe(false);
+  });
+});
+
+describe("several names typed in one answer", () => {
+  it.each([
+    ["Zorvix 80 and Nuvix 10", ["Zorvix 80", "Nuvix 10"]],
+    ["Zorvix 80, Nuvix 10", ["Zorvix 80", "Nuvix 10"]],
+    ["zorvix 80 & nuvix 10.", ["zorvix 80", "nuvix 10"]],
+    ["Zorvix 80, Nuvix 10 and Velpran SR 20", ["Zorvix 80", "Nuvix 10", "Velpran SR 20"]],
+    ["Zorvix 40/5 and Nuvix 10mg", ["Zorvix 40/5", "Nuvix 10mg"]],
+  ])("%s", (answer, names) => {
+    expect(namesInList(answer)).toEqual(names);
+  });
+
+  // One product, or not clearly several: as typed, as before.
+  it.each([
+    "Zorvix 80",
+    "Zorvix 40 + 5",
+    "Telmisartan 40 + Amlodipine 5",
+    "Zorvix 80 and 40",
+    "Zorvix and Nuvix 10",
+    "Zorvix 80, not Nuvix 10",
+    "Zorvix 80 but not Nuvix 10",
+    "Zorvix 80 or Nuvix 10",
+    "Zorvix 80, Nuvix 10 or Velpran 20",
+    "Zorvix 80 and then 10",
+    "Zorvix 80 and day 3",
+  ])("stays one: %s", (answer) => {
+    expect(namesInList(answer)).toEqual([answer]);
   });
 });

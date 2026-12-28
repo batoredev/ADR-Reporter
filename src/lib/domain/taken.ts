@@ -143,6 +143,19 @@ export function settleTaken(
         const now = `${taken}.${field}`;
         if (!again.includes(field) && !state.deferred.includes(now)) state.deferred.push(now);
       }
+      // Typed before a photo told what is in it, the entry has its brand's own key too, which nothing
+      // is read for any more: that is not a key of the product that was taken.
+      for (const [key, entity] of Object.entries(state.entities))
+        if (
+          entity.rowId === row.id &&
+          !key.includes("#") &&
+          !offered.some((o) => o.key === key) &&
+          !facts.some((f) => f.entityKey === key)
+        ) {
+          delete state.entities[key];
+          delete state.roles[key];
+          delete state.medicines[key];
+        }
       const into = place(taken);
       if (!into) {
         row.name = name;
@@ -176,8 +189,16 @@ export function settleTaken(
   state.notes = state.notes.filter(
     (n) => !gone.some((path) => (path.endsWith(".") ? n.key.startsWith(path) : n.key === path)),
   );
+  // Asked again, the entry has the name of the product that was chosen before.
+  const at = place(taken);
+  const product = offered.find((o) => o.key === taken)?.product;
+  if (at && product && !at.row.name.toLowerCase().includes(product.toLowerCase())) {
+    at.row.name = product;
+    gone.push(`${at.list}.${at.row.id}.name`);
+    if (at.row.id && !state.made?.includes(at.row.id)) state.made = [...(state.made ?? []), at.row.id];
+  }
   // What was passed over for the product that was taken, or said about the others, is looked at again where it is open.
-  const row = place(taken)?.row;
+  const row = at?.row;
   for (const f of facts) {
     const itsOwn = f.entityKey === taken;
     if (f.entity !== "medicine" || (!itsOwn && !(f.messageId && offered.some((o) => o.key === f.entityKey)))) continue;
