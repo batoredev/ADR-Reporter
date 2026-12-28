@@ -52,13 +52,14 @@ export function SubmitForm({
             id="responseNote"
             rows={3}
             value={responseNote}
+            disabled={pending}
             onChange={(e) => setResponseNote(e.target.value)}
             className="w-full rounded-lg border border-input px-2.5 py-1.5 text-sm focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
             placeholder="What you corrected, or why something is unavailable"
           />
         </div>
       ) : null}
-      <fieldset className="space-y-1">
+      <fieldset className="space-y-1" disabled={pending}>
         <legend className="text-sm font-medium">How was the patient when you last heard?</legend>
         {Object.entries(PATIENT_STATE_LABELS).map(([value, label]) => (
           <label key={value} className="flex min-h-9 items-center gap-2 text-sm">

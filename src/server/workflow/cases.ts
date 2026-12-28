@@ -14,7 +14,7 @@ import { changedPaths, fieldLabel } from "@/lib/domain/case-fields";
 import { assessCompleteness, type Finding } from "@/lib/domain/completeness";
 import { claimsAbout, openContradictions, type Contradiction } from "@/lib/domain/contradictions";
 import { PAGE_MESSAGES } from "@/lib/domain/page-messages";
-import { notAsReported, type PatientState } from "@/lib/domain/patient-state";
+import { notAsReported, PATIENT_STATE_LABELS, type PatientState } from "@/lib/domain/patient-state";
 import { patientInitialsMatch } from "@/lib/domain/extraction-quality";
 import { chatState, FILL_TRIES } from "@/lib/domain/report-chat";
 import { canReport } from "@/lib/domain/access";
@@ -452,6 +452,7 @@ export async function submitCase(
   input: { lockVersion: number; declaration: boolean; patient?: PatientState; responseNote?: string },
 ) {
   if (!input.declaration) throw new WorkflowError("Please confirm the declaration before submitting.");
+  const note = (input.responseNote ?? "").trim().slice(0, 4000);
   return db.$transaction(async (tx) => {
     const { c, access } = await lockCase(user, caseId, tx);
     if (!access.edit) {
@@ -461,9 +462,27 @@ export async function submitCase(
         orderBy: { createdAt: "desc" },
         select: { details: true },
       });
-      const done = sent?.details as { versionNo?: number; lockVersion?: number } | null | undefined;
-      if (done?.versionNo && done.lockVersion === input.lockVersion)
-        return { versionNo: done.versionNo, caseNumber: c.caseNumber };
+      const done = sent?.details as
+        { versionNo?: number; lockVersion?: number; patient?: PatientState } | null | undefined;
+      if (done?.versionNo && done.lockVersion === input.lockVersion) {
+        const notes = await tx.reviewComment.findMany({
+          where: { caseId, versionNo: done.versionNo, authorId: user.id, kind: "NOTE" },
+          select: { body: true },
+        });
+        const sameNote = note ? notes.some((n) => n.body === note) : !notes.length;
+        if (done.patient === input.patient && sameNote) return { versionNo: done.versionNo, caseNumber: c.caseNumber };
+        // Another answer or note was not stored: saying "sent" would hide that.
+        const stored =
+          done.patient === input.patient
+            ? "with another note to the reviewer"
+            : done.patient
+              ? `with the answer “${PATIENT_STATE_LABELS[done.patient]}”`
+              : "with another answer";
+        throw new WorkflowError(
+          `This report was already submitted, ${stored}. What you sent now was not added. To change it, ask the reviewer to return the report to you.`,
+          "CONFLICT",
+        );
+      }
       throw new WorkflowError("This report cannot be submitted in its current state.", "CONFLICT");
     }
     if (c.lockVersion !== input.lockVersion)
@@ -521,10 +540,9 @@ export async function submitCase(
         createdById: user.id,
       },
     });
-    const note = input.responseNote?.trim();
     if (note) {
       await tx.reviewComment.create({
-        data: { caseId: c.id, versionNo, authorId: user.id, kind: "NOTE", body: note.slice(0, 4000) },
+        data: { caseId: c.id, versionNo, authorId: user.id, kind: "NOTE", body: note },
       });
     }
     await writeAudit(

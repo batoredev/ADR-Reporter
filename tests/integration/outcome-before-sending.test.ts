@@ -57,7 +57,7 @@ describe.skipIf(!hasTestDb)("whether the patient is alive, said when the report 
     const updates = content.startsWith(BESIDE_A_DETAIL)
       ? [
           {
-            entity: "suspectedMedicine",
+            entity: "medicine",
             entityName: "Amoxicillin",
             field: "actionTaken",
             value: "DRUG_WITHDRAWN",
@@ -83,6 +83,9 @@ describe.skipIf(!hasTestDb)("whether the patient is alive, said when the report 
       questionKey: view.question?.key ?? null,
     });
     spy.mockRestore();
+    // The other detail in the message really is in the report: the message was not simply passed over.
+    if (updates.length)
+      expect(toFormValues((await loadCase(reporter, id)).c).suspectedMedicines[0].actionTaken).toBe("DRUG_WITHDRAWN");
   }
   async function draft(values: Parameters<typeof form>[0] = {}) {
     const { id } = await createDraft(reporter);
@@ -90,8 +93,8 @@ describe.skipIf(!hasTestDb)("whether the patient is alive, said when the report 
     return id;
   }
   /** As the page sends it. */
-  async function send(id: string, body: object) {
-    const { lockVersion } = await db.adrCase.findUniqueOrThrow({ where: { id } });
+  async function send(id: string, body: object, page?: number) {
+    const lockVersion = page ?? (await lockOf(id));
     const route = routes.find((r) => r.method === "POST" && r.path === "/cases/:id/submit")!;
     const request = new Request("http://test/", {
       method: "POST",
@@ -100,6 +103,14 @@ describe.skipIf(!hasTestDb)("whether the patient is alive, said when the report 
     });
     return route.handler({ user: reporter, params: { id }, request, query: new URLSearchParams(), token: "" });
   }
+  const lockOf = async (id: string) => (await db.adrCase.findUniqueOrThrow({ where: { id } })).lockVersion;
+  const answersOf = async (id: string) =>
+    (
+      await db.auditLog.findMany({
+        where: { caseId: id, action: { in: ["CASE_SUBMITTED", "CASE_RESUBMITTED"] } },
+        orderBy: { createdAt: "asc" },
+      })
+    ).map((sent) => (sent.details as { patient?: string }).patient);
   const statusOf = async (id: string) => (await db.adrCase.findUniqueOrThrow({ where: { id } })).status;
   async function verify(id: string) {
     for (const item of Object.values(ChecklistItemKey))
@@ -153,6 +164,80 @@ describe.skipIf(!hasTestDb)("whether the patient is alive, said when the report 
     await send(id, { patient: "ALIVE" });
     const sent = await db.auditLog.findFirstOrThrow({ where: { caseId: id, action: "CASE_SUBMITTED" } });
     expect(sent.details).toMatchObject({ versionNo: 1, patient: "ALIVE" });
+  });
+
+  describe("sent again from the same page, because the reply was lost or in a second window", () => {
+    const FATAL = {
+      outcome: "FATAL",
+      seriousAnswer: "YES",
+      seriousnessCriteria: ["DEATH"],
+      deathDate: { value: "2026-12-14", approx: false },
+    } as Parameters<typeof form>[0];
+
+    it.each([
+      ["ALIVE", "DIED"],
+      ["ALIVE", "UNKNOWN"],
+      ["DIED", "ALIVE"],
+      ["DIED", "UNKNOWN"],
+      ["UNKNOWN", "ALIVE"],
+      ["UNKNOWN", "DIED"],
+    ])("%s is not answered as sent when it now says %s", async (first, then) => {
+      const id = await draft(first === "DIED" ? FATAL : {});
+      const page = await lockOf(id);
+      const sent = await send(id, { patient: first }, page);
+      expect(await send(id, { patient: first }, page)).toEqual(sent);
+      const refused = send(id, { patient: then }, page);
+      await expect(refused).rejects.toMatchObject({ code: "CONFLICT" });
+      await expect(refused).rejects.toThrow(
+        /already submitted.*“(The patient (is alive|died)|I do not know)”.*reviewer/,
+      );
+      expect(await answersOf(id)).toEqual([first]);
+    });
+
+    it("of two answers at the same moment, only the stored one is told that it was sent", async () => {
+      const id = await draft();
+      const page = await lockOf(id);
+      const answers = ["ALIVE", "UNKNOWN"];
+      const replies = await Promise.allSettled(answers.map((patient) => send(id, { patient }, page)));
+      const stored = await answersOf(id);
+      expect(stored).toHaveLength(1);
+      expect(answers.filter((_, i) => replies[i].status === "fulfilled")).toEqual(stored);
+    });
+
+    it("another note to the reviewer is not taken as sent, the same one is", async () => {
+      const id = await draft();
+      await send(id, { patient: "ALIVE" });
+      await claimCase(reviewer, id);
+      await verify(id);
+      await returnCase(reviewer, id, "Please check the dates", 1);
+      const page = await lockOf(id);
+      const responseNote = "  Confirmed by the treating team.\n";
+      const sent = await send(id, { patient: "ALIVE", responseNote }, page);
+      expect(await send(id, { patient: "ALIVE", responseNote }, page)).toEqual(sent);
+      for (const other of ["Please wait. New information from the ward.", ""])
+        await expect(send(id, { patient: "ALIVE", responseNote: other }, page)).rejects.toThrow(
+          /already submitted.*another note/,
+        );
+      const notes = await db.reviewComment.findMany({ where: { caseId: id, kind: "NOTE" } });
+      expect(notes.map((n) => n.body)).toEqual([responseNote.trim()]);
+    });
+
+    it("a note added to a report that was sent without one is not lost silently", async () => {
+      const id = await draft();
+      const page = await lockOf(id);
+      await send(id, { patient: "ALIVE" }, page);
+      await expect(send(id, { patient: "ALIVE", responseNote: "One more thing." }, page)).rejects.toThrow(
+        /another note/,
+      );
+    });
+
+    it("a very long note is still known again", async () => {
+      const id = await draft();
+      const page = await lockOf(id);
+      const body = { patient: "ALIVE", responseNote: "word ".repeat(1000) };
+      const sent = await send(id, body, page);
+      expect(await send(id, body, page)).toEqual(sent);
+    });
   });
 
   it("when nobody knows it: the report is sent as urgent, and not approved until the reporter has found out", async () => {
