@@ -22,6 +22,8 @@ import {
   setNote,
   splitSentences,
   type ChatFact,
+  frontName,
+  onlyContents,
 } from "@/lib/domain/report-chat";
 import { form } from "../fixtures/form";
 
@@ -589,5 +591,28 @@ describe("found in the second conversation test", () => {
     expect(historyFlagsIn("No allergies, known case of liver cirrhosis")).toEqual(["HEPATIC_DYSFUNCTION"]);
     expect(historyFlagsIn("allergic to sulfa drugs")).toEqual(["ALLERGY"]);
     expect(historyFlagsIn("No known allergies. Occasional alcohol.")).toEqual([]);
+  });
+});
+
+describe("a name that only says what is in the medicine", () => {
+  it.each([
+    ["Paracetamol Tablets IP 500 mg", true],
+    ["Paracetamol Tablets (Paracetamol 500 mg)", true],
+    ["Crocin 500", false],
+    ["Crocin 500 (Paracetamol 500 mg)", false],
+    // A brand that is not on the app's list.
+    ["Zorvix 10 mg tablets (Amitriptyline 10 mg)", false],
+    ["Zorvix 10 mg tablets", false],
+  ])("%s: %s", (name, only) => expect(onlyContents(name)).toBe(only));
+
+  it("is replaced by the brand on the front, and a name with the brand stays as it is", () => {
+    const state = chatState({});
+    const record = (brand?: string) => ({ ...(brand ? { brand } : {}), spellings: [], packs: [] });
+    state.medicines = { a: record("Zorvix 40") as never, b: record() as never, c: record("Telmisartan IP") as never };
+    expect(frontName(state, "a", "Telmisartan Tablets IP 40 mg")).toBe("Zorvix 40");
+    for (const name of ["Zorvix 40 (Telmisartan 40 mg)", "Zorvix Telmisartan 40 mg"])
+      expect(frontName(state, "a", name)).toBe(name);
+    for (const key of ["b", "c", "unknown"])
+      expect(frontName(state, key, "Telmisartan Tablets IP 40 mg")).toBe("Telmisartan Tablets IP 40 mg");
   });
 });

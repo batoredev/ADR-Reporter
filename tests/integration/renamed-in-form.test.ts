@@ -387,6 +387,209 @@ describe.skipIf(!hasTestDb)("a medicine renamed in the form", () => {
     }, 60_000);
   });
 
+  it("with its batch number and date typed by hand: both people read that the maker is the other pack's", async () => {
+    const { user, id } = await start("AB");
+    await inForm(user, id, (v) => {
+      Object.assign(v.suspectedMedicines[0], {
+        name: "Velpran 40",
+        batchLot: "VP77777",
+        expiryDate: { value: "2033-01", approx: false },
+      });
+    });
+    for (let i = 0; i < 2; i++) {
+      expect(await stops(id)).toBe("");
+      expect(await forReviewer(user, id)).toMatch(/Manufacturer Zeni Labs.*Zorvix 40.*Velpran 40/);
+      const view = await getReportChat(user, id);
+      expect(view.summary.attention.map((n) => n.message).join()).toMatch(/Manufacturer Zeni Labs.*Zorvix 40/);
+    }
+  }, 60_000);
+
+  // One medicine, two boxes of it: the batch number typed by hand says which box it was, and the date is the other's.
+  describe("with the batch number or the date of another box of the same medicine", () => {
+    const batch = (batchLot: string) => (v: CaseFormValues) => {
+      v.suspectedMedicines[0].batchLot = batchLot;
+    };
+    const date = (value: string) => (v: CaseFormValues) => {
+      v.suspectedMedicines[0].expiryDate = { value, approx: false };
+    };
+    const now = async (user: User, id: string) =>
+      (await suspected(user, id))[0].replace(` (${contents})`, "").split(" | ").slice(1).join(" | ");
+    const details = (letter: string) => PACKS[letter].slice(2).join(" | ");
+    const alone = async (photos: string) => {
+      const user = await userFor("pharmacist@demo.test");
+      const { id } = await createDraft(user);
+      await saveDraft(user, id, 0, form({ suspectedMedicines: [], concomitantProducts: [] }));
+      return { user, id, view: await show(user, id, photos) };
+    };
+    const toldBoth = async (user: User, id: string) => [
+      await forReviewer(user, id),
+      (await getReportChat(user, id, false)).summary.attention.map((n) => n.message).join("\n"),
+    ];
+
+    it.each(
+      ["BAF", "FAB", "AFB", "BFA"].flatMap((photos) =>
+        (
+          [
+            ["batch number", batch("VP80008"), /Expiry date February 2028.*VP20002/],
+            ["date", date("2032-08"), /VP20002/],
+          ] as const
+        ).map(([what, change, why]) => [what, photos, change, why] as const),
+      ),
+    )(
+      "gets the other details of that box, or is not sent: %s, %s",
+      async (what, photos, change, why) => {
+        const { user, id } = await start(photos, "A");
+        await inForm(user, id, change);
+        expect(await stops(id)).toMatch(why);
+        for (const said of await toldBoth(user, id)) expect(said).toMatch(why);
+        const { c } = await loadCase(user, id);
+        await expect(
+          submitCase(user, id, { lockVersion: c.lockVersion, declaration: true, patient: "ALIVE" }),
+        ).rejects.toThrow();
+        for (let i = 0; i < 2; i++) {
+          await getReportChat(user, id);
+          expect(await now(user, id)).toBe(details("F"));
+          expect(await stops(id)).toBe("");
+        }
+        await inForm(user, id, batch("VP20002"));
+        await getReportChat(user, id);
+        if (what === "batch number") expect(await now(user, id), "changed back").toBe(details("A"));
+        else {
+          // Both were typed by hand now: they stay, and both people read that no box shows the two.
+          expect(await now(user, id)).toBe("VP20002 | 2032-08 | Vega Labs");
+          for (const said of await toldBoth(user, id)) expect(said).toMatch(/August 2032.*VP80008.*VP20002/);
+        }
+      },
+      60_000,
+    );
+
+    it.each(["AF", "FA"])(
+      "with these two boxes alone: %s",
+      async (photos) => {
+        const { user, id } = await alone(photos);
+        const [is, other] = (await now(user, id)) === details("A") ? ["A", "F"] : ["F", "A"];
+        expect(await now(user, id)).toBe(details(is));
+        await inForm(user, id, batch(PACKS[other][2]));
+        expect(await stops(id)).toContain(PACKS[is][2]);
+        await getReportChat(user, id);
+        expect(await now(user, id)).toBe(details(other));
+      },
+      60_000,
+    );
+
+    it.each(["BAF", "FAB", "BFA"])(
+      "has no date of another box when the batch number is on no photo: %s",
+      async (photos) => {
+        const { user, id } = await start(photos, "A");
+        await inForm(user, id, batch("QK77123"));
+        expect(await stops(id)).toMatch(/Expiry date February 2028.*VP20002/);
+        await getReportChat(user, id);
+        // Both boxes have this maker.
+        expect(await now(user, id)).toBe("QK77123 |  | Vega Labs");
+        expect(await stops(id)).toBe("");
+      },
+      60_000,
+    );
+
+    it.each([
+      ["one character corrected", "BAF", "VP20003"],
+      ["the only box of it on the photos", "BA", "QK77123"],
+    ])(
+      "keeps the date, and both people read which batch the photo shows: %s",
+      async (_, photos, typed) => {
+        const { user, id } = await start(photos, "A");
+        await inForm(user, id, batch(typed));
+        expect(await stops(id)).toBe("");
+        for (let i = 0; i < 2; i++) {
+          expect(await now(user, id)).toBe(`${typed} | 2028-02 | Vega Labs`);
+          for (const said of await toldBoth(user, id)) expect(said).toMatch(new RegExp(`VP20002.*${typed}`));
+          await getReportChat(user, id);
+        }
+      },
+      60_000,
+    );
+
+    /** The reporter says it in the chat; the reading of the sentence is imitated. */
+    const correct = (user: User, id: string, view: View, field: string, value: string, sourceText: string) => {
+      const update = { entity: "medicine", entityName: "Velpran 40", field, value };
+      vi.spyOn(provider, "generateWithFallback").mockResolvedValue({
+        output: { updates: [{ ...update, sourceText, approximate: false, uncertain: false }], roles: [] },
+        provider: "fixture",
+        model: "test",
+        meta: {},
+        attempts: [],
+      } as never);
+      return say(user, id, view, `The Velpran 40 ${sourceText}`);
+    };
+    it.each(["BAF", "FAB", "AFB", "BFA", "AF"])(
+      "has them too when the batch number is corrected in the chat: %s",
+      async (photos) => {
+        const { user, id, view } = photos === "AF" ? await alone(photos) : await start(photos, "A");
+        const first = (await now(user, id)) === details("A") ? "A" : "F";
+        const last = first === "A" ? "F" : "A";
+        const lot = PACKS[last][2];
+        let after = await correct(user, id, view, "batchLot", lot, `batch number is ${lot}`);
+        for (let i = 0; i < 2; i++) {
+          expect(await now(user, id)).toBe(details(last));
+          expect(await stops(id)).toBe("");
+          after = await getReportChat(user, id);
+        }
+        await correct(user, id, after, "batchLot", PACKS[first][2], `batch number is ${PACKS[first][2]}`);
+        expect(await now(user, id), "and corrected back").toBe(details(first));
+        await correct(user, id, await getReportChat(user, id), "batchLot", "QK77123", "batch number is QK77123");
+        await getReportChat(user, id);
+        expect(await now(user, id), "to one that is on no photo").toBe("QK77123 |  | Vega Labs");
+        expect(await stops(id)).toBe("");
+      },
+      60_000,
+    );
+
+    it.each(["BAF", "FAB"])(
+      "never has the date of one box beside the batch number of the other unseen, when the date is said in the chat: %s",
+      async (photos) => {
+        const { user, id, view } = await start(photos, "A");
+        await correct(user, id, view, "expiryDate", "2032-08", "expiry date is 2032-08");
+        for (let i = 0; i < 2; i++) {
+          if ((await now(user, id)) !== details("F") && (await now(user, id)) !== details("A"))
+            for (const said of await toldBoth(user, id)) expect(said).toMatch(/August 2032.*VP80008.*VP20002/);
+          await getReportChat(user, id);
+        }
+      },
+      60_000,
+    );
+
+    it("keeps what was typed by hand", async () => {
+      const { user, id } = await start("BAF", "A");
+      await inForm(user, id, (v) => {
+        batch("QK77123")(v);
+        date("2033-01")(v);
+      });
+      expect(await stops(id)).toBe("");
+      await getReportChat(user, id);
+      expect(await now(user, id)).toBe("QK77123 | 2033-01 | Vega Labs");
+      await inForm(user, id, date("2033-02"));
+      await getReportChat(user, id);
+      expect(await now(user, id)).toBe("QK77123 | 2033-02 | Vega Labs");
+    }, 60_000);
+
+    it("a report that was sent with them is not approved", async () => {
+      const { user, id } = await start("BAF", "A");
+      const { c } = await loadCase(user, id);
+      await submitCase(user, id, { lockVersion: c.lockVersion, declaration: true, patient: "ALIVE" });
+      const reviewer = await userFor("hod@demo.test");
+      await claimCase(reviewer, id);
+      for (const item of Object.values(ChecklistItemKey))
+        await recordChecklistItem(reviewer, id, { item, outcome: "VERIFIED" });
+      const set = (batchLot: string) => db.suspectedMedicine.updateMany({ where: { caseId: id }, data: { batchLot } });
+      const typedByHand = { caseId: id, fieldPath: { endsWith: ".batchLot" } };
+      await db.fieldProvenance.deleteMany({ where: typedByHand });
+      await set("VP80008");
+      await expect(approveCase(reviewer, id, 1)).rejects.toThrow(/Return this report.*VP20002/);
+      await set("VP20002");
+      await approveCase(reviewer, id, 1);
+    }, 60_000);
+  });
+
   it("another medicine renamed leaves the suspected one as it is", async () => {
     const { user, id } = await start("NBA");
     await inForm(user, id, (v) => {

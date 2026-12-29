@@ -264,8 +264,8 @@ export async function buildReportSummary(
               : n.kind !== "UNDECIDED" || values.suspectedMedicines.filter((m) => m.name.trim()).length > 1),
   );
   const changed = changedAgainstPacks(values.suspectedMedicines, state, detailSources(provenance)).map(
-    ({ index, name, message }): ChatNote => ({
-      key: `changed:${values.suspectedMedicines[index].id ?? index}`,
+    ({ index, name, message }, at): ChatNote => ({
+      key: `changed:${values.suspectedMedicines[index].id ?? index}:${at}`,
       kind: "CONFLICT",
       label: name,
       value: "",

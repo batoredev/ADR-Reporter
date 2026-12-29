@@ -888,7 +888,8 @@ const notInMilligrams = (form: string | null) => form !== null && NOT_IN_MILLIGR
 /** "Ciplox 500": an amount in milligrams, and no form. */
 const inMilligrams = (name: string) =>
   !dosageForm(name) && amountsOf(name).some((n) => n.unit !== "%" && n.amount >= 1);
-function otherBrand(a: string, b: string): boolean {
+/** Two brands on the app's list: "Crocin 500" and "Calpol 500". */
+export function otherBrand(a: string, b: string): boolean {
   const [c, d] = [brandsOf(a), brandsOf(b)];
   return c.length > 0 && d.length > 0 && !c.some((brand) => d.includes(brand));
 }

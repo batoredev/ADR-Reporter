@@ -43,7 +43,7 @@ import {
   differentProducts,
 } from "@/lib/domain/medicines";
 import { doseChosen, namedByLabel, wholeDose, withoutColours, withPrintedStrength } from "@/lib/domain/amounts";
-import { LEFT_OUT, NAME_LENGTH, startOf } from "@/lib/domain/long-text";
+import { LEFT_OUT, NAME_LENGTH, nameForForm, startOf } from "@/lib/domain/long-text";
 import { onlyWarnedOf } from "@/lib/domain/evidence";
 import { heldToWords, HELD_DATES } from "@/lib/domain/model-answers";
 import { nowAsLocalInput, todayInAppZone } from "@/lib/format";
@@ -176,6 +176,8 @@ import {
   entryKeyOf,
   packsOffered,
   productsOffered,
+  frontName,
+  onlyContents,
   unplacedMedicines,
   LINE,
   PRODUCT,
@@ -587,9 +589,11 @@ async function readChatContext(user: CurrentUser, caseId: string, client: Client
   // The prescription is read first: it is mostly typed, so a pack or an answer spelt a little differently is matched
   // to its name and not the other way round.
   const isPack = (output: ChatExtraction) => output.documentType === "MEDICINE_PACK";
-  const prescribedNames = readings
-    .filter(({ output }) => !isPack(output))
-    .flatMap(({ output }) => output.medications.flatMap((m) => (m.name.value ? [m.name.value] : [])));
+  const namesOn = (papers: typeof readings) =>
+    papers.flatMap(({ output }) => output.medications.flatMap((m) => (m.name.value ? [m.name.value] : [])));
+  const prescribedNames = namesOn(readings.filter(({ output }) => !isPack(output)));
+  // A laboratory report or a discharge summary that mentions a medicine prescribes nothing.
+  const onPrescription = namesOn(readings.filter(({ output }) => output.documentType === "PRESCRIPTION"));
   prescribedNames.forEach(resolveMedicine);
   const shownOn = ({ run, job, output }: (typeof readings)[number], index: number, key: string): MedicineReading => {
     const med = output.medications[index];
@@ -779,13 +783,7 @@ async function readChatContext(user: CurrentUser, caseId: string, client: Client
   };
   /** A prescription here has this brand of the medicine: a pack of another one is the pharmacy's substitute for it. */
   const prescribedBrand = (base: string, name: string) =>
-    readings.some(
-      ({ output }) =>
-        !isPack(output) &&
-        output.medications.some(
-          ({ name: { value } }) => value && keyOf(value) === base && brandOf(value) && !otherBrand(value, name),
-        ),
-    );
+    onPrescription.some((p) => keyOf(p) === base && brandOf(p) && !otherBrand(p, name));
   /**
    * Whether a brand was typed and this pack is another one with the same contents: which of the two was taken is asked.
    * Not when a pack of what was typed was photographed too; one of the same brand in another strength is not that. A
@@ -826,7 +824,10 @@ async function readChatContext(user: CurrentUser, caseId: string, client: Client
       wordsOf(name)
         .split(" ")
         .filter((word) => typedWords.has(word)).length;
-    const [other] = packsApart(base, typed).sort((a, b) => alike(b.name) - alike(a.name));
+    // A side with only the contents does not name the pack while its front does.
+    const [other] = packsApart(base, typed).sort(
+      (a, b) => alike(b.name) - alike(a.name) || Number(Boolean(brandOf(b.name))) - Number(Boolean(brandOf(a.name))),
+    );
     return other && { key: base, name: other.brand || saysAnother(other.name, typed) ? other.name : other.label };
   };
   /**
@@ -848,6 +849,8 @@ async function readChatContext(user: CurrentUser, caseId: string, client: Client
     const entries = asked ? all.filter((e) => e.key !== key) : all;
     const entry = entries.length ? entries[0] : packOnPhoto(base, name);
     if (entries.length > 1 || !entry) return null;
+    // The entry was made with this very name, before a side of a pack completed it.
+    if (rowsOf(base).some((row) => entries.length && sameWording(typedBefore(row) ?? "", name))) return null;
     // The other one is known from its pack, not only from a prescription or from what was typed before.
     const apart = packsApart(base, name);
     const packed = apart.some(({ label }) => !saysAnother(label, entry.name));
@@ -871,7 +874,9 @@ async function readChatContext(user: CurrentUser, caseId: string, client: Client
     const denied = /(?:\b(?:not|never|no|without)\b|n['’]t\b)[^,;]*$/i.test(naming.slice(0, Math.max(at, 0)));
     const corrected = denied || CORRECTING_WORDS.test(words) || Boolean(correctedName(words, entry.name, true));
     if (!added && (corrected || (about && joinedKey(about.split("#")[0]) === base))) return null;
-    return key === base ? null : { key, of: entry, added, packed };
+    // The entry has the name of the side with only the contents, and the front was photographed since.
+    const front = brandOf(entry.name) ? undefined : apart.find((p) => p.brand && brandOf(p.name));
+    return key === base ? null : { key, of: front ? { ...entry, name: front.name } : entry, added, packed };
   };
   type PackRead = { name: string; composition?: string; unclear: boolean; batch: string; maker: string };
   const packRead = (output: ChatExtraction, index: number): PackRead => {
@@ -932,6 +937,11 @@ async function readChatContext(user: CurrentUser, caseId: string, client: Client
   /** An entry that was told apart from another strength, type, salt or form of the medicine. */
   const toldApart = (row: MedicineRow) =>
     Object.keys(state.entities).some((k) => k.includes(PRODUCT) && state.entities[k].rowId === row.rowId);
+  /** The name that an entry had when it was typed, while the app has it under one that a photo completed. */
+  const typedBefore = ({ rowId, name }: Pick<MedicineRow, "rowId" | "name">) => {
+    const record = recordOf(state, { id: rowId, name });
+    return record && !record.edited && record.name === name ? record.typed : undefined;
+  };
   /**
    * Whether the reporter gave an entry its name: in the form, or in the chat with no pack of it on a photo. What a photo
    * named stays the photo's, also when its name was the answer to a question, or when its strength was put right ("not
@@ -942,13 +952,16 @@ async function readChatContext(user: CurrentUser, caseId: string, client: Client
     (!toldApart(row) &&
       namesSaid.some(
         ({ name, words }) =>
-          sameWording(name, row.name) && !namesOnPhotos.some((onPhoto) => correctedName(words, onPhoto, true)),
+          sameWording(name, typedBefore(row) ?? row.name) &&
+          !namesOnPhotos.some((onPhoto) => correctedName(words, onPhoto, true)),
       ) &&
-      !packsRead.some(
-        (p) =>
+      !packsRead.some((p) => {
+        const name = typedBefore(row) ?? row.name;
+        return (
           keyOf(p.name) === joinedKey(row.key) &&
-          (sameWording(p.name, row.name) || (fits(row.name, p) && !ofOtherBrand(joinedKey(row.key), row.name, p))),
-      ));
+          (sameWording(p.name, name) || (fits(name, p) && !ofOtherBrand(joinedKey(row.key), name, p)))
+        );
+      }));
   /**
    * The name that the reporter gave to the one entry of this medicine, as it was typed, and whether it replaced the one
    * that a photo had given.
@@ -983,7 +996,8 @@ async function readChatContext(user: CurrentUser, caseId: string, client: Client
     const own = namedByReporter(base);
     const line = own && prescribed.find((p) => fits(p, pack));
     const lineApart = Boolean(line && prescribed.every((p) => saysAnother(own!.name, p)));
-    const typed = prescribed.length && !own?.corrected && !lineApart ? undefined : own?.name;
+    const byDoctor = onPrescription.some((p) => keyOf(p) === base);
+    const typed = byDoctor && !own?.corrected && !lineApart ? undefined : own?.name;
     const names = typed ? [typed] : prescribed;
     const labels = labelsOf(pack);
     const isIt = (name: string, p: PackRead) => fits(name, p) && !(name === typed && ofOtherBrand(base, name, p));
@@ -1017,6 +1031,8 @@ async function readChatContext(user: CurrentUser, caseId: string, client: Client
     const record = state.medicines[from];
     const row = entity && medicineRows.find((r) => r.rowId === entity.rowId);
     if (!row || !madeHere(row) || state.entities[to] || !record || record.edited || record.prescribed) return;
+    // Named in the chat, before or after a side of this pack was photographed: the entry is the one that was named.
+    if (givenByReporter(row)) return;
     if (!record.spellings.some((s) => sameWording(s, pack.name))) return;
     const packs = readings
       .filter(({ output }) => isPack(output))
@@ -1304,8 +1320,14 @@ async function readChatContext(user: CurrentUser, caseId: string, client: Client
           ? entryOfRow(single, same, true)
           : same;
       // An entry the reporter made is told by its name. A pack also goes to its own line of a prescription.
-      const named = entry && !entry.includes(PRODUCT) && (isPack(output) || entry.includes(ENTRY)) ? entry : null;
-      const base = own && own !== same && (!named || named === same) ? own : (named ?? same);
+      // The pack that was not taken is not that of the one entry that is left.
+      const named =
+        entry && !entry.includes(PRODUCT) && (isPack(output) || entry.includes(ENTRY)) && !(own && notTaken.has(own))
+          ? entry
+          : null;
+      // The brand that was typed and not taken, on a paper that prescribes nothing: no name for the one that was.
+      const away = isPack(output) || output.documentType === "PRESCRIPTION" ? null : namesNotTaken(name);
+      const base = away ?? (own && own !== same && (!named || named === same) ? own : (named ?? same));
       if (isPack(output) && !entry && base === same) {
         placed.set(index, { name, key: null });
         return;
@@ -1950,6 +1972,7 @@ async function readChatContext(user: CurrentUser, caseId: string, client: Client
     held,
     resolveMedicine: answeredMedicine,
     typedProduct,
+    brandOf,
     severalEntries,
     namesByKey,
     similar,
@@ -2633,13 +2656,17 @@ async function applyFacts(
   const packsOf = new Map<string, { packs: MedicinePack[]; chosen: MedicinePack | null }>();
   const otherPack = new Set<string>();
   const packNotKnown = new Set<string>();
-  // The name of each entry as the reporter typed it in the form, kept from before a photo completed it.
+  // The name of each entry as the reporter typed it, in the form or in the chat, kept from before a photo completed it.
   const typedNames = new Map(
     [...seenBy.keys()].flatMap((key) => {
       const row = medicineRow(key);
       if (!row?.id) return [];
       const before = recordOf(state, row);
-      const typed = edited.has(row.id) || (!before && !state.made?.includes(row.id)) ? row.name : before?.typed;
+      const said = facts.some(
+        (f) => f.messageId && f.entityKey === key && f.field === "name" && sameWording(f.value, row.name),
+      );
+      const typed =
+        edited.has(row.id) || (!before && (said || !state.made?.includes(row.id))) ? row.name : before?.typed;
       return typed ? [[key, typed.trim()] as const] : [];
     }),
   );
@@ -2700,6 +2727,23 @@ async function applyFacts(
       state.notes = state.notes.filter((n) => n.key !== path);
       await tx.fieldProvenance.deleteMany({ where: { caseId, fieldPath: path } });
     }
+  }
+  // Another box than the one that was named in the chat: the form was changed since, or another batch was said later.
+  for (const key of seenBy.keys()) {
+    const row = medicineRow(key);
+    if (!row || !("batchLot" in row)) continue;
+    const said = facts.filter((f) => f.messageId && f.entityKey === key && /^(?:batchLot|expiryDate)$/.test(f.field));
+    const last = said.findLast((f) => f.field === "batchLot");
+    if (!last) continue;
+    const changed =
+      state.decisions[last.id] &&
+      !sameDetail("batchLot", row.batchLot, last.value) &&
+      (row.batchLot || cleared.some((m) => m.typed && values.suspectedMedicines[m.index] === row));
+    const before = changed
+      ? said.filter((f) => state.decisions[f.id])
+      : said.filter((f) => f.field === "batchLot" && !sameDetail("batchLot", f.value, last.value));
+    if (before.length)
+      answeredBefore.set(key, [...new Set([...(answeredBefore.get(key) ?? []), ...before.map((f) => f.messageId!)])]);
   }
   /** Medicines with several packs of which the reporter has not said yet which one was taken. */
   const packOpen = new Set<string>();
@@ -2788,8 +2832,9 @@ async function applyFacts(
     for (const pack of chosen ? packs : [])
       for (const photo of pack.photos)
         if (notKnown || !chosen!.photos.includes(photo)) otherPack.add(`${key}|${photo}`);
-    // The report has the batch of the other product: it goes, and what the chosen pack shows is read again.
-    if (chosen?.product && !notKnown)
+    // The report has the batch of the other product, or of the box before: it goes, and what the chosen pack shows is
+    // read again.
+    if (chosen && !notKnown)
       for (const field of leaveOtherPacks(key)) {
         const its = facts.filter(
           (f) => f.entityKey === key && f.field === field && chosen.photos.includes(`${f.documentId}:${f.sourcePage}`),
@@ -3034,12 +3079,31 @@ async function applyFacts(
           findMedicineMentions(f.value).length &&
           clear.some((c) => f.value.toLowerCase().startsWith(`${c.value.toLowerCase().trim()} `)),
       );
-      const pool = clear.length ? [...clear, ...fuller] : usable;
+      const read = clear.length ? [...clear, ...fuller] : usable;
+      // The front of a box names it, not the side that only says what is in it.
+      const branded = read.filter((f) => f.onPack && !onlyContents(f.value)).map((f) => f.value);
+      const fronts = read.filter((f) => f.onPack && !onlyContents(f.value, ...branded));
+      const pool = fronts.length && read.every((f) => f.onPack) ? fronts : read;
       if (new Set(pool.map((f) => strengthOf(f.value)).filter(Boolean)).size <= 1)
         chosen = pool.find((f) => f.value === bestMedicineName(pool.map((p) => p.value))) ?? chosen;
     }
+    const decide = (usedId: string | null) => {
+      for (const f of group) state.decisions[f.id] = f.id === usedId ? "USED" : "SKIPPED";
+    };
     const current = currentOf(chosen);
     const place = isName(chosen) && chosen.entity === "medicine" ? rowFor(values, state, chosen) : null;
+    // "Crocin 500" as the reporter typed it stays the name when a side of a pack only says what is in it.
+    const contentsOnly = (name: string) => isRecognised(name) && !data.brandOf(name);
+    if (
+      place &&
+      current &&
+      chosen.onPack &&
+      contentsOnly(chosen.value) &&
+      data.brandOf(typedNames.get(chosen.entityKey) ?? "")
+    ) {
+      decide(chosen.id);
+      continue;
+    }
     if (place && chosen.documentId && edited.has(values[place.list][place.index].id ?? "")) {
       for (const f of group) state.decisions[f.id] = "SKIPPED";
       continue;
@@ -3052,9 +3116,6 @@ async function applyFacts(
     const others = [...ranked, ...unfit].filter(
       (f) => f.id !== chosen.id && !equivalentValues(f.field, f.value, chosen.value),
     );
-    const decide = (usedId: string | null) => {
-      for (const f of group) state.decisions[f.id] = f.id === usedId ? "USED" : "SKIPPED";
-    };
     if (current && !isName(chosen) && equivalentValues(chosen.field, current, chosen.value)) {
       // Already in the report, perhaps in other words ("TID" and "three times a day").
       if (!chosen.uncertain)
@@ -3092,6 +3153,18 @@ async function applyFacts(
     const isNew = chosen.entity === "medicine" && !rowFor(values, state, chosen);
     try {
       const location = putFact(values, state, chosen, chosen.value);
+      // So does a brand that is typed when the photos have shown no more than the contents.
+      if (
+        place &&
+        chosen.messageId &&
+        contentsOnly(current) &&
+        data.brandOf(chosen.value) &&
+        !state.medicines[chosen.entityKey]?.prescribed &&
+        !saysAnother(current, chosen.value)
+      ) {
+        medicineRow(chosen.entityKey)!.name = nameForForm(medicineDisplayName(chosen.value));
+        typedNames.set(chosen.entityKey, chosen.value.trim());
+      }
       const now = readFactValue(values, state, chosen);
       applied.push({ fact: chosen, location });
       if ((chosen.messageId || clearer) && !chosen.uncertain) settled.push({ location, field: chosen.field });
@@ -3575,7 +3648,7 @@ async function applyFacts(
     noteWaiting(
       waiting.flatMap(({ key, name }) => {
         const products = productsOffered(state, key);
-        return products.length ? products : [name];
+        return products.length ? products : [frontName(state, key, name)];
       }),
       presumedNow ?? presumedName,
     );
@@ -3832,7 +3905,16 @@ async function applyFacts(
     const [onTaken, onOther] = [printed(true), printed(false)];
     const other = (n: string) =>
       onOther.some((o) => sameWording(o, n)) && !onTaken.some((o) => sameWording(o, n)) && n !== typedNames.get(key);
-    const spellings = [...names].filter((n) => !other(n) && (written.has(n) || (n !== own && !apart.has(n))));
+    // Nor a brand that was typed and the pack of another one, whose names were asked about.
+    const askedApart = Object.entries(state.pairs).flatMap(([pair, { a, b, source, answer }]) => {
+      const [typed, pack] = pair.split("|");
+      if (source !== "REPORT" || answer === "SAME" || (key !== typed && key !== pack)) return [];
+      return key === pack ? [a] : [b, ...(seenBy.get(pack) ?? []).flatMap((r) => (r.pack && r.name ? [r.name] : []))];
+    });
+    const spellings = [...names].filter(
+      (n) =>
+        !other(n) && !askedApart.some((o) => sameWording(o, n)) && (written.has(n) || (n !== own && !apart.has(n))),
+    );
     const distinct = [...new Set(spellings.map((n) => n.toLowerCase()))];
     const row = rowFor(values, state, { entity: "medicine", entityKey: key, entityName: [...names][0] });
     const label = rowName(values, row, [...names][0]);
@@ -4039,7 +4121,8 @@ async function applyFacts(
     const entry = taken && medicineRow(taken);
     if (!entry) continue;
     pair.split("|").forEach((key, i) => {
-      if (key === taken || medicineRow(key)) return;
+      // Its key may lead to the entry of the one that was taken, when that is the only one of this medicine now.
+      if (key === taken || (medicineRow(key) ?? entry) !== entry) return;
       const ofKey = facts.filter(
         (f) => f.documentId && (f.entityKey === key || f.entityKey.startsWith(`${key}${LINE}`)),
       );

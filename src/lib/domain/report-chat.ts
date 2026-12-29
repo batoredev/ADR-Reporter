@@ -17,6 +17,7 @@ import * as labels from "./labels";
 import type { ReporterProfile } from "./completeness";
 import {
   bestMedicineName,
+  brandsOf,
   foodOf,
   frequencyCode,
   inferRoute,
@@ -1279,6 +1280,22 @@ export function recordOf(state: ChatState, row: { id?: string; name: string }): 
   return (key && state.medicines[key]) || Object.values(state.medicines).find((m) => m.name === row.name);
 }
 
+/**
+ * Whether a name only says what is in the medicine. "Zorvix 10 mg (Amitriptyline 10 mg)" does not, also when the app has
+ * no Zorvix on its list; neither does a name with the first word of one of these brands.
+ */
+export function onlyContents(name: string, ...brands: string[]): boolean {
+  const words = (text: string): string[] => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  if (brandsOf(name).length || !isRecognised(name.split("(")[0].trim() || name)) return false;
+  return !brands.some((brand) => words(name).includes(words(brand)[0]));
+}
+
+/** The brand on the front of its pack, for a medicine called by a side that only says what is in it. */
+export function frontName(state: ChatState, key: string, name: string): string {
+  const brand = state.medicines[key]?.brand;
+  return brand && !onlyContents(brand) && onlyContents(name, brand) ? medicineDisplayName(brand) : name;
+}
+
 /** Medicine entities read from documents or answers that are not in the report yet and have no role. */
 export function unplacedMedicines(values: CaseFormValues, state: ChatState, facts: ChatFact[]) {
   const seen = new Map<string, string>();
@@ -1286,7 +1303,7 @@ export function unplacedMedicines(values: CaseFormValues, state: ChatState, fact
     if (f.entity !== "medicine" || state.decisions[f.id] || seen.has(f.entityKey)) continue;
     if (state.roles[f.entityKey] || rowFor(values, state, f)) continue;
     // The name on the prescription, also when its pack was photographed first.
-    const name = medicineDisplayName(f.entityName);
+    const name = frontName(state, f.entityKey, medicineDisplayName(f.entityName));
     const prescribed = state.medicines[f.entityKey]?.prescribed;
     seen.set(f.entityKey, prescribed && !name.toLowerCase().includes(prescribed.toLowerCase()) ? prescribed : name);
   }

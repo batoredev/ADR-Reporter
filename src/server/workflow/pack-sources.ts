@@ -15,8 +15,9 @@ export const severalPacks = (state: Pick<ChatState, "medicines" | "unplaced">) =
   [...Object.values(state.medicines).map((m) => m.packs), ...Object.values(state.unplaced ?? {})].flat().length > 1;
 
 /**
- * What the app filled in from the pack of another product than the medicine is called now. A batch number, an expiry
- * date or a maker from a photo stays only with the medicine whose pack that photo shows.
+ * What the app filled in from the pack of another product than the medicine is called now, or from another box of it
+ * than the one that was typed. A batch number, an expiry date or a maker from a photo stays only with the medicine
+ * whose pack that photo shows.
  */
 export async function filledFromOtherPacks(
   client: Client,
@@ -34,6 +35,7 @@ export async function filledFromOtherPacks(
     ...values.suspectedMedicines,
     ...values.concomitantProducts,
   ]).flatMap((m) => {
+    if (m.kept) return [];
     const fields = m.fields.filter((f) => sources.has(detailPath(m.row, f)));
     return fields.length ? [{ ...m, fields }] : [];
   });
