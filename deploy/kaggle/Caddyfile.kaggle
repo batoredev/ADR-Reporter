@@ -2,12 +2,20 @@
 # HTTPS from outside, so nothing on the Kaggle machine is open to the internet.
 # Every request needs "Authorization: Bearer <MODEL_SERVER_TOKEN>". Only reading requests pass: Ollama's /api/chat,
 # /api/tags and /api/version, and the pack helper under /detector/. Ollama's admin requests are never reachable.
+# POST /inspect goes to the PDF checker (deploy/pdf-inspector), which checks its own key (PDF_INSPECTOR_TOKEN).
 {
 	admin off
 	auto_https off
 }
 http://:8080 {
 	bind 127.0.0.1
+	@inspect path /inspect
+	handle @inspect {
+		request_body {
+			max_size 10MiB
+		}
+		reverse_proxy 127.0.0.1:8327
+	}
 	@authorized header Authorization "Bearer {$MODEL_SERVER_TOKEN}"
 	handle @authorized {
 		handle_path /detector/* {

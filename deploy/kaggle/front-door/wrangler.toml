@@ -1,0 +1,6 @@
+# The reader's front door (worker.mjs). The first run of deploy/kaggle/setup-cloud.ps1 adds the KV store below
+# (wrangler kv namespace create --update-config); its id is not secret.
+name = "adr-reader"
+main = "worker.mjs"
+compatibility_date = "2026-12-01"
+workers_dev = true

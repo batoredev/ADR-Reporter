@@ -14,6 +14,28 @@ phone or laptop -> website (Cloudflare) -> API (Supabase) -> tunnel with access 
                                                                                        structurer, chat model, pack helper
 ```
 
+## Your steps (short)
+
+Everything else is done by `deploy\kaggle\setup-cloud.ps1` and the notebook. Keys and passwords stay with you: the
+script asks for them in the window and never shows or saves them.
+
+1. **Kaggle:** in Settings, verify your phone number.
+2. **Kaggle:** Datasets > New Dataset, upload `Desktop\ADR-Kaggle\adr-reader-models.zip`, name it
+   `adr-reader-models`, keep it Private.
+3. **Laptop:** run the Supabase backup and wait for `BACKUP CHECKED` (part B).
+4. **Laptop:** run `powershell -ExecutionPolicy Bypass -File deploy\kaggle\setup-cloud.ps1`. Press Enter for a new
+   access key, save it in your password manager and add it in Kaggle as the secret `MODEL_SERVER_TOKEN` when it asks.
+   Sign in to Cloudflare and Supabase when the browser opens, and paste and run the SQL when it asks. At the end the
+   notebook cell is on the clipboard.
+5. **Kaggle:** Code > New Notebook: GPU T4 x2, Internet On, Add Input > `adr-reader-models`, tick the secret
+   `MODEL_SERVER_TOKEN`, paste the cell, then Save Version > Save & Run All. Stop it in Kaggle after each test.
+
+The address never changes: the script makes a free Cloudflare Worker (the "front door", a workers.dev address on your
+Cloudflare account), and the notebook tells it its new temporary address at every start. Supabase keeps the front
+door's address, so nothing is set again before a test.
+
+The sections below say what the script and notebook do, for when something needs to be done by hand.
+
 Every command is for PowerShell, in the project folder:
 
 ```powershell
@@ -35,14 +57,18 @@ Set-Location "$HOME\Desktop\ADR-Reporter"
 4. **Code > New Notebook.** In the panel on the right: **Accelerator: GPU T4 x2**, **Internet: On**, and
    **Add Input >** your dataset. The notebook stays private.
 5. **Add-ons > Secrets:** add `MODEL_SERVER_TOKEN` with the key from step 3 and tick it for this notebook.
-6. Put this in the only cell and run it:
+6. Put the cell from `setup-cloud.ps1` in the only cell (it takes the newest script from GitHub, so the dataset
+   needs no new upload when the script changes). By hand, with `<front door>` from the script:
 
    ```
-   !python -u "$(find -L /kaggle/input -name adr_kaggle_reader.py | head -1)"
+   BRANCH = "<the branch you test>"
+   !curl -fsSL "https://raw.githubusercontent.com/batoredev/adr-reporter/{BRANCH}/deploy/kaggle/adr_kaggle_reader.py" -o /tmp/adr_kaggle_reader.py
+   !ADR_BRANCH="{BRANCH}" ADR_FRONT_DOOR="<front door>" python -u /tmp/adr_kaggle_reader.py
    ```
 
-7. Wait for `READY`. Every start downloads about 12 GB. Before `READY` the log shows the two values for part C,
-   step 4.
+7. Wait for `READY`. Every start downloads about 12 GB. The log shows `front door told the new address: 204`,
+   `through the front door: 200` and `PDF checker: ... with key 204 1`. Without a front door it shows the values for
+   part C, step 4 instead.
 
 With the editor open you see the log under the cell. For a longer test use **Save Version > Save & Run All**: it goes on
 with the browser closed, and its log is under **View Active Events**. Run only one of the two at a time.
@@ -89,6 +115,10 @@ npx supabase@2.106.0 functions download api --project-ref keoojymdmpnrwlmngaro -
    OLLAMA_NUM_CTX=8192
    OLLAMA_TIMEOUT_MS=130000
    AI_READS_ACROSS_SERVERS=2
+   OLLAMA_BASE_URL=<front door>
+   PACK_DETECTOR_URL=<front door>/detector
+   PDF_INSPECTOR_URL=<front door>/inspect
+   PDF_INSPECTOR_TOKEN=<the same access key>
    ```
 
    ```powershell
@@ -102,8 +132,8 @@ npx supabase@2.106.0 functions download api --project-ref keoojymdmpnrwlmngaro -
    npx supabase@2.106.0 functions deploy api --project-ref keoojymdmpnrwlmngaro --no-verify-jwt --use-api
    ```
 
-4. **Connect it to the notebook**, with the address from the Kaggle log. This is the only step to repeat each time the
-   notebook starts. A changed secret works at once, without a new deploy.
+4. **Only without a front door: connect it to the notebook**, with the address from the Kaggle log, at every start.
+   A changed secret works at once, without a new deploy. Add `"PDF_INSPECTOR_URL=$a/inspect"` for PDF uploads.
 
    ```powershell
    $a = "https://<the address from the log>.trycloudflare.com"
@@ -145,8 +175,8 @@ below that, try the more accurate one, which the notebook loads too:
 npx supabase@2.106.0 secrets set "OLLAMA_MODEL=qwen3-vl:8b-instruct" "OLLAMA_AGREEMENT_LOW=0.5" --project-ref keoojymdmpnrwlmngaro
 ```
 
-PDF uploads are refused in this set-up, because the PDF checking service (`deploy/pdf-inspector`) is not part of it.
-Photos (JPG, PNG) work, and so do the finished report PDFs.
+PDF uploads are checked by the PDF checker in the notebook (`deploy/pdf-inspector`, run without Docker). While the
+notebook is off, PDF uploads are refused; photos wait in the queue and the finished report PDFs still work.
 
 ## F. Stop, or go back
 

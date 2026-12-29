@@ -6,8 +6,16 @@ Not yet run on Kaggle: the first run is the test. The script itself was run in a
 
 The whole cloud test, step by step (Kaggle, Supabase, website): [docs/CLOUD_TESTING.md](../../docs/CLOUD_TESTING.md).
 
-Without a domain of your own, skip the Cloudflare part and leave out `CF_TUNNEL_TOKEN`: the script then uses a free
-temporary address and shows it in its log. It is new at every start, so set the two Supabase secrets each time.
+Without a domain of your own, leave out `CF_TUNNEL_TOKEN`: the script then uses a free temporary address that is new at
+every start, and tells the front door (`front-door/`, a free Cloudflare Worker on a workers.dev address) about it, so
+Supabase keeps one address. `setup-cloud.ps1` makes the front door and sets Supabase. Without `ADR_FRONT_DOOR` the log
+shows the values to set in Supabase at every start instead.
+
+The notebook also runs the PDF checker (`deploy/pdf-inspector`) without Docker: Node 24 from nodejs.org (checked against
+its published sums), `pdf-lib` and `esbuild` at the versions in package-lock.json, on 127.0.0.1:8327, reached at
+`/inspect` through the gateway, with its own key check. It uses `PDF_INSPECTOR_TOKEN` when that Kaggle secret is
+attached, else the access key. The Docker set-up's memory limit for the whole container and its block on outgoing
+traffic do not apply on Kaggle; the 128 MB limit and 8 second limit per file do.
 
 ## Once: Cloudflare, only with a domain of your own (Srinivaas)
 
@@ -25,7 +33,9 @@ temporary address and shows it in its log. It is new at every start, so set the 
    `adr_kaggle_reader.py` and `Caddyfile.kaggle`. Never make it public.
 3. New PRIVATE notebook: Accelerator GPU T4 x2, Internet on, add the dataset, and under Add-ons > Secrets add
    `MODEL_SERVER_TOKEN` (make it with `openssl rand -hex 32`) and, with your own domain, `CF_TUNNEL_TOKEN`.
-4. One cell: `!python -u "$(find -L /kaggle/input -name adr_kaggle_reader.py | head -1)"`
+4. One cell: the one `setup-cloud.ps1` puts on the clipboard (it fetches this script from GitHub, branch `ADR_BRANCH`,
+   and sets `ADR_FRONT_DOOR`). The dataset's own copy of the script still works with
+   `!python -u "$(find -L /kaggle/input -name adr_kaggle_reader.py | head -1)"`.
 
 ## Each showing
 
@@ -68,4 +78,4 @@ Stop the Kaggle run first so only one side serves the tunnel.
 
 ## Not covered yet
 
-PDF checker (hosted PDF uploads stay refused without it); timing of the 8B reader against the 140 s limit.
+Timing of the 8B reader against the 140 s limit; a run on Kaggle itself of the PDF checker and the front door.
