@@ -263,15 +263,17 @@ export async function buildReportSummary(
                   .every((name) => medicines.some((m) => sameWording(m.name, name)))
               : n.kind !== "UNDECIDED" || values.suspectedMedicines.filter((m) => m.name.trim()).length > 1),
   );
-  const changed = changedAgainstPacks(values.suspectedMedicines, state, detailSources(provenance)).map(
-    ({ index, name, message }, at): ChatNote => ({
-      key: `changed:${values.suspectedMedicines[index].id ?? index}:${at}`,
+  const typedRows = values.suspectedMedicines;
+  const changed = changedAgainstPacks(typedRows, state, detailSources(provenance, typedRows, state))
+    // Said already beside the value itself: the photo reads another batch number.
+    .filter(({ path }) => !path || ![...used].some((n) => n.key === path && n.kind === "CONFLICT"))
+    .map(({ index, name, message }, at): ChatNote => ({
+      key: `changed:${typedRows[index].id ?? index}:${at}`,
       kind: "CONFLICT",
       label: name,
       value: "",
       message,
-    }),
-  );
+    }));
   const unfilled: ChatNote[] =
     state.unfilled === undefined
       ? []

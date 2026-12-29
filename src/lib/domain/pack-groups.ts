@@ -73,6 +73,10 @@ export interface MedicineRecord {
   typed?: string;
   /** Answers given before the name was changed in the form to another photographed product: they are about the old one. */
   before?: string[];
+  /** The details of its pack that the reporter said in the chat: they count like those typed in the form. */
+  held?: string[];
+  /** Its name and its pack when the chat was last open: changed since, what was said until then is about the old one. */
+  seen?: { name: string; batchLot: string; expiryDate: string };
   prescribed?: string;
   brand?: string;
   composition?: string;
@@ -527,7 +531,8 @@ export function packsCalled<T extends Pick<MedicinePack, "product">>(packs: T[],
 const showsExpiry = (p: MedicinePack) => [p.expiry, ...(p.otherExpiries ?? [])].filter((d) => d !== undefined);
 /**
  * The packs that may still be the one taken after what the reporter said of it. One when that tells; a batch number
- * that is on packs of two products does not.
+ * that is on packs of two products does not. A date that is on none of the packs with that batch number contradicts it,
+ * and does not make it another pack.
  */
 export function packsLeft(
   packs: MedicinePack[],
@@ -535,11 +540,11 @@ export function packsLeft(
 ): MedicinePack[] {
   const named = packsNamed(packs, said.names);
   if (!said.batch && !said.expiry) return named;
-  const fitting = named.filter(
-    (p) =>
-      (!said.batch || [p.batch, p.alternative].some((b) => b && packCode(b) === packCode(said.batch!))) &&
-      (!said.expiry || showsExpiry(p).some((d) => sameExpiry(d, said.expiry))),
+  const numbered = named.filter(
+    (p) => !said.batch || [p.batch, p.alternative].some((b) => b && packCode(b) === packCode(said.batch!)),
   );
+  const dated = numbered.filter((p) => !said.expiry || showsExpiry(p).some((d) => sameExpiry(d, said.expiry)));
+  const fitting = dated.length || !said.batch ? dated : numbered;
   return new Set(fitting.flatMap((p) => p.product ?? [])).size > 1 ? fitting : fitting.slice(0, 1);
 }
 /**

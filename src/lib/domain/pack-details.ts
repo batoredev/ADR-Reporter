@@ -9,7 +9,7 @@ import {
   sameWording,
   type MedicinePack,
 } from "./pack-groups";
-import { displayValue, expiriesOf, medicineDisplayName, recordOf, type ChatState } from "./report-chat";
+import { displayValue, expiriesOf, medicineDisplayName, onlyContents, recordOf, type ChatState } from "./report-chat";
 
 type Row = Pick<
   CaseFormValues["suspectedMedicines"][number],
@@ -26,6 +26,11 @@ function shows(pack: MedicinePack, row: Row, field: PackDetail) {
   if (field === "expiryDate") return expiriesOf(pack).some((d) => sameExpiry(d, value));
   return [pack.manufacturer, ...(pack.otherManufacturers ?? [])].some((m) => m?.toLowerCase() === value.toLowerCase());
 }
+/** "Vega Labs" and "Vega Laboratories Pvt. Ltd." may be one company. */
+const sameCompany = (a: string, b: string) => {
+  const [first, second] = [a, b].map((m) => m.toLowerCase().match(/[\p{L}\p{N}]+/gu)?.[0]);
+  return first === second;
+};
 const listed = (row: Row, fields: PackDetail[]) => {
   const all = fields.map((f) => `${DETAILS[f]} ${displayValue(f, valueOf(row, f))}`);
   const text = all.length > 1 ? `${all.slice(0, -1).join(", ")} and ${all.at(-1)}` : all[0];
@@ -84,7 +89,11 @@ function ofAnotherBox(row: Row, own: MedicinePack[], sources: DetailSources) {
     if (!known && typed === "expiryDate") return [];
     const corrected = showing.some((p) => p.batch && oneApart(packCode(p.batch), code));
     const kept = !filled(field) || (!inForm && known && !source(field)) || (!known && (batches.size < 2 || corrected));
-    return kept && field === "manufacturer" ? [] : [{ field, kept, pack: showing[0] }];
+    // One company is written in several ways: a maker is another box's only when the box of that number names its own.
+    const makers = own.filter((p) => shows(p, row, typed)).flatMap((p) => p.manufacturer ?? []);
+    if (kept && field === "manufacturer" && !(makers.length && makers.every((m) => !sameCompany(m, row.manufacturer))))
+      return [];
+    return [{ field, kept, pack: showing[0] }];
   });
   return [false, true].flatMap((kept) => {
     const those = found.filter((f) => f.kept === kept);
@@ -110,7 +119,7 @@ export function detailsOfOtherPacks(
   sources?: DetailSources,
   report: { name: string }[] = rows,
 ) {
-  const records: [string, { packs: MedicinePack[] }][] = [
+  const records: [string, { name?: string; edited?: boolean; packs: MedicinePack[] }][] = [
     ...Object.entries(state.medicines),
     ...Object.values(state.unplaced ?? {}).map((packs): [string, { packs: MedicinePack[] }] => ["", { packs }]),
   ];
@@ -125,11 +134,13 @@ export function detailsOfOtherPacks(
         : [],
     );
     const own = new Set<MedicinePack>();
-    for (const [key, { packs }] of records) {
+    for (const [key, { name, edited, packs }] of records) {
+      // "Crocin 500 (Calpol 500)" has a pack that says "Calpol 500", as long as its name is the one the app gave it.
+      const its = rowKeys.includes(key) && !renamed({ name: name ?? "", edited }, row);
       // Packs that are not told apart by a product are of one medicine, however each photo writes its name.
       const one = same.includes(key) || packs.some((p) => !p.product && named(p.name));
       for (const p of packs)
-        if (named(printedOn(p)) || (!p.product && one) || (!printedOn(p) && rowKeys.includes(key))) own.add(p);
+        if (named(printedOn(p)) || (!p.product && (one || its)) || (!printedOn(p) && rowKeys.includes(key))) own.add(p);
     }
     const placed = rowKeys.some((key) => state.medicines[key].packs.some((p) => own.has(p)));
     const boxes = (sources ? ofAnotherBox(row, [...own], sources) : []).map((box): OtherPackDetails => ({
@@ -184,14 +195,47 @@ export const renamedToPack = (rows: Row[], state: Pick<ChatState, "medicines" | 
     return record && record.name.trim() !== row.name.trim() && packsCalled(record.packs, row.name).length > 0;
   });
 
+/** Another batch number was typed in the form since the chat was last open: what is empty is on the photo of that pack. */
+export const emptyOfPack = (rows: Row[], state: Pick<ChatState, "medicines" | "entities">) =>
+  rows.some((row) => {
+    const { seen, packs = [] } = recordOf(state as ChatState, row) ?? {};
+    if (!seen || packCode(seen.batchLot) === packCode(row.batchLot)) return false;
+    const pack = packs.find((p) => shows(p, row, "batchLot"));
+    return Boolean(
+      pack && ((pack.expiry && !valueOf(row, "expiryDate")) || (pack.manufacturer && !valueOf(row, "manufacturer"))),
+    );
+  });
+
 /** What the photos say against the name or the details of a medicine that was changed in the form, for both people. */
-export function changedAgainstPacks(rows: Row[], state: Known, sources?: DetailSources) {
+export function changedAgainstPacks(
+  rows: Row[],
+  state: Known,
+  sources?: DetailSources,
+): { index: number; name: string; message: string; path?: string }[] {
   const other = detailsOfOtherPacks(rows, state, sources);
   const mixed = other.map(({ row, index, product, fields, typed }) => ({
     index,
     name: row.name,
     message: `${listed(row, fields)} ${fields.length > 1 ? "are" : "is"} on the photo of ${typed ? `the pack with ${product}, and the report has the ${typed}` : `a pack of ${product}, and the report says "${row.name}"`}. Check which pack the patient took.`,
   }));
+  // A batch number given by hand that is on none of its packs, and no detail beside it that says so already.
+  const unknown = rows.flatMap((row, index) => {
+    const source = sources?.get(detailPath(row, "batchLot"));
+    const record = recordOf(state as ChatState, row);
+    if (!sources || source || !record || !valueOf(row, "batchLot") || other.some((o) => o.row === row)) return [];
+    const all = [...Object.values(state.medicines), ...Object.values(state.unplaced ?? {}).map((packs) => ({ packs }))];
+    if (all.some(({ packs }) => packs.some((p) => shows(p, row, "batchLot")))) return [];
+    const batches = [...new Set(record.packs.flatMap((p) => (p.batch ? [p.batch] : [])))];
+    if (!batches.length || record.packs.some((p) => !p.batch)) return [];
+    return [
+      {
+        index,
+        name: row.name,
+        path: detailPath(row, "batchLot"),
+        message: `The report has the batch number ${row.batchLot.trim()}, and the ${batches.length > 1 ? "photos show the packs" : "photo shows the pack"} with batch ${batches.join(", ")}. Check which pack the patient took.`,
+      },
+    ];
+  });
   const unlike = rows.flatMap((row, index) => {
     const record = recordOf(state as ChatState, row);
     if (!record || !row.name.trim() || !renamed(record, row)) return [];
@@ -207,7 +251,9 @@ export function changedAgainstPacks(rows: Row[], state: Known, sources?: DetailS
       Object.values(state.medicines)
         .flatMap((m) => m.packs)
         .find((p) => fields.some((f) => shows(p, row, f) && gave(p, f)));
-    const printed = pack && (pack.product ?? pack.name);
+    // The side with the batch number may only say what is in it: the brand is on the front.
+    const front = pack && !pack.product && (!pack.name || onlyContents(pack.name)) ? record.brand : undefined;
+    const printed = pack && (front ?? printedOn(pack));
     if (!printed) return [];
     // The prescribed brand too: the pharmacy may give another one, but the details are those of its pack.
     if (!otherBrand(row.name, printed) && sameMedicine(row.name, printed, [record.composition, record.prescribed]))
@@ -220,7 +266,7 @@ export function changedAgainstPacks(rows: Row[], state: Known, sources?: DetailS
       },
     ];
   });
-  return [...mixed, ...unlike];
+  return [...mixed, ...unlike, ...unknown.filter((u) => !unlike.some((n) => n.index === u.index))];
 }
 /** A slip corrected, more or less written, or the ingredient in place of the brand: still what the pack says. */
 function sameMedicine(name: string, printed: string, also: (string | undefined)[]) {

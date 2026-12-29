@@ -82,6 +82,8 @@ describe("which of the packs was taken", () => {
     expect(packsLeft(packs, { names: [], batch: "ab 12345" })).toHaveLength(2);
     expect(packsLeft(packs, { names: ["Dolo", "Dolo 650 mg"] }).map((p) => p.product)).toEqual(["Dolo 650"]);
     expect(packsLeft(packs, { names: [], batch: "ZZ99999" })).toEqual([]);
+    // A date of no pack with that number contradicts it: the number still says which pack it is.
+    expect(packsLeft(packs, { names: [], batch: "ab 12345", expiry: "2039-01" })).toHaveLength(2);
   });
   it("is not told by a name that may leave the XR out", () => {
     const two = groupPacks([

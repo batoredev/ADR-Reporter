@@ -441,6 +441,15 @@ export function chatState(raw: unknown): ChatState {
             edited: z.boolean().optional(),
             typed: z.string().optional(),
             before: z.array(z.string()).optional(),
+            held: z.array(z.string()).optional(),
+            seen: z
+              .object({
+                name: z.string(),
+                batchLot: z.string(),
+                expiryDate: z.string(),
+              })
+              .optional()
+              .catch(undefined),
             prescribed: z.string().optional(),
             brand: z.string().optional(),
             composition: z.string().optional(),

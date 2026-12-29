@@ -99,7 +99,7 @@ import {
   packSaid,
   placeNamed,
 } from "@/lib/domain/chat-answers";
-import { renamedToPack } from "@/lib/domain/pack-details";
+import { emptyOfPack, renamedToPack } from "@/lib/domain/pack-details";
 import {
   brandOnPacks,
   choosePack,
@@ -2652,6 +2652,7 @@ async function applyFacts(
       message: `"${m.kept}" and "${m.dropped}" were two entries of one medicine and are now one.${lost ? ` Not kept from the second entry: ${lost}.` : ""}`,
     });
   }
+  const PACK_FIELDS = new Set(["batchLot", "expiryDate", "manufacturer"]);
   // The photos may show two packs of one medicine. The details of one pack are never mixed with those of the other.
   const packsOf = new Map<string, { packs: MedicinePack[]; chosen: MedicinePack | null }>();
   const otherPack = new Set<string>();
@@ -2704,7 +2705,10 @@ async function applyFacts(
   // whichever entry that pack belongs to by now. The details of the entry's own pack are read in below.
   const packsByKey = new Map([...seenBy].map(([key, shown]) => [key, groupPacks(shown)]));
   const asRead = Object.fromEntries(
-    [...packsByKey].map(([key, packs]) => [key, { name: "", spellings: [], documents: [], packs }]),
+    [...packsByKey].map(([key, packs]) => {
+      const { name = "", edited, held, seen } = state.medicines[key] ?? {};
+      return [key, { name, edited, spellings: [], documents: [], packs, held, seen }];
+    }),
   );
   const withoutEntry = Map.groupBy(data.unplaced, (r) => r.key);
   state.unplaced = withoutEntry.size
@@ -2713,6 +2717,34 @@ async function applyFacts(
   // Only when its own pack is here to be read in: until then they stay, and the report is not sent with them.
   const cleared = (await filledFromOtherPacks(tx, caseId, values, { ...state, medicines: asRead })).filter(
     (m) => m.placed,
+  );
+  /** The details that were typed in the form have no source. */
+  const filledPaths = new Set(
+    (await tx.fieldProvenance.findMany({ where: medicineSources(caseId), select: { fieldPath: true } })).map(
+      (p) => p.fieldPath,
+    ),
+  );
+  // Changed in the form since the chat was last open: what was said until then is about the pack before.
+  const boxChanged = new Set(
+    [...seenBy.keys()].filter((key) => {
+      const row = medicineRow(key);
+      const seen = state.medicines[key]?.seen;
+      if (!row || !("batchLot" in row) || !seen) return false;
+      const other = (field: string, now: string, then: string) => Boolean(now) && !sameDetail(field, now, then);
+      return (
+        other("batchLot", row.batchLot, seen.batchLot) || other("expiryDate", row.expiryDate.value, seen.expiryDate)
+      );
+    }),
+  );
+  const typedInForm = new Map(
+    [...boxChanged].flatMap((key) => {
+      const row = medicineRow(key)!;
+      if (!("batchLot" in row)) return [];
+      const typed = { batchLot: row.batchLot, expiryDate: row.expiryDate.value, manufacturer: row.manufacturer };
+      return Object.entries(typed)
+        .filter(([field, value]) => value && !filledPaths.has(`suspectedMedicines.${row.id}.${field}`))
+        .map(([field, value]) => [`${key}.${field}`, value] as const);
+    }),
   );
   for (const { index, fields } of cleared) {
     const row = values.suspectedMedicines[index];
@@ -2732,18 +2764,26 @@ async function applyFacts(
   for (const key of seenBy.keys()) {
     const row = medicineRow(key);
     if (!row || !("batchLot" in row)) continue;
-    const said = facts.filter((f) => f.messageId && f.entityKey === key && /^(?:batchLot|expiryDate)$/.test(f.field));
+    const said = facts.filter((f) => f.messageId && f.entityKey === key && PACK_FIELDS.has(f.field));
     const last = said.findLast((f) => f.field === "batchLot");
-    if (!last) continue;
-    const changed =
-      state.decisions[last.id] &&
-      !sameDetail("batchLot", row.batchLot, last.value) &&
-      (row.batchLot || cleared.some((m) => m.typed && values.suspectedMedicines[m.index] === row));
-    const before = changed
-      ? said.filter((f) => state.decisions[f.id])
-      : said.filter((f) => f.field === "batchLot" && !sameDetail("batchLot", f.value, last.value));
-    if (before.length)
-      answeredBefore.set(key, [...new Set([...(answeredBefore.get(key) ?? []), ...before.map((f) => f.messageId!)])]);
+    const record = state.medicines[key];
+    const changed = record?.seen
+      ? boxChanged.has(key)
+      : last &&
+        state.decisions[last.id] &&
+        !sameDetail("batchLot", row.batchLot, last.value) &&
+        (row.batchLot || cleared.some((m) => m.typed && values.suspectedMedicines[m.index] === row));
+    const before = [
+      ...(answeredBefore.get(key) ?? record?.before ?? []),
+      ...said
+        .filter((f) =>
+          changed
+            ? state.decisions[f.id]
+            : last && f.field === "batchLot" && !sameDetail("batchLot", f.value, last.value),
+        )
+        .map((f) => f.messageId!),
+    ];
+    if (before.length) answeredBefore.set(key, [...new Set(before)]);
   }
   /** Medicines with several packs of which the reporter has not said yet which one was taken. */
   const packOpen = new Set<string>();
@@ -2751,6 +2791,7 @@ async function applyFacts(
   const givenBy = (key: string, field: string, value: string) =>
     facts.filter(
       (f) =>
+        !sameDetail(field, value, typedInForm.get(`${key}.${field}`)) &&
         (f.documentId || (f.messageId && answeredBefore.get(key)?.includes(f.messageId))) &&
         f.entityKey === key &&
         f.field === field &&
@@ -2804,7 +2845,10 @@ async function applyFacts(
       const value = row && "batchLot" in row ? (field === "batchLot" ? row.batchLot : row.expiryDate.value) : "";
       return value && !givenBy(key, field, value).length ? value : undefined;
     };
-    const typedOn = packsLeft(left, { names: [], batch: inForm("batchLot"), expiry: inForm("expiryDate") });
+    // The batch number first, wherever it was given: a date said in the chat does not outweigh it.
+    const batch = answer("batchLot") ?? inForm("batchLot");
+    const expiry = answer("expiryDate") ?? inForm("expiryDate");
+    const typedOn = packsLeft(called.length ? called : packs, { names: answers("name"), batch, expiry });
     // What only the photo of the pack before gave does not hold the entry to that pack.
     const inRow = (field: "batchLot" | "expiryDate") => {
       const value = row && "batchLot" in row ? (field === "batchLot" ? row.batchLot : row.expiryDate.value) : "";
@@ -2834,8 +2878,22 @@ async function applyFacts(
         if (notKnown || !chosen!.photos.includes(photo)) otherPack.add(`${key}|${photo}`);
     // The report has the batch of the other product, or of the box before: it goes, and what the chosen pack shows is
     // read again.
+    // Which pack it is was only told now: what is empty until then is read from that pack.
+    const toldNow =
+      boxChanged.has(key) ||
+      facts.some((f) => stillSaid(key, f) && !state.decisions[f.id] && /^(?:batchLot|expiryDate)$/.test(f.field));
+    const onChosen =
+      chosen && (batch ? sameDetail("batchLot", batch, chosen.batch) : sameDetail("expiryDate", expiry, chosen.expiry));
+    const empty =
+      toldNow && onChosen && row && "batchLot" in row
+        ? [...PACK_FIELDS].filter(
+            (field) =>
+              !(field === "expiryDate" ? row.expiryDate.value : row[field as "batchLot" | "manufacturer"]) &&
+              !row.unknownFields.includes(field),
+          )
+        : [];
     if (chosen && !notKnown)
-      for (const field of leaveOtherPacks(key)) {
+      for (const field of new Set([...leaveOtherPacks(key), ...empty])) {
         const its = facts.filter(
           (f) => f.entityKey === key && f.field === field && chosen.photos.includes(`${f.documentId}:${f.sourcePage}`),
         );
@@ -2880,7 +2938,6 @@ async function applyFacts(
     for (const p of others) for (const photo of p.photos) otherForm.add(`${key}|${photo}`);
     chosenWording.set(key, wordingOf(key, chosen));
   }
-  const PACK_FIELDS = new Set(["batchLot", "expiryDate", "manufacturer"]);
   for (const f of open)
     if (
       f.documentId &&
@@ -3626,6 +3683,18 @@ async function applyFacts(
     };
     return [[key, record] as const];
   });
+  /** What the report has now, and which of it the reporter said in the chat. */
+  const lastSeen = (key: string): Pick<MedicineRecord, "held" | "seen"> => {
+    const row = medicineRow(key);
+    if (!row || !("batchLot" in row)) return {};
+    const { name, batchLot, manufacturer } = row;
+    const now = { batchLot, expiryDate: row.expiryDate.value, manufacturer };
+    const held = Object.entries(now).flatMap(([field, value]) => {
+      const last = facts.findLast((f) => stillSaid(key, f) && f.field === field && state.decisions[f.id]);
+      return last && state.decisions[last.id] === "USED" && sameDetail(field, value, last.value) ? [field] : [];
+    });
+    return { ...(held.length ? { held } : {}), seen: { name, batchLot, expiryDate: now.expiryDate } };
+  };
   // Kept once per medicine: the questions about its name and its packs are asked from this.
   state.medicines = Object.fromEntries([
     ...namedByHand,
@@ -3639,6 +3708,7 @@ async function applyFacts(
           ...(row?.id && edited.has(row.id) ? { edited: true } : {}),
           ...(typedNames.has(key) ? { typed: typedNames.get(key) } : {}),
           ...(answeredBefore.get(key)?.length ? { before: answeredBefore.get(key) } : {}),
+          ...lastSeen(key),
         },
       ];
     }),
@@ -4396,6 +4466,7 @@ export async function getReportChat(user: CurrentUser, caseId: string, fillLeft 
   // Or gave a medicine the name of another photographed pack: the details of that pack are read in.
   const settled =
     renamedToPack(data.values.suspectedMedicines, data.state) ||
+    emptyOfPack(data.values.suspectedMedicines, data.state) ||
     (await filledFromOtherPacks(db, caseId, data.values, data.state)).some((m) => m.readIn) ||
     Object.entries(data.state.pairs).some(
       ([pair, p]) => p.source && !p.answer && !data.otherProducts.some(({ keys }) => keys.join("|") === pair),

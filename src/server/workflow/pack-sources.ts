@@ -1,14 +1,28 @@
 import type { Prisma } from "@/generated/prisma/client";
 import type { CaseFormValues } from "@/lib/domain/case-form";
 import { detailPath, detailsOfOtherPacks, type DetailSources, type OtherPackDetails } from "@/lib/domain/pack-details";
-import type { ChatState } from "@/lib/domain/report-chat";
+import { recordOf, type ChatState } from "@/lib/domain/report-chat";
 import type { db } from "@/server/db";
 
 type Client = Pick<Prisma.TransactionClient | typeof db, "fieldProvenance">;
 
-/** A value that was typed in the form has no source: it is the reporter's. */
-export const detailSources = (filled: { fieldPath: string; documentId: string | null }[]): DetailSources =>
-  new Map(filled.map((p) => [p.fieldPath, p.documentId]));
+/**
+ * A value that was typed in the form has no source: it is the reporter's. So is one that was said in the chat, until the
+ * name, the batch number or the date is changed in the form: what was said before that is about another pack.
+ */
+export function detailSources(
+  filled: { fieldPath: string; documentId: string | null }[],
+  rows: CaseFormValues["suspectedMedicines"],
+  state: ChatState,
+): DetailSources {
+  const sources: DetailSources = new Map(filled.map((p) => [p.fieldPath, p.documentId]));
+  for (const row of rows) {
+    const { held = [], seen } = recordOf(state, row) ?? {};
+    if (seen?.name !== row.name || seen.batchLot !== row.batchLot || seen.expiryDate !== row.expiryDate.value) continue;
+    for (const field of held) sources.delete(`suspectedMedicines.${row.id}.${field}`);
+  }
+  return sources;
+}
 
 /** Whether the photos show more than one pack: with one alone, no detail can be another pack's. */
 export const severalPacks = (state: Pick<ChatState, "medicines" | "unplaced">) =>
@@ -30,7 +44,7 @@ export async function filledFromOtherPacks(
     where: { caseId, fieldPath: { startsWith: "suspectedMedicines." } },
     select: { fieldPath: true, documentId: true },
   });
-  const sources = detailSources(filled);
+  const sources = detailSources(filled, values.suspectedMedicines, state);
   return detailsOfOtherPacks(values.suspectedMedicines, state, sources, [
     ...values.suspectedMedicines,
     ...values.concomitantProducts,

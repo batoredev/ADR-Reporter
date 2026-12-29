@@ -28,6 +28,10 @@ const PACKS: Record<string, [name: string, composition: string, batch: string, e
   F: ["Velpran 40", contents, "VP80008", "2032-08", "Vega Labs"],
   B: ["Zorvix 40", contents, "ZX30003", "2029-03", "Zeni Labs"],
   C: ["Cardomir 40", contents, "CM40004", "2030-04", "Comet Pharma"],
+  G: ["Velpran 40", contents, "VP50005", "2030-05", "Merit Labs"],
+  // Two sides of one box: the front has the brand, the other one what is in it and the batch number.
+  V: ["Zorvix 40", contents, "", "", ""],
+  W: [contents, "", "ZX30003", "2029-03", "Zeni Labs"],
   N: ["Nuvix 10", "Amlodipine Tablets IP 10 mg", "NV10001", "2028-06", "Northcross Labs"],
 };
 let shade = 0;
@@ -54,8 +58,12 @@ async function show(user: User, id: string, letters: string) {
         patient: { initials: none, age: none, ageUnit: none, gender: none, weightKg: none },
         documentDate: null,
         investigations: [],
-        medications: [{ ...blank, ...Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, read(v)])) } as Med],
-        extraFields: [{ entity: "medicine", medicationIndex: 0, field: "composition", reading: read(composition) }],
+        medications: [
+          { ...blank, ...Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, v ? read(v) : none])) } as Med,
+        ],
+        extraFields: composition
+          ? [{ entity: "medicine", medicationIndex: 0, field: "composition", reading: read(composition) }]
+          : [],
       },
       provider: "fixture",
       model: "test",
@@ -588,6 +596,201 @@ describe.skipIf(!hasTestDb)("a medicine renamed in the form", () => {
       await set("VP20002");
       await approveCase(reviewer, id, 1);
     }, 60_000);
+  });
+
+  describe("with the pack changed in the form and in the chat in turn", () => {
+    type Detail = "batchLot" | "expiryDate" | "manufacturer";
+    const AT: Record<Detail, number> = { batchLot: 2, expiryDate: 3, manufacturer: 4 };
+    const WORDS: Record<Detail, string> = {
+      batchLot: "batch number",
+      expiryDate: "expiry date",
+      manufacturer: "manufacturer",
+    };
+    const inTheForm = async (user: User, id: string, field: Detail, value: string) => {
+      await inForm(user, id, (v) => {
+        const m = v.suspectedMedicines[0];
+        if (field === "expiryDate") m.expiryDate = { value, approx: false };
+        else m[field] = value;
+      });
+      return getReportChat(user, id);
+    };
+    const inTheChat = async (user: User, id: string, view: View, field: Detail, value: string) => {
+      const sourceText = `${WORDS[field]} is ${value}`;
+      const update = { entity: "medicine", entityName: "Velpran 40", field, value, sourceText };
+      const spy = vi.spyOn(provider, "generateWithFallback").mockResolvedValue({
+        output: { updates: [{ ...update, approximate: false, uncertain: false }], roles: [] },
+        provider: "fixture",
+        model: "test",
+        meta: {},
+        attempts: [],
+      } as never);
+      const after = await say(user, id, view, `The Velpran 40 ${sourceText}`);
+      spy.mockRestore();
+      return after;
+    };
+    const details = async (user: User, id: string) =>
+      (await suspected(user, id))[0].replace(` (${contents})`, "").split(" | ").slice(1).join(" | ");
+    const asked = (view: View) => view.summary.attention.map((n) => n.message).join("\n");
+    type Step = ["form" | "chat", Detail, string];
+    /** The photos, what was changed in turn, what the report has then, and what both people read. */
+    const cases: [string, Step[], string, RegExp | null][] = [
+      // What was said last stays, also when it is on another box than the one typed in the form: both people read it.
+      [
+        "AF",
+        [
+          ["form", "batchLot", "F"],
+          ["chat", "expiryDate", "A"],
+        ],
+        "VP80008 | 2028-02 | Vega Labs",
+        /VP20002.*VP80008/,
+      ],
+      [
+        "AF",
+        [
+          ["form", "expiryDate", "F"],
+          ["chat", "batchLot", "A"],
+        ],
+        "VP20002 | 2032-08 | Vega Labs",
+        /VP80008.*VP20002/,
+      ],
+      [
+        "AFG",
+        [
+          ["form", "batchLot", "F"],
+          ["chat", "expiryDate", "G"],
+        ],
+        "VP80008 | 2030-05 | Vega Labs",
+        /VP50005.*VP80008/,
+      ],
+      [
+        "GFA",
+        [
+          ["form", "batchLot", "F"],
+          ["chat", "manufacturer", "G"],
+        ],
+        "VP80008 | 2032-08 | Merit Labs",
+        /VP50005.*VP80008/,
+      ],
+      [
+        "AFG",
+        [
+          ["chat", "batchLot", "F"],
+          ["form", "manufacturer", "G"],
+        ],
+        "VP80008 | 2032-08 | Merit Labs",
+        /VP50005.*VP80008/,
+      ],
+      // A box named later has its own details: nothing is left of what was said about the one before.
+      [
+        "AF",
+        [
+          ["chat", "expiryDate", "F"],
+          ["form", "batchLot", "A"],
+        ],
+        "VP20002 | 2028-02 | Vega Labs",
+        null,
+      ],
+      [
+        "AFG",
+        [
+          ["chat", "batchLot", "F"],
+          ["form", "batchLot", "G"],
+          ["chat", "batchLot", "A"],
+        ],
+        "VP20002 | 2028-02 | Vega Labs",
+        null,
+      ],
+      // A number that is on no box, and then one that is: its date and maker are read in, from the chat or the form.
+      ["GFA", [["chat", "batchLot", "VP20003"]], "VP20003 |  | ", /VP20003.*VP50005, VP80008, VP20002/],
+      [
+        "GFA",
+        [
+          ["form", "batchLot", "VP20003"],
+          ["chat", "batchLot", "F"],
+        ],
+        "VP80008 | 2032-08 | Vega Labs",
+        null,
+      ],
+      [
+        "GFA",
+        [
+          ["chat", "batchLot", "VP20003"],
+          ["form", "batchLot", "G"],
+        ],
+        "VP50005 | 2030-05 | Merit Labs",
+        null,
+      ],
+    ];
+    it.each(
+      cases.map(
+        ([photos, steps, ...rest]) => [photos, steps.map((s) => s.join(" ")).join(", "), steps, ...rest] as const,
+      ),
+    )(
+      "%s: %s",
+      async (photos, _, steps, expected, note) => {
+        const user = await userFor("pharmacist@demo.test");
+        const { id } = await createDraft(user);
+        await saveDraft(user, id, 0, form({ suspectedMedicines: [], concomitantProducts: [] }));
+        let view = await show(user, id, photos);
+        for (const [where, field, from] of steps) {
+          const value = PACKS[from]?.[AT[field]] ?? from;
+          view = await (where === "form" ? inTheForm(user, id, field, value) : inTheChat(user, id, view, field, value));
+        }
+        for (const seen of [view, await getReportChat(user, id)]) {
+          expect(await details(user, id)).toBe(expected);
+          const mixed = /and the report has the|The report has the batch number/;
+          if (note) expect(asked(seen)).toMatch(note);
+          else expect(asked(seen)).not.toMatch(mixed);
+          if (note) expect(await forReviewer(user, id)).toMatch(note);
+          else expect(await forReviewer(user, id)).not.toMatch(mixed);
+        }
+        expect(await stops(id)).toBe("");
+      },
+      60_000,
+    );
+  });
+
+  describe("a box photographed side by side", () => {
+    it.each(["VW", "WV", "W"])(
+      "both people read that its name or its batch number was changed: %s",
+      async (photos) => {
+        const user = await userFor("pharmacist@demo.test");
+        const { id } = await createDraft(user);
+        await saveDraft(user, id, 0, form({ suspectedMedicines: [], concomitantProducts: [] }));
+        const about = (view: View) => view.summary.attention.map((n) => n.message).join("\n");
+        const nothing = await show(user, id, photos);
+        const [name] = (await suspected(user, id))[0].split(" | ");
+        expect(about(nothing)).not.toMatch(/Check which/);
+        await inForm(user, id, (v) => {
+          v.suspectedMedicines[0].batchLot = "AB33444";
+        });
+        const batch = /expiry date March 2029.*ZX30003.*AB33444/i;
+        expect(await forReviewer(user, id)).toMatch(batch);
+        expect(about(await getReportChat(user, id))).toMatch(batch);
+        // All that the photo shows was typed over: only the number tells that it is another box.
+        await inForm(user, id, (v) => {
+          v.suspectedMedicines[0].expiryDate = { value: "2031-08", approx: false };
+        });
+        expect(await forReviewer(user, id)).toMatch(/batch number AB33444.*ZX30003/);
+        await inForm(user, id, (v) => {
+          Object.assign(v.suspectedMedicines[0], {
+            batchLot: "ZX30003",
+            expiryDate: { value: "2029-03", approx: false },
+          });
+        });
+        expect(await forReviewer(user, id)).not.toMatch(/Check which/);
+        // The ingredient, which every side says, is no other medicine; another brand is.
+        await rename(user, id, "Telmisartan 40 mg");
+        expect(await forReviewer(user, id)).not.toMatch(/Check which/);
+        await rename(user, id, name);
+        if (photos === "W") return;
+        await rename(user, id, "Velpran 40");
+        const other = /The photo of the pack says "Zorvix 40", and the report says "Velpran 40"/;
+        expect(await forReviewer(user, id)).toMatch(other);
+        expect(about(await getReportChat(user, id))).toMatch(other);
+      },
+      60_000,
+    );
   });
 
   it("another medicine renamed leaves the suspected one as it is", async () => {
