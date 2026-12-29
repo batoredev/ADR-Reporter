@@ -240,6 +240,7 @@ import { toolError } from "@/lib/api/tool-error";
 import { writeAudit } from "@/server/audit";
 import { documentsHeld, loadCase, lockCase, syncRows } from "./cases";
 import { WorkflowError } from "./errors";
+import { filledFromOtherPacks } from "./pack-sources";
 import { correctedName } from "@/lib/domain/corrections";
 import { capsuleAsTablet, differInStrength, doseAndConcentration, oneProduct, packApart } from "@/lib/domain/pack-fit";
 import { settleTaken, takenSaid } from "@/lib/domain/taken";
@@ -1043,12 +1044,15 @@ async function readChatContext(user: CurrentUser, caseId: string, client: Client
   }[] = [];
   const packKey = ({ run }: (typeof readings)[number], index: number) =>
     `pack:${run.documentId}:${run.sourcePage ?? 1}:${index}`;
+  /** Packs with a name, of a medicine that is entered more than once: what they show of which medicine. */
+  const unplaced: MedicineReading[] = [];
   const unmatched = (
     source: (typeof readings)[number],
     index: number,
     med: ChatExtraction["medications"][number],
     more: { name?: string; reason?: string },
   ) => {
+    if (more.name && isPack(source.output)) unplaced.push(shownOn(source, index, resolveMedicine(more.name)));
     const { documentId } = source.run;
     const documentName = source.job.document.originalName;
     // The front and the back of one unmatched pack are listed once, unless another detail tells two packs.
@@ -1891,6 +1895,7 @@ async function readChatContext(user: CurrentUser, caseId: string, client: Client
     unsureCompositions,
     keyOf,
     seen,
+    unplaced,
     renamed,
     prescriptionDates,
     anchorsAt,
@@ -2564,20 +2569,22 @@ async function applyFacts(
   };
   // Renamed in the form to another photographed product: what was answered until then was about the one before.
   const answeredBefore = new Map<string, string[]>();
+  const saidBefore = (key: string, row: { id?: string; name: string }) => {
+    const record = recordOf(state, row);
+    if (record?.edited && record.typed === row.name.trim()) return record.before ?? [];
+    return [
+      ...new Set(
+        facts.flatMap((f) => (f.entityKey === key && f.messageId && state.decisions[f.id] ? [f.messageId] : [])),
+      ),
+    ];
+  };
   for (const [key, shown] of seenBy) {
     const row = medicineRow(key);
     if (!row || !calledInForm(key, groupPacks(shown)).length) continue;
-    const record = recordOf(state, row);
-    const known = record?.edited && record.typed === row.name.trim();
-    const until = facts.flatMap((f) =>
-      f.entityKey === key && f.messageId && state.decisions[f.id] ? [f.messageId] : [],
-    );
-    answeredBefore.set(key, known ? (record.before ?? []) : [...new Set(until)]);
+    answeredBefore.set(key, saidBefore(key, row));
   }
   const stillSaid = (key: string, f: ChatFact) =>
     Boolean(f.messageId) && f.entityKey === key && !answeredBefore.get(key)?.includes(f.messageId!);
-  /** Medicines with several packs of which the reporter has not said yet which one was taken. */
-  const packOpen = new Set<string>();
   const sameDetail = (field: string, a?: string | null, b?: string | null) =>
     Boolean(a && b) &&
     (field === "batchLot"
@@ -2585,6 +2592,36 @@ async function applyFacts(
       : field === "expiryDate"
         ? sameExpiry(a!, b!)
         : a!.trim().toLowerCase() === b!.trim().toLowerCase());
+  // Renamed in the form, or two names changed places: what the app read from the pack of another product goes first,
+  // whichever entry that pack belongs to by now. The details of the entry's own pack are read in below.
+  const packsByKey = new Map([...seenBy].map(([key, shown]) => [key, groupPacks(shown)]));
+  const asRead = Object.fromEntries(
+    [...packsByKey].map(([key, packs]) => [key, { name: "", spellings: [], documents: [], packs }]),
+  );
+  const withoutEntry = Map.groupBy(data.unplaced, (r) => r.key);
+  state.unplaced = withoutEntry.size
+    ? Object.fromEntries([...withoutEntry].map(([key, shown]) => [key, groupPacks(shown)]))
+    : undefined;
+  // Only when its own pack is here to be read in: until then they stay, and the report is not sent with them.
+  const cleared = (await filledFromOtherPacks(tx, caseId, values, { ...state, medicines: asRead })).filter(
+    (m) => m.placed,
+  );
+  for (const { index, fields } of cleared) {
+    const row = values.suspectedMedicines[index];
+    for (const field of fields) {
+      const value = field === "expiryDate" ? row.expiryDate.value : row[field];
+      for (const f of facts)
+        if (f.field === field && state.decisions[f.id] === "USED" && sameDetail(field, value, f.value))
+          state.decisions[f.id] = "SKIPPED";
+      if (field === "expiryDate") row.expiryDate = { value: "", approx: false };
+      else row[field] = "";
+      const path = `suspectedMedicines.${row.id}.${field}`;
+      state.notes = state.notes.filter((n) => n.key !== path);
+      await tx.fieldProvenance.deleteMany({ where: { caseId, fieldPath: path } });
+    }
+  }
+  /** Medicines with several packs of which the reporter has not said yet which one was taken. */
+  const packOpen = new Set<string>();
   /** The photos' facts that gave an entry this value: none when the reporter typed it in the form. */
   const givenBy = (key: string, field: string, value: string) =>
     facts.filter(
@@ -2622,7 +2659,7 @@ async function applyFacts(
     });
   };
   for (const [key, shown] of seenBy) {
-    const packs = groupPacks(shown);
+    const packs = packsByKey.get(key)!;
     const row = medicineRow(key);
     const answers = (field: string) =>
       facts.flatMap((f) => (stillSaid(key, f) && f.field === field ? [f.value] : [])).reverse();
@@ -2679,6 +2716,22 @@ async function applyFacts(
         for (const f of its) delete state.decisions[f.id];
         open.push(...its.filter((f) => !open.includes(f)));
       }
+  }
+  for (const { index, fields } of cleared) {
+    const row = values.suspectedMedicines[index];
+    for (const [key, { chosen }] of packsOf) {
+      if (medicineRow(key) !== row || !chosen || packNotKnown.has(key)) continue;
+      const printed = chosen.product ?? chosen.name;
+      if (!printed || !namesProduct(row.name, printed)) continue;
+      // A batch number typed by hand is of another box: its expiry date is not the one on the photo.
+      if (row.batchLot && !sameDetail("batchLot", row.batchLot, chosen.batch)) continue;
+      for (const f of facts) {
+        if (f.entityKey !== key || !(fields as string[]).includes(f.field)) continue;
+        if (!chosen.photos.includes(`${f.documentId}:${f.sourcePage}`)) continue;
+        delete state.decisions[f.id];
+        if (!open.includes(f)) open.push(f);
+      }
+    }
   }
   // Packs of one medicine in two forms (a gel and tablets): the route is the chosen pack's. What the other pack says
   // about its own form is no route of this one.
@@ -3401,9 +3454,26 @@ async function applyFacts(
     if (n.key === WAITING_NOTE && presumedName && presumedNow)
       n.message = n.message.replace(`${presumedName} was entered`, () => `${presumedNow} was entered`);
   }
+  // An entry that the reporter renamed keeps its name also while its packs may be another entry's of that name.
+  const namedByHand = Object.keys(state.medicines).flatMap((key) => {
+    const row = medicineRow(key);
+    if (records[key] || !row?.id || !edited.has(row.id)) return [];
+    const before = saidBefore(key, row);
+    const record: MedicineRecord = {
+      name: row.name,
+      edited: true,
+      typed: row.name.trim(),
+      ...(before.length ? { before } : {}),
+      spellings: [],
+      packs: [],
+      documents: [],
+    };
+    return [[key, record] as const];
+  });
   // Kept once per medicine: the questions about its name and its packs are asked from this.
-  state.medicines = Object.fromEntries(
-    Object.entries(records).map(([key, record]) => {
+  state.medicines = Object.fromEntries([
+    ...namedByHand,
+    ...Object.entries(records).map(([key, record]): [string, MedicineRecord] => {
       const row = medicineRow(key);
       return [
         key,
@@ -3416,7 +3486,7 @@ async function applyFacts(
         },
       ];
     }),
-  );
+  ]);
   // Photos of two packs: the reporter is asked which one was taken; until then, or if that is skipped, it is noted.
   const twoPacks = [...packsOf].filter(([key, { packs }]) => packs.length > 1 && medicineRow(key) && packOpen.has(key));
   state.notes = state.notes.filter(
@@ -4151,6 +4221,7 @@ export async function getReportChat(user: CurrentUser, caseId: string, fillLeft 
   // Or gave a medicine the name of another photographed pack: the details of that pack are read in.
   const settled =
     renamedToPack(data.values.suspectedMedicines, data.state) ||
+    (await filledFromOtherPacks(db, caseId, data.values, data.state)).some((m) => m.readIn) ||
     Object.entries(data.state.pairs).some(
       ([pair, p]) => p.source && !p.answer && !data.otherProducts.some(({ keys }) => keys.join("|") === pair),
     );

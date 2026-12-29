@@ -10,7 +10,7 @@ import {
   toFormValues,
   type CaseFormValues,
 } from "@/lib/domain/case-form";
-import { detailsOfOtherPacks, otherPackBlocks } from "@/lib/domain/pack-details";
+import { otherPackBlocks } from "@/lib/domain/pack-details";
 import { changedPaths, fieldLabel } from "@/lib/domain/case-fields";
 import { assessCompleteness, type Finding } from "@/lib/domain/completeness";
 import { claimsAbout, openContradictions, type Contradiction } from "@/lib/domain/contradictions";
@@ -23,6 +23,7 @@ import { formatCaseNumber } from "@/lib/domain/labels";
 import { buildCaseSnapshot, caseSnapshotInclude } from "@/lib/domain/snapshot";
 import { todayInAppZone } from "@/lib/format";
 import { writeAudit } from "@/server/audit";
+import { filledFromOtherPacks, severalPacks } from "@/server/workflow/pack-sources";
 import type { CurrentUser } from "@/server/auth/current-user";
 import { db } from "@/server/db";
 import { readGroup } from "./database-reads";
@@ -454,17 +455,12 @@ export async function photosBlockingSubmit(client: Tx, caseId: string): Promise<
  * pack before until the chat is opened. What the reporter typed is theirs, and is only pointed out.
  */
 async function otherPacksBlocking(client: Tx, caseId: string, state: ReturnType<typeof chatState>): Promise<Finding[]> {
-  if (Object.values(state.medicines).flatMap((m) => m.packs).length < 2) return [];
+  if (!severalPacks(state)) return [];
   const c = await client.adrCase.findUniqueOrThrow({ where: { id: caseId }, include: caseSnapshotInclude });
-  const mixed = detailsOfOtherPacks(toFormValues(c).suspectedMedicines, state);
-  if (!mixed.length) return [];
-  const filled = await client.fieldProvenance.findMany({ where: { caseId }, select: { fieldPath: true } });
-  const byApp = new Set(filled.map((p) => p.fieldPath));
-  return mixed.flatMap((m) => {
-    const fields = m.fields.filter((f) => byApp.has(`suspectedMedicines.${m.row.id}.${f}`));
-    if (!fields.length) return [];
-    return [{ path: `suspectedMedicines.${m.index}.${fields[0]}`, message: otherPackBlocks({ ...m, fields }) }];
-  });
+  return (await filledFromOtherPacks(client, caseId, toFormValues(c), state)).map((m) => ({
+    path: `suspectedMedicines.${m.index}.${m.fields[0]}`,
+    message: otherPackBlocks(m),
+  }));
 }
 
 export async function submitCase(

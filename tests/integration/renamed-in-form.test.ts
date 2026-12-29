@@ -6,9 +6,11 @@ import { emptyConcomitantProduct, toFormValues, type CaseFormValues } from "@/li
 import { chatExtractionSchema, type ChatExtraction } from "@/lib/domain/chat-extraction";
 import * as provider from "@/server/ai/provider";
 import { createDraft, loadCase, photosBlockingSubmit, saveDraft, submitCase } from "@/server/workflow/cases";
+import { ChecklistItemKey } from "@/generated/prisma/enums";
 import { processChatJob, uploadChatBatch } from "@/server/workflow/chat-documents";
 import { getReportChat, sendReportChatMessage } from "@/server/workflow/report-chat";
 import { notesForReviewer } from "@/server/workflow/report-summary";
+import { approveCase, claimCase, recordChecklistItem } from "@/server/workflow/review";
 import { form } from "../fixtures/form";
 import { hasTestDb, userFor } from "./helpers";
 
@@ -281,6 +283,109 @@ describe.skipIf(!hasTestDb)("a medicine renamed in the form", () => {
       else expect(["", "VP20002"]).toContain(batch);
     }
   }, 60_000);
+
+  // The names of two medicines changed places, in one save or in several, with the chat opened between them or not.
+  describe("while the one it was before stays in the report as another medicine", () => {
+    type Step = "open" | "answer" | ((v: CaseFormValues) => void);
+    const add = (name: string) => (v: CaseFormValues) => {
+      v.concomitantProducts.push({ ...emptyConcomitantProduct(), name });
+    };
+    const suspect = (name: string) => (v: CaseFormValues) => {
+      v.suspectedMedicines[0].name = name;
+    };
+    const other = (from: string, to: string) => (v: CaseFormValues) => {
+      v.concomitantProducts.find((m) => m.name === from)!.name = to;
+    };
+    const both =
+      (...changes: ((v: CaseFormValues) => void)[]) =>
+      (v: CaseFormValues) =>
+        changes.forEach((change) => change(v));
+    const swap = both(other("Velpran 40", "Zorvix 40"), suspect("Velpran 40"));
+    const ways: [string, Step[]][] = [
+      ["renamed, and the first one added", [both(suspect("Velpran 40"), add("Zorvix 40"))]],
+      ["added, and the two changed places", [add("Velpran 40"), "open", swap]],
+      ["added, an answer, and the two changed places", [add("Velpran 40"), "open", "answer", swap]],
+      [
+        "in both lists, and then taken out of the others",
+        [
+          both(suspect("Velpran 40"), add("Velpran 40")),
+          "open",
+          (v) => {
+            v.concomitantProducts = v.concomitantProducts.filter((m) => m.name !== "Velpran 40");
+          },
+        ],
+      ],
+      [
+        "in both lists, and the other one renamed to the first",
+        [both(suspect("Velpran 40"), add("Velpran 40")), "open", other("Velpran 40", "Zorvix 40")],
+      ],
+      [
+        "in both lists, and the other one renamed to a third",
+        [both(suspect("Velpran 40"), add("Velpran 40")), "open", other("Velpran 40", "Losarmo 50")],
+      ],
+      ["added, renamed, and the two changed places", [add("Velpran 40"), "open", suspect("Velpran 40"), "open", swap]],
+    ];
+    it.each(
+      ways.flatMap(([way, steps]) => ["NAB", "NBA", "ABN", "BAN"].map((photos) => [way, photos, steps] as const)),
+    )(
+      "%s: %s",
+      async (_, photos, steps) => {
+        const { user, id } = await start(photos);
+        for (const step of steps) {
+          if (step === "open") await getReportChat(user, id);
+          else if (step === "answer") {
+            const view = await getReportChat(user, id);
+            if (view.question?.field === "actionTaken") await say(user, id, view, "DRUG_WITHDRAWN");
+          } else await inForm(user, id, step);
+        }
+        // Corrected when the chat was opened on the way, or not sent as it is now, and both people are told why.
+        if ((await suspected(user, id))[0] === row("A")) expect(await stops(id)).toBe("");
+        else {
+          expect(await stops(id)).toMatch(/ZX30003.*Zorvix 40/);
+          expect(await forReviewer(user, id)).toMatch(/ZX30003.*Zorvix 40/);
+        }
+        for (let i = 0; i < 2; i++) {
+          await getReportChat(user, id);
+          expect((await suspected(user, id))[0]).toBe(row("A"));
+          expect(await stops(id)).toBe("");
+        }
+      },
+      60_000,
+    );
+
+    it("with only the batch number typed by hand: nothing of the first pack stays beside it", async () => {
+      const { user, id } = await start("NBA");
+      await inForm(user, id, (v) => {
+        Object.assign(v.suspectedMedicines[0], { name: "Velpran 40", batchLot: "VP77777" });
+      });
+      expect(await stops(id)).toMatch(/Zorvix 40/);
+      await getReportChat(user, id);
+      // Another box than the one on the photo: its expiry date is not that of the photographed one.
+      expect((await suspected(user, id))[0]).toMatch(/^Velpran 40 \| VP77777 \| {2}\| /);
+      expect((await suspected(user, id))[0]).not.toMatch(/Zeni/);
+      // What is empty now does not name a photo as its source.
+      const sources = await db.fieldProvenance.findMany({
+        where: { caseId: id, fieldPath: { endsWith: ".expiryDate" } },
+      });
+      expect(sources).toEqual([]);
+      expect(await stops(id)).toBe("");
+    }, 60_000);
+
+    it("a report that was sent with such details is not approved", async () => {
+      const { user, id } = await start("NBA");
+      const { c } = await loadCase(user, id);
+      await submitCase(user, id, { lockVersion: c.lockVersion, declaration: true, patient: "ALIVE" });
+      const reviewer = await userFor("hod@demo.test");
+      await claimCase(reviewer, id);
+      for (const item of Object.values(ChecklistItemKey))
+        await recordChecklistItem(reviewer, id, { item, outcome: "VERIFIED" });
+      // As an earlier version of the app could leave it.
+      await db.suspectedMedicine.updateMany({ where: { caseId: id }, data: { name: "Velpran 40" } });
+      await expect(approveCase(reviewer, id, 1)).rejects.toThrow(/Return this report.*Zorvix 40/);
+      await db.suspectedMedicine.updateMany({ where: { caseId: id }, data: { name: "Zorvix 40" } });
+      await approveCase(reviewer, id, 1);
+    }, 60_000);
+  });
 
   it("another medicine renamed leaves the suspected one as it is", async () => {
     const { user, id } = await start("NBA");

@@ -25,6 +25,7 @@ import {
 } from "@/lib/domain/report-chat";
 import { openContradictions } from "@/lib/domain/contradictions";
 import { changedAgainstPacks } from "@/lib/domain/pack-details";
+import { detailSources } from "@/server/workflow/pack-sources";
 import { sameWording } from "@/lib/domain/pack-groups";
 import { db } from "@/server/db";
 import { writeAudit } from "@/server/audit";
@@ -262,13 +263,15 @@ export async function buildReportSummary(
                   .every((name) => medicines.some((m) => sameWording(m.name, name)))
               : n.kind !== "UNDECIDED" || values.suspectedMedicines.filter((m) => m.name.trim()).length > 1),
   );
-  const changed = changedAgainstPacks(values.suspectedMedicines, state).map(({ index, name, message }): ChatNote => ({
-    key: `changed:${values.suspectedMedicines[index].id ?? index}`,
-    kind: "CONFLICT",
-    label: name,
-    value: "",
-    message,
-  }));
+  const changed = changedAgainstPacks(values.suspectedMedicines, state, detailSources(provenance)).map(
+    ({ index, name, message }): ChatNote => ({
+      key: `changed:${values.suspectedMedicines[index].id ?? index}`,
+      kind: "CONFLICT",
+      label: name,
+      value: "",
+      message,
+    }),
+  );
   const unfilled: ChatNote[] =
     state.unfilled === undefined
       ? []

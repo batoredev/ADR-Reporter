@@ -302,6 +302,11 @@ export interface ChatState {
   undecided: string[];
   /** What the photos say about each medicine, one entry per medicine however many photos show it. */
   medicines: Record<string, MedicineRecord>;
+  /**
+   * Packs on photos that belong to no entry, because the medicine is entered more than once and nothing tells which one
+   * it is, by medicine. What was read from them may stand in the report still.
+   */
+  unplaced?: Record<string, MedicineRecord["packs"]>;
   /** Names that may be one medicine, with the reporter's answer. The key is "one medicine's key|the other's". */
   pairs: Record<string, ChatPair>;
   /**
@@ -376,6 +381,17 @@ export interface MedicineHint {
   /** The course written on the prescription ("5 days", "2 weeks"). */
   duration?: string;
 }
+const packSchema = z.object({
+  name: z.string().optional(),
+  batch: z.string().optional(),
+  alternative: z.string().optional(),
+  expiry: z.string().optional(),
+  otherExpiries: z.array(z.string()).optional(),
+  manufacturer: z.string().optional(),
+  otherManufacturers: z.array(z.string()).optional(),
+  product: z.string().optional(),
+  photos: z.array(z.string()),
+});
 export function chatState(raw: unknown): ChatState {
   // Each part falls back on its own, so one unreadable part never wipes the rest of the conversation state.
   const parsed = z
@@ -428,24 +444,13 @@ export function chatState(raw: unknown): ChatState {
             brand: z.string().optional(),
             composition: z.string().optional(),
             spellings: z.array(z.string()),
-            packs: z.array(
-              z.object({
-                name: z.string().optional(),
-                batch: z.string().optional(),
-                alternative: z.string().optional(),
-                expiry: z.string().optional(),
-                otherExpiries: z.array(z.string()).optional(),
-                manufacturer: z.string().optional(),
-                otherManufacturers: z.array(z.string()).optional(),
-                product: z.string().optional(),
-                photos: z.array(z.string()),
-              }),
-            ),
+            packs: z.array(packSchema),
             documents: z.array(z.string()),
           }),
         )
         .catch({})
         .default({}),
+      unplaced: z.record(z.string(), z.array(packSchema)).optional().catch(undefined),
       pairs: z
         .record(
           z.string(),

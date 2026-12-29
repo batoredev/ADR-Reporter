@@ -24,38 +24,89 @@ const listed = (row: Row, fields: PackDetail[]) => {
   return text[0].toUpperCase() + text.slice(1);
 };
 
+/** Where the app took the details of the suspected medicines from: the photo, or null for an answer in the chat. */
+export type DetailSources = Map<string, string | null>;
+export const detailPath = (row: Pick<Row, "id">, field: PackDetail) => `suspectedMedicines.${row.id}.${field}`;
+
 /** Details of a medicine that only the photo of another product's pack shows: it was renamed since they were read. */
 export interface OtherPackDetails {
   row: Row;
   index: number;
   product: string;
   fields: PackDetail[];
-  /** The packs of both are photos of this medicine: the chat reads in the details of the right one when it is opened. */
+  /** No other entry has the name of its pack: the chat reads in the details of that one when it is opened. */
   readIn: boolean;
+  /** Its pack belongs to its entry already. */
+  placed: boolean;
 }
+type Known = Pick<ChatState, "medicines" | "entities" | "pairs" | "unplaced">;
 const renamed = (record: { name: string; edited?: boolean }, row: Row) =>
   Boolean(record.edited) || record.name.trim() !== row.name.trim();
-export function detailsOfOtherPacks(rows: Row[], state: Pick<ChatState, "medicines" | "entities">) {
+const printedOn = (p: MedicinePack) => p.product ?? p.name;
+/**
+ * Compared with every pack on the photos of this report, never with those of the entry alone: which pack belongs to
+ * which entry changes with each name that is changed, and the details that were read before stay where they are.
+ */
+export function detailsOfOtherPacks(
+  rows: Row[],
+  state: Known,
+  sources?: DetailSources,
+  report: { name: string }[] = rows,
+) {
+  const records: [string, { packs: MedicinePack[] }][] = [
+    ...Object.entries(state.medicines),
+    ...Object.values(state.unplaced ?? {}).map((packs): [string, { packs: MedicinePack[] }] => ["", { packs }]),
+  ];
   return rows.flatMap((row, index): OtherPackDetails[] => {
-    const record = recordOf(state as ChatState, row);
-    if (!record || !row.name.trim()) return [];
-    const isOwn = (p: MedicinePack) => Boolean(p.product ?? p.name) && namesProduct(row.name, (p.product ?? p.name)!);
-    let own = packsCalled(record.packs, row.name);
-    const readIn = own.length > 0;
-    // Renamed to a medicine whose pack was photographed as another one of this report.
-    if (!readIn && renamed(record, row) && !record.packs.some(isOwn))
-      own = Object.values(state.medicines).flatMap((m) => (m === record ? [] : m.packs.filter(isOwn)));
-    if (!own.length) return [];
-    const others = record.packs.filter((p) => (p.product ?? (readIn ? undefined : p.name)) && !own.includes(p));
-    const fields = (Object.keys(DETAILS) as PackDetail[]).filter(
-      (f) => !own.some((p) => shows(p, row, f)) && others.some((p) => shows(p, row, f)),
+    if (!row.name.trim()) return [];
+    const named = (name?: string) => Boolean(name) && namesProduct(row.name, name!);
+    const rowKeys = records.map(([key]) => key).filter((key) => row.id && state.entities[key]?.rowId === row.id);
+    // Two names that the reporter said are one medicine, while the entry has one of them.
+    const same = Object.entries(state.pairs).flatMap(([pair, { a, b, answer }]) =>
+      answer === "SAME" && pair.split("|").some((key) => rowKeys.includes(key)) && (named(a) || named(b))
+        ? pair.split("|")
+        : [],
     );
-    const from = others.find((p) => fields.some((f) => shows(p, row, f)));
-    return from ? [{ row, index, product: medicineDisplayName((from.product ?? from.name)!), fields, readIn }] : [];
+    const own = new Set<MedicinePack>();
+    for (const [key, { packs }] of records) {
+      // Packs that are not told apart by a product are of one medicine, however each photo writes its name.
+      const one = same.includes(key) || packs.some((p) => !p.product && named(p.name));
+      for (const p of packs)
+        if (named(printedOn(p)) || (!p.product && one) || (!printedOn(p) && rowKeys.includes(key))) own.add(p);
+    }
+    if (![...own].some(printedOn)) return [];
+    const others = records.flatMap(([, { packs }]) => packs.filter((p) => printedOn(p) && !own.has(p)));
+    const from = (field: PackDetail) => {
+      const document = sources?.get(detailPath(row, field));
+      return others.find(
+        (p) => shows(p, row, field) && (!document || p.photos.some((photo) => photo.startsWith(`${document}:`))),
+      );
+    };
+    const found = (Object.keys(DETAILS) as PackDetail[]).filter(
+      (field) => ![...own].some((p) => shows(p, row, field)) && from(field),
+    );
+    // Two brands may have one maker: said in the chat or typed, that alone is no detail of the other pack.
+    const fields = found.some((f) => f !== "manufacturer" || sources?.get(detailPath(row, f))) ? found : [];
+    if (!fields.length) return [];
+    return [
+      {
+        row,
+        index,
+        product: medicineDisplayName(printedOn(from(fields[0])!)!),
+        fields,
+        readIn: [...own].some((p) => {
+          const printed = printedOn(p);
+          return printed && report.filter((m) => m.name.trim() && namesProduct(m.name, printed)).length < 2;
+        }),
+        placed: rowKeys.some((key) => state.medicines[key].packs.some((p) => own.has(p) && printedOn(p))),
+      },
+    ];
   });
 }
-export const otherPackBlocks = ({ row, product, fields, readIn }: OtherPackDetails) =>
-  `${listed(row, fields)} of ${row.name} ${fields.length > 1 ? "are" : "is"} from the photo of another pack, ${product}. ${readIn ? `Open the chat, so that the details of ${row.name} are filled in, or correct them in the form` : "Correct them in the form"}`;
+export const otherPackFound = ({ row, product, fields }: OtherPackDetails) =>
+  `${listed(row, fields)} of ${row.name} ${fields.length > 1 ? "are" : "is"} from the photo of another pack, ${product}`;
+export const otherPackBlocks = (m: OtherPackDetails) =>
+  `${otherPackFound(m)}. ${m.readIn ? `Open the chat, so that the details of ${m.row.name} are filled in, or correct them in the form` : "Correct them in the form"}`;
 
 /** A suspected medicine was renamed in the form to another photographed product, and its pack was not read in yet. */
 export const renamedToPack = (rows: Row[], state: Pick<ChatState, "medicines" | "entities">) =>
@@ -65,8 +116,8 @@ export const renamedToPack = (rows: Row[], state: Pick<ChatState, "medicines" | 
   });
 
 /** What the photos say against the name or the details of a medicine that was changed in the form, for both people. */
-export function changedAgainstPacks(rows: Row[], state: Pick<ChatState, "medicines" | "entities">) {
-  const other = detailsOfOtherPacks(rows, state);
+export function changedAgainstPacks(rows: Row[], state: Known, sources?: DetailSources) {
+  const other = detailsOfOtherPacks(rows, state, sources);
   const mixed = other.map(({ row, index, product, fields }) => ({
     index,
     name: row.name,
