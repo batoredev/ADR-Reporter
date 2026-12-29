@@ -830,6 +830,11 @@ async function readChatContext(user: CurrentUser, caseId: string, client: Client
     );
     return other && { key: base, name: other.brand || saysAnother(other.name, typed) ? other.name : other.label };
   };
+  /** The entry of a pack that has the brand of a paper in front: "Crocin 500 (Calpol 500)" is the pack of Calpol 500. */
+  const besideBrand = (entry: string, pack: string) => {
+    const [, head, inside] = entry.match(/^([^()]+)\((.+)\)\s*$/) ?? [];
+    return Boolean(inside) && ` ${wordsOf(inside)} `.includes(` ${wordsOf(pack)} `) && otherBrand(head, pack);
+  };
   /**
    * "He also took Cefixime 200 mg" with Cefixime 400 mg in the report: another strength, type, salt or form is another
    * medicine. It gets a key of its own; unless the words say that it is added, the reporter is asked whether the two
@@ -857,7 +862,7 @@ async function readChatContext(user: CurrentUser, caseId: string, client: Client
     const another =
       saysAnother(entry.name, name) ||
       (packed && namedInFull(name) && Boolean(packApart(name, entry.name))) ||
-      apart.some((p) => p.brand && namesProduct(entry.name, p.name));
+      apart.some((p) => p.brand && (namesProduct(entry.name, p.name) || besideBrand(entry.name, p.name)));
     if (!another || namesNotTaken(name)) return null;
     // "Dolo 650 for fever. She also used a spray. Not serious." adds and corrects nothing about Dolo.
     const naming = splitSentences(words)
@@ -875,8 +880,30 @@ async function readChatContext(user: CurrentUser, caseId: string, client: Client
     const corrected = denied || CORRECTING_WORDS.test(words) || Boolean(correctedName(words, entry.name, true));
     if (!added && (corrected || (about && joinedKey(about.split("#")[0]) === base))) return null;
     // The entry has the name of the side with only the contents, and the front was photographed since.
-    const front = brandOf(entry.name) ? undefined : apart.find((p) => p.brand && brandOf(p.name));
+    const front = apart.find(
+      (p) => p.brand && brandOf(p.name) && (!brandOf(entry.name) || besideBrand(entry.name, p.name)),
+    );
     return key === base ? null : { key, of: front ? { ...entry, name: front.name } : entry, added, packed };
+  };
+  /**
+   * The key of the brand that was typed beside the pack of another one, when a paper that prescribes nothing names it
+   * too: "Crocin 500" in a laboratory report goes with the "Crocin 500" that was typed, and never with a Calpol pack.
+   * Unless its own entry has that name already: the reporter renamed the entry of the pack.
+   */
+  const mentionedToo = (base: string, name: string, own?: string | null): string | null => {
+    const isIt = (typed: string) => Boolean(brandOf(typed)) && !otherBrand(typed, name) && !saysAnother(typed, name);
+    const row = own && medicineRows.find((r) => r.rowId === state.entities[own]?.rowId);
+    if (!brandOf(name) || (row && isIt(row.name))) return null;
+    const pair = Object.entries(state.pairs).find(
+      ([keys, { a, source, answer }]) =>
+        source === "REPORT" && answer !== "SAME" && joinedKey(keys.split("|")[0]).split("#")[0] === base && isIt(a),
+    );
+    if (pair) return joinedKey(pair[0].split("|")[0]);
+    for (const said of namesSaid) {
+      const product = keyOf(said.name) === base && isIt(said.name) ? typedProduct(said.name, said.words) : null;
+      if (product?.packed && !product.added) return product.key;
+    }
+    return null;
   };
   type PackRead = { name: string; composition?: string; unclear: boolean; batch: string; maker: string };
   const packRead = (output: ChatExtraction, index: number): PackRead => {
@@ -943,6 +970,18 @@ async function readChatContext(user: CurrentUser, caseId: string, client: Client
     return record && !record.edited && record.name === name ? record.typed : undefined;
   };
   /**
+   * "Crocin", typed when a paper has put "Crocin 500" into the report: that name, without its strength. Not when the
+   * entry holds another brand too: "Crocin 500 (Calpol 500)".
+   */
+  const shortFor = (typed: string, entry: string) => {
+    const [head, ...inside] = entry.split(/[()]/);
+    return (
+      Boolean(brandOf(typed)) &&
+      ` ${wordsOf(head)} `.startsWith(` ${wordsOf(typed)} `) &&
+      !inside.some((p) => brandOf(p))
+    );
+  };
+  /**
    * Whether the reporter gave an entry its name: in the form, or in the chat with no pack of it on a photo. What a photo
    * named stays the photo's, also when its name was the answer to a question, or when its strength was put right ("not
    * 400 mg").
@@ -952,7 +991,7 @@ async function readChatContext(user: CurrentUser, caseId: string, client: Client
     (!toldApart(row) &&
       namesSaid.some(
         ({ name, words }) =>
-          sameWording(name, typedBefore(row) ?? row.name) &&
+          (sameWording(name, typedBefore(row) ?? row.name) || shortFor(name, row.name)) &&
           !namesOnPhotos.some((onPhoto) => correctedName(words, onPhoto, true)),
       ) &&
       !packsRead.some((p) => {
@@ -994,7 +1033,10 @@ async function readChatContext(user: CurrentUser, caseId: string, client: Client
   const differsFrom = (base: string, pack: PackRead) => {
     const prescribed = prescribedNames.filter((p) => keyOf(p) === base);
     const own = namedByReporter(base);
-    const line = own && prescribed.find((p) => fits(p, pack));
+    // A paper that prescribes nothing and has the typed name again is no other line: the pack is not that one's. When
+    // the reporter renamed the entry of the pack itself, the two stay together.
+    const another = (p: string) => onPrescription.includes(p) || own!.corrected || saysAnother(own!.name, p);
+    const line = own && prescribed.find((p) => fits(p, pack) && another(p));
     const lineApart = Boolean(line && prescribed.every((p) => saysAnother(own!.name, p)));
     const byDoctor = onPrescription.some((p) => keyOf(p) === base);
     const typed = byDoctor && !own?.corrected && !lineApart ? undefined : own?.name;
@@ -1325,8 +1367,9 @@ async function readChatContext(user: CurrentUser, caseId: string, client: Client
         entry && !entry.includes(PRODUCT) && (isPack(output) || entry.includes(ENTRY)) && !(own && notTaken.has(own))
           ? entry
           : null;
-      // The brand that was typed and not taken, on a paper that prescribes nothing: no name for the one that was.
-      const away = isPack(output) || output.documentType === "PRESCRIPTION" ? null : namesNotTaken(name);
+      // The brand that was typed, on a paper that prescribes nothing: no name for the pack, nor for the one taken.
+      const mention = !isPack(output) && output.documentType !== "PRESCRIPTION";
+      const away = mention ? (namesNotTaken(name) ?? mentionedToo(same, name, own)) : null;
       const base = away ?? (own && own !== same && (!named || named === same) ? own : (named ?? same));
       if (isPack(output) && !entry && base === same) {
         placed.set(index, { name, key: null });
@@ -1973,6 +2016,9 @@ async function readChatContext(user: CurrentUser, caseId: string, client: Client
     resolveMedicine: answeredMedicine,
     typedProduct,
     brandOf,
+    besideBrand,
+    shortFor,
+    onPrescription,
     severalEntries,
     namesByKey,
     similar,
@@ -3558,6 +3604,11 @@ async function applyFacts(
         !prescribed && !answers.length && before?.composition && before.name === row.name && !record?.composition
           ? (before.typed ?? before.brand ?? chosen?.name)
           : undefined;
+      // Named with the brand of a paper in front, which goes with the brand that was typed since.
+      const ofPack =
+        before?.prescribed && before.name === row.name && !record?.prescribed && record?.brand
+          ? data.besideBrand(row.name, record.brand) && !answers.length && record.brand
+          : undefined;
       const printedOn = (photos: MedicineReading[]) =>
         photos.flatMap((r) => [
           ...(r.name && !r.uncertain ? [r.name] : []),
@@ -3575,7 +3626,8 @@ async function applyFacts(
         ].reduce(withPrintedStrength, name);
       const fromSources = reportName({
         prescribed,
-        written: product && !prescribed && !ofProduct(row.name) ? product : (misread ?? without ?? row.name),
+        written:
+          product && !prescribed && !ofProduct(row.name) ? product : (misread ?? without ?? (ofPack || row.name)),
         // The name the reporter typed takes the place of the one that could not be read.
         brand: typed || !ofProduct(record?.brand ?? "") ? undefined : agreeing(prescribed, record?.brand),
         composition: agreeing(prescribed, record?.composition),
@@ -3639,6 +3691,10 @@ async function applyFacts(
         });
       if (named === row.name) return;
       row.name = named;
+      // A laboratory report or a discharge summary that names a medicine is not called a prescription.
+      const paper = data.onPrescription.some((p) => tidyMedicineName(p) === prescribed)
+        ? "the prescription"
+        : "a document that was uploaded";
       pendingNotes.push({
         note: {
           key: "",
@@ -3652,8 +3708,8 @@ async function applyFacts(
               : !prescribed
                 ? "Brand and composition read from the pack photos; the photos of one pack are entered once."
                 : named === prescribed
-                  ? "Named as on the prescription."
-                  : "Named as on the prescription, with the details from the pack photos; each medicine is entered once.",
+                  ? `Named as on ${paper}.`
+                  : `Named as on ${paper}, with the details from the pack photos; each medicine is entered once.`,
         },
         location: { list, index },
         field: "name",
@@ -5786,19 +5842,22 @@ async function takeAnswer(
             });
         }
         // A medicine written with its form or strength is never dropped, even if the AI reading missed it.
-        const named = [
+        const inForm = [...data.values.suspectedMedicines, ...data.values.concomitantProducts].map((m) => m.name);
+        const read = [
           ...updates.filter((u) => u.entity === "medicine").map((u) => u.entityName),
           ...roles.map((r) => r.entityName),
-          ...[...data.values.suspectedMedicines, ...data.values.concomitantProducts].map((m) => m.name),
         ].filter(Boolean);
-        for (const mention of whole ? [] : medicinesNamed(body.content))
-          if (!named.some((n) => sameMedicine(n, mention.name)))
+        const missed = medicinesNamed(body.content).filter((m) => !inForm.some((n) => sameMedicine(n, m.name)));
+        // "Crocin 500" and nothing else, which a paper has put into the report: the reporter has now said it too.
+        const saidToo = (alone ? namesInList(alone) : []).filter((name) => inForm.some((n) => data.shortFor(name, n)));
+        for (const { name, quote } of whole ? [] : [...missed, ...saidToo.map((name) => ({ name, quote: name }))])
+          if (!read.some((n) => sameMedicine(n, name)))
             updates.push({
               entity: "medicine",
-              entityName: mention.name,
+              entityName: name,
               field: "name",
-              value: mention.name,
-              sourceText: mention.quote,
+              value: name,
+              sourceText: quote,
               approximate: false,
               uncertain: false,
             });

@@ -707,6 +707,155 @@ describe.skipIf(!hasTestDb)("which one the patient took, when the prescription a
       });
     });
 
+    // T is the answer in the chat, P the pack, X a paper that prescribes nothing and names the typed brand too.
+    describe("typed in the chat, with a paper that only mentions it", () => {
+      const PAPERS = ["LAB_REPORT", "CLINICAL_NOTE", "DISCHARGE_SUMMARY", "OTHER"] as const;
+      const ORDERS = ["TPX", "TXP", "PTX", "PXT", "XTP", "XPT"];
+      /** Everything in this order; an "A" is this answer to the question which one was taken. */
+      async function inOrder(order: string, paper: Photo, reply = "", typed = "Crocin 500", pack = CALPOL) {
+        const { user, id } = await start();
+        let view = await getReportChat(user, id);
+        for (const step of order) {
+          if (step === "P") view = await show(user, id, pack);
+          else if (step === "X") view = await show(user, id, paper);
+          else if (step === "T")
+            view = await tell(user, id, view, `The patient took ${typed}`, [
+              { name: typed, field: "name", value: typed },
+            ]);
+          else {
+            expect(isAsked(view)).toBe(true);
+            view = await say(user, id, view, reply);
+            if (view.question?.kind === "suspect") view = await say(user, id, view, typed);
+          }
+        }
+        return { user, id, view };
+      }
+
+      it.each(PAPERS.flatMap((paper) => ORDERS.map((order) => [paper, order] as const)))(
+        "is asked about: %s, %s",
+        async (paper, order) => {
+          const { user, id, view } = await inOrder(order, [paper, { name: "Crocin 500" }]);
+          for (const now of [view, await getReportChat(user, id)]) {
+            expect(now.question?.text).toBe(QUESTION);
+            expect(Object.values(now.question?.options ?? {}).slice(0, 2)).toEqual(["Crocin 500", "Calpol 500"]);
+            expect(told(now).join(" ")).not.toMatch(/as on the prescription|recognised as the same medicine/);
+          }
+          const [row, ...others] = await report(user, id);
+          expect(others).toEqual([]);
+          expect([TYPED, PACKED]).toContain(row);
+        },
+      );
+
+      it.each(ORDERS)("is asked about when the brand was typed without its strength: %s", async (order) => {
+        const { view } = await inOrder(order, ["LAB_REPORT", { name: "Crocin 500" }], "", "Crocin");
+        expect(view.question?.text).toMatch(/^The report says "Crocin(?: 500)?", the pack "Calpol 500"\. Which one/);
+      });
+
+      describe("the name typed alone, when the paper has put it into the report already", () => {
+        const bare = async (paper: Photo, typed = "Crocin 500") => {
+          const { user, id } = await start();
+          const shown = await show(user, id, paper);
+          return { user, id, shown, view: await say(user, id, shown, typed) };
+        };
+
+        it.each(
+          PAPERS.flatMap((paper) => ["Crocin 500", "crocin 500.", "Crocin"].map((typed) => [paper, typed] as const)),
+        )("is asked about: %s, %s", async (paper, typed) => {
+          const { user, id, view } = await bare([paper, { name: "Crocin 500" }], typed);
+          expect(view.messages.at(-1)?.content).not.toMatch(/No report detail/);
+          expect(await report(user, id)).toEqual([TYPED]);
+          expect((await show(user, id, CALPOL)).question?.text).toBe(QUESTION);
+        });
+
+        it("is not asked about when a prescription says it", async () => {
+          const { user, id } = await bare(["prescription", { name: "Crocin 500" }]);
+          expect(isAsked(await show(user, id, CALPOL))).toBe(false);
+          expect(await report(user, id)).toEqual([
+            "Crocin 500 (Calpol 500) |  |  | PK77001 | 2027-08 | Sava | suspected",
+          ]);
+        });
+
+        it("changes nothing else, and the open question stays", async () => {
+          const { user, id, shown, view } = await bare(["LAB_REPORT", { name: "Crocin 500", ...DOSE }]);
+          expect(view.question?.key).toBe(shown.question?.key);
+          expect(await report(user, id)).toEqual(["Crocin 500 | 1 unit | 1-0-1 |  |  |  | suspected"]);
+        });
+
+        it("is not asked which pack when it was photographed first, and another brand after it", async () => {
+          const { user, id } = await bare(CALPOL, "Calpol 500");
+          const view = await show(user, id, [
+            "pack",
+            { name: "Crocin 500", batchLot: "CR10001", expiryDate: "2029-01" },
+          ]);
+          expect(view.question?.kind).not.toBe("pack");
+          expect(isAsked(view)).toBe(false);
+          expect(await report(user, id)).toEqual([PACKED]);
+          expect(told(view).join(" ")).toMatch(/Crocin 500/);
+        });
+
+        it("keeps the name of a pack that has more in it", async () => {
+          const { user, id } = await bare(
+            ["pack", { ...CALPOL[1], composition: "Paracetamol Tablets IP 500 mg" }],
+            "Calpol 500",
+          );
+          expect((await report(user, id)).join()).toMatch(/^Calpol 500 \(Paracetamol Tablets IP 500 mg\) \|/);
+        });
+      });
+
+      it.each(["Crocin 500 mg", "Tab. Crocin 500", "Crocin"])(
+        "is asked about when the paper has it in other words: %s",
+        async (name) => {
+          for (const order of ["PTX", "PXT"]) {
+            const { view } = await inOrder(order, ["DISCHARGE_SUMMARY", { name }]);
+            expect(view.question?.text, order).toBe(QUESTION);
+          }
+        },
+      );
+
+      it("is asked about when the app knows both brands only from this report", async () => {
+        const box = { composition: "Telmisartan Tablets IP 40 mg", batchLot: "VP20002", expiryDate: "2028-02" };
+        const velpran: Photo = ["pack", { name: "Velpran 40", ...box }];
+        const zorvix: Photo = ["LAB_REPORT", { name: "Zorvix 40", composition: "Telmisartan 40 mg" }];
+        for (const order of ["PXT", "PTX"]) {
+          const { user, id, view } = await inOrder(order, zorvix, "", "Zorvix 40", velpran);
+          expect((await report(user, id)).join(), order).not.toMatch(/Zorvix.*VP20002/);
+          if (isAsked(view)) expect(Object.values(view.question!.options!)[0], order).toBe("Zorvix 40");
+        }
+      });
+
+      it.each(
+        ["PTAX", "TPAX", "PXTA", "XTPA"].flatMap((order) =>
+          ["Crocin 500", "Calpol 500", "BOTH", "not known"].map((reply) => [order, reply] as const),
+        ),
+      )("keeps the answer: %s, %s", async (order, reply) => {
+        const { user, id, view } = await inOrder(order, ["LAB_REPORT", { name: "Crocin 500" }], reply);
+        expect(isAsked(view)).toBe(false);
+        for (let i = 0; i < 2; i++) {
+          const rows = await report(user, id);
+          const names = rows.map((r) => r.split(/ [|(]/)[0]).sort();
+          expect(names).toEqual(/^C/.test(reply) ? [reply] : ["Calpol 500", "Crocin 500"]);
+          for (const row of rows) if (row.startsWith("Crocin")) expect(row).not.toMatch(/PK77001|2027|Sava|Calpol/);
+          expect(isAsked(await getReportChat(user, id))).toBe(false);
+        }
+      });
+
+      it.each([
+        ["LAB_REPORT", "a document that was uploaded"],
+        ["prescription", "the prescription"],
+      ])("says where the name is from: %s", async (kind, from) => {
+        const { view } = await inOrder("PX", [kind as Photo[0], { name: "Crocin 500" }]);
+        expect(told(view).join(" ")).toContain(`Named as on ${from}, with the details from the pack photos`);
+      });
+
+      it.each(ORDERS)("is not asked about when a prescription says it: %s", async (order) => {
+        const { user, id, view } = await inOrder(order, ["prescription", { name: "Crocin 500" }]);
+        expect(isAsked(view)).toBe(false);
+        expect(await report(user, id)).toEqual([
+          "Crocin 500 (Calpol 500) |  |  | PK77001 | 2027-08 | Sava | suspected",
+        ]);
+      });
+    });
+
     it.each(["in the form", "in the chat before the photo", "in the chat after the photo"])(
       "keeps the typed brand as its name when a photo shows only the contents: %s",
       async (way) => {
