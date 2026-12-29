@@ -19,6 +19,7 @@ import {
   strengthDifference,
   strengthOf,
 } from "./medicines";
+import { oneProduct } from "./pack-fit";
 import { nameForForm } from "./long-text";
 import { SIMILAR_BRANDS } from "./similar-brands";
 
@@ -69,6 +70,8 @@ export interface MedicineRecord {
   edited?: boolean;
   /** The name as the reporter typed it in the form, before a photo completed it. */
   typed?: string;
+  /** Answers given before the name was changed in the form to another photographed product: they are about the old one. */
+  before?: string[];
   prescribed?: string;
   brand?: string;
   composition?: string;
@@ -506,6 +509,14 @@ export function packsNamed<T extends Pick<MedicinePack, "product">>(packs: T[], 
       .find((some) => some.length > 0 && some.length < packs.length) ?? packs
   );
 }
+/** The entry has the name of this product. It may tell more: "Velpran 40 mg", "Velpran 40 (Telmisartan 40 mg)". */
+export const namesProduct = (entry: string, product: string) =>
+  [entry, entry.replace(/\s*\([^()]*\)\s*$/, "")].some((name) => oneProduct({ name }, { name: product }));
+/** The packs of the product with exactly this name, when the photos show packs of others too. */
+export function packsCalled<T extends Pick<MedicinePack, "product">>(packs: T[], name: string): T[] {
+  const its = packs.filter((p) => p.product && namesProduct(name, p.product));
+  return its.length < packs.length ? its : [];
+}
 const showsExpiry = (p: MedicinePack) => [p.expiry, ...(p.otherExpiries ?? [])].filter((d) => d !== undefined);
 /**
  * The packs that may still be the one taken after what the reporter said of it. One when that tells; a batch number
@@ -564,14 +575,11 @@ export function brandOnPacks(
   const pool = clear.length ? clear : packs;
   const photo = (r: MedicineReading) => `${r.documentId}:${r.page}`;
   const inChosen = (r: MedicineReading) => Boolean(chosen?.photos.includes(photo(r)));
-  const otherPacks = new Set(
-    chosen
-      ? groupPacks(readings)
-          .flatMap((p) => p.photos)
-          .filter((shown) => !chosen.photos.includes(shown))
-      : [],
-  );
+  const packed = chosen ? groupPacks(readings) : [];
+  const otherPacks = new Set(packed.flatMap((p) => p.photos).filter((shown) => !chosen!.photos.includes(shown)));
   const several =
+    // Also when neither brand is on the app's list: the photos show packs of two products.
+    (Boolean(chosen?.product) && packed.some((p) => p.product && p.product !== chosen!.product)) ||
     clear.some((r) =>
       clear.some((o) => {
         const [x, y] = [firstWord(r.name!), firstWord(o.name!)];

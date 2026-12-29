@@ -1011,7 +1011,10 @@ describe.skipIf(!hasTestDb)("which one the patient took, when the prescription a
     const v = toFormValues(c);
     v.suspectedMedicines[0].name = "Amlodipine 5 mg tablet";
     await saveDraft(user, id, c.lockVersion, v);
-    expect(await notes()).toEqual([]);
+    // The batch in the report is still that of the pack.
+    expect(await notes()).toEqual([
+      `The photo of the pack says "${EIGHTY}", and the report says "Amlodipine 5 mg tablet". Check which one the patient took.`,
+    ]);
   });
 
   describe("the packs show two brands with the same contents, and another strength was typed", () => {
@@ -1039,6 +1042,44 @@ describe.skipIf(!hasTestDb)("which one the patient took, when the prescription a
       for (let i = 0; i < 4 && view.question?.kind !== "suspect"; i++) view = await say(user, id, view, "not known");
       return { user, id, view: await say(user, id, view, name) };
     }
+    // The report can be sent while the question is open: then every pack is named to the reviewer too.
+    const C: Photo = [
+      "pack",
+      { name: "Cardomir 40", composition: contents, batchLot: "CM40004", expiryDate: "2030-04" },
+    ];
+    it.each([
+      ["VCNZ", [V, C, N, Z]],
+      ["VNCZ", [V, N, C, Z]],
+      ["CNVZ", [C, N, V, Z]],
+      ["NCVZ", [N, C, V, Z]],
+      ["VCZ", [V, C, Z]],
+      ["ZVC", [Z, V, C]],
+    ] as [string, Photo[]][])("both people read every pack while it is open: %s", async (_, photos) => {
+      const { user, id } = await start();
+      let view = await getReportChat(user, id);
+      for (let i = 0; i < 4 && view.question?.kind !== "suspect"; i++) view = await say(user, id, view, "not known");
+      await say(user, id, view, "Zorvix 80");
+      view = await show(user, id, ...photos);
+      expect(isAsked(view)).toBe(true);
+      const reviewer = (await notesForReviewer(db, id, await values(user, id))).map((n) => n.message).join("\n");
+      const reporter = view.summary.attention.map((n) => n.message).join("\n");
+      for (const pack of ["Velpran 40", "Zorvix 40", "Cardomir 40"])
+        for (const text of [reviewer, reporter])
+          expect(text).toMatch(new RegExp(`says "Zorvix 80", the packs? .*"${pack}"`));
+      // Nobody knows it: the packs are still named, and only what is in the report is said to be there.
+      const after = await say(user, id, view, "not known");
+      const open = after.summary.attention
+        .map((n) => n.message)
+        .filter((m) => /not known which one the patient took/.test(m));
+      const told = (await notesForReviewer(db, id, await values(user, id))).map((n) => n.message);
+      for (const m of open) expect(told).toContain(m);
+      const inReport = await names(user, id);
+      for (const pack of ["Velpran 40", "Zorvix 40", "Cardomir 40"]) {
+        const note = open.find((m) => m.includes(`"${pack}"`));
+        expect(note ?? inReport.join(), `named: ${pack}`).toContain(pack);
+        if (note) expect(/Both are in the report/.test(note), note).toBe(inReport.includes(pack));
+      }
+    });
     const ORDERS: [string, Photo[]][] = [
       ["another medicine first", [N, V, Z]],
       ["the other brand last", [N, Z, V]],
@@ -1187,6 +1228,102 @@ describe.skipIf(!hasTestDb)("which one the patient took, when the prescription a
           expect(shownIn(await getReportChat(user, id))).toEqual(stored(then));
           expect(isAsked(await undo(user, id))).toBe(true);
           expect(await suspected(user, id)).toEqual(stored(first));
+        });
+      });
+
+      describe("a pack of another product, photographed before the pack of the one that was typed", () => {
+        const PACKS: Record<string, Photo> = {
+          A: V,
+          B: Z,
+          C,
+          D,
+          E: ["pack", { name: "Zorvix 40", composition: contents, batchLot: "ZX50005", expiryDate: "2031-05" }],
+          F: ["pack", { name: "Velpran 40", composition: contents, batchLot: "VP80008", expiryDate: "2032-08" }],
+          N,
+        };
+        const NAMED: Record<string, string> = { A: "Velpran 40", C: "Cardomir 40", D: "Zorvix 20", F: "Velpran 40" };
+        const typedInForm = async () => {
+          const { user, id } = await start({
+            suspectedMedicines: [{ ...emptySuspectedMedicine(), name: "Zorvix 40" }],
+          });
+          return { user, id, view: await getReportChat(user, id) };
+        };
+        const others = async (user: User, id: string) =>
+          (await values(user, id)).concomitantProducts.map((m) => m.name.replace(/\s*\(.*/, ""));
+        const ways = [
+          ["in the chat", () => typedBefore([], "Zorvix 40")],
+          ["in the form", typedInForm],
+        ] as const;
+
+        it.each(["AN", "NA", "ACN", "NCA"])(
+          "typed after the photos of others, its own pack last: %s",
+          async (order) => {
+            const { user, id, view } = await typedAfter(
+              [...order].map((k) => PACKS[k]),
+              "Zorvix 40",
+            );
+            expect(view.question?.kind).not.toBe("suspect");
+            const after = await show(user, id, Z);
+            expect(await suspected(user, id)).toEqual(stored("Zorvix 40"));
+            expect(await others(user, id)).toEqual(["Nuvix 10"]);
+            for (const name of [...order].flatMap((k) => NAMED[k] ?? []))
+              expect(told(after).join("\n")).toContain(name);
+          },
+        );
+
+        describe.each(ways)("typed %s", (_, begin) => {
+          it.each(["AB", "ACB", "AEB", "ABC", "CAB", "CBA", "ADB", "ABEC", "ABFE", "FAEB", "ANB"])(
+            "is no medicine of the report, and the note names it: %s",
+            async (order) => {
+              const { user, id } = await begin();
+              const view = await show(user, id, ...[...order].map((k) => PACKS[k]));
+              const [first] = [...order].filter((k) => k === "B" || k === "E");
+              const lot = first === "B" ? "ZX30003 | 2029-03" : "ZX50005 | 2031-05";
+              expect(await suspected(user, id)).toEqual([`Zorvix 40 | ${lot}`]);
+              expect(await others(user, id)).toEqual(order.includes("N") ? ["Nuvix 10"] : []);
+              const reviewer = await notesForReviewer(db, id, await values(user, id));
+              for (const notes of [told(view), reviewer.map((n) => n.message)])
+                for (const name of [...order].flatMap((k) => NAMED[k] ?? [])) expect(notes.join("\n")).toContain(name);
+              // Which of the two boxes of Zorvix 40 it was is asked, in whatever order they were photographed.
+              expect(view.question?.field === "pack").toBe(order.includes("E") && order.includes("B"));
+              // A photo more, or the chat opened again, changes nothing.
+              await show(user, id, PACKS.A);
+              expect(await suspected(user, id)).toEqual([`Zorvix 40 | ${lot}`]);
+              expect(await others(user, id)).toEqual(order.includes("N") ? ["Nuvix 10"] : []);
+            },
+          );
+
+          it("stays when the reporter told something about it", async () => {
+            const { user, id } = await begin();
+            const view = await show(user, id, V);
+            expect(await others(user, id)).toEqual(["Velpran 40"]);
+            await tell(user, id, view, "Velpran 40 was taken once daily", [
+              { field: "frequency", value: "once daily", name: "Velpran 40" },
+            ]);
+            await show(user, id, Z);
+            expect(await others(user, id)).toEqual(["Velpran 40"]);
+          });
+
+          it("stays when something was typed for it in the form", async () => {
+            const { user, id } = await begin();
+            await show(user, id, V);
+            const { c } = await loadCase(user, id);
+            const now = toFormValues(c);
+            await saveDraft(user, id, c.lockVersion, {
+              ...now,
+              concomitantProducts: now.concomitantProducts.map((m) => ({ ...m, indication: "High blood pressure" })),
+            });
+            await show(user, id, Z);
+            expect(await others(user, id)).toEqual(["Velpran 40"]);
+            expect((await values(user, id)).concomitantProducts[0].indication).toBe("High blood pressure");
+          });
+
+          it("stays when a prescription has it", async () => {
+            const { user, id } = await begin();
+            await show(user, id, V, ["prescription", { name: "Velpran 40" }]);
+            await show(user, id, Z);
+            expect(await others(user, id)).toEqual(["Velpran 40"]);
+          });
         });
       });
 

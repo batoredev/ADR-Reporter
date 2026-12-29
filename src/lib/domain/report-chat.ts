@@ -1,4 +1,3 @@
-import { oneProduct } from "./pack-fit";
 import { z } from "zod";
 import {
   caseFormSchema,
@@ -32,6 +31,8 @@ import {
 } from "./medicines";
 import {
   isRecognised,
+  namesProduct,
+  packsCalled,
   packsLeft,
   packsNamed,
   sameExpiry,
@@ -252,12 +253,7 @@ export function noRoomMessage(list: RowList, names: string[]) {
 export const UNLISTED_NOTE = "unlisted:";
 /** Which of these products have no entry. An entry may tell more: "Velpran 40 mg", "Velpran 40 (Telmisartan 40 mg)". */
 export const notListed = (names: string[], entries: { name: string }[]) =>
-  names.filter(
-    (name) =>
-      !entries.some((entry) =>
-        [entry.name, entry.name.replace(/\s*\([^()]*\)\s*$/, "")].some((said) => oneProduct({ name: said }, { name })),
-      ),
-  );
+  names.filter((name) => !entries.some((entry) => namesProduct(entry.name, name)));
 export function unlistedMessage(names: string[]) {
   const several = names.length > 1;
   const all = several ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0];
@@ -427,6 +423,7 @@ export function chatState(raw: unknown): ChatState {
             name: z.string(),
             edited: z.boolean().optional(),
             typed: z.string().optional(),
+            before: z.array(z.string()).optional(),
             prescribed: z.string().optional(),
             brand: z.string().optional(),
             composition: z.string().optional(),
@@ -2214,13 +2211,16 @@ export function openQuestions(
         : !expiryDate.value || expiriesOf(p).some((d) => sameExpiry(d, expiryDate.value));
     const answered = (field: string) =>
       factsAbout(m, field)
-        .flatMap((f) => (f.messageId ? [f.value] : []))
+        .flatMap((f) => (f.messageId && !record?.before?.includes(f.messageId) ? [f.value] : []))
         .reverse();
     // The product may be told already: by an answer, or by the name as the reporter typed it in the form.
-    const left = packsLeft(
-      (record?.packs ?? []).filter((p) => p.batch || p.expiry || p.product),
-      { names: answered("name"), batch: answered("batchLot")[0], expiry: answered("expiryDate")[0] },
-    );
+    const shown = (record?.packs ?? []).filter((p) => p.batch || p.expiry || p.product);
+    const called = record?.edited ? packsCalled(shown, m.name) : [];
+    const left = packsLeft(called.length ? called : shown, {
+      names: answered("name"),
+      batch: answered("batchLot")[0],
+      expiry: answered("expiryDate")[0],
+    });
     const typed = packsNamed(left, [(record?.edited ? m.name : record?.typed) ?? ""]);
     const packs = (typed.some(held) ? typed : left).slice(0, 5);
     return packs.length > 1 && packs.some(held) ? packs : [];

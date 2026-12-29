@@ -10,6 +10,7 @@ import {
   toFormValues,
   type CaseFormValues,
 } from "@/lib/domain/case-form";
+import { detailsOfOtherPacks, otherPackBlocks } from "@/lib/domain/pack-details";
 import { changedPaths, fieldLabel } from "@/lib/domain/case-fields";
 import { assessCompleteness, type Finding } from "@/lib/domain/completeness";
 import { claimsAbout, openContradictions, type Contradiction } from "@/lib/domain/contradictions";
@@ -406,7 +407,8 @@ export async function photosBlockingSubmit(client: Tx, caseId: string): Promise<
   // A read page keeps its claim until the report is filled from it.
   const notFilled = new Set(jobs.filter((j) => j.status === "SUCCEEDED" && j.leaseToken).map((j) => j.documentId));
   // After several failed tries the report can be submitted: what may be missing is then named for the reporter to check.
-  const { unfilled } = chatState(chat?.state);
+  const state = chatState(chat?.state);
+  const { unfilled } = state;
   const taken = leftOut.size
     ? await client.fieldProvenance.groupBy({
         by: ["documentId"],
@@ -415,6 +417,7 @@ export async function photosBlockingSubmit(client: Tx, caseId: string): Promise<
       })
     : [];
   return [
+    ...(await otherPacksBlocking(client, caseId, state)),
     ...[...reading].map((id) => ({
       path: "documents",
       message: `${names.get(id)} is still being read. Wait for it, or skip it in the Files tab of the chat`,
@@ -444,6 +447,24 @@ export async function photosBlockingSubmit(client: Tx, caseId: string): Promise<
       message: `${t._count._all} detail${t._count._all === 1 ? "" : "s"} in the report still come from ${names.get(t.documentId!) ?? "a photo"}, which was left out as another patient's. Change or clear them in the form`,
     })),
   ];
+}
+
+/**
+ * A medicine renamed in the form to another photographed product keeps the batch number, expiry date and maker of the
+ * pack before until the chat is opened. What the reporter typed is theirs, and is only pointed out.
+ */
+async function otherPacksBlocking(client: Tx, caseId: string, state: ReturnType<typeof chatState>): Promise<Finding[]> {
+  if (Object.values(state.medicines).flatMap((m) => m.packs).length < 2) return [];
+  const c = await client.adrCase.findUniqueOrThrow({ where: { id: caseId }, include: caseSnapshotInclude });
+  const mixed = detailsOfOtherPacks(toFormValues(c).suspectedMedicines, state);
+  if (!mixed.length) return [];
+  const filled = await client.fieldProvenance.findMany({ where: { caseId }, select: { fieldPath: true } });
+  const byApp = new Set(filled.map((p) => p.fieldPath));
+  return mixed.flatMap((m) => {
+    const fields = m.fields.filter((f) => byApp.has(`suspectedMedicines.${m.row.id}.${f}`));
+    if (!fields.length) return [];
+    return [{ path: `suspectedMedicines.${m.index}.${fields[0]}`, message: otherPackBlocks({ ...m, fields }) }];
+  });
 }
 
 export async function submitCase(

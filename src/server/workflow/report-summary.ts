@@ -24,6 +24,7 @@ import {
   type ChatState,
 } from "@/lib/domain/report-chat";
 import { openContradictions } from "@/lib/domain/contradictions";
+import { changedAgainstPacks } from "@/lib/domain/pack-details";
 import { sameWording } from "@/lib/domain/pack-groups";
 import { db } from "@/server/db";
 import { writeAudit } from "@/server/audit";
@@ -255,9 +256,19 @@ export async function buildReportSummary(
               n.value.split("\n").some((name) => !medicines.some((m) => sameWording(m.name, name)))
             : /^(?:shared|typed|taken):/.test(n.key)
               ? // Until it, or one of the two, is taken out or renamed in the form.
-                n.value.split("\n").every((name) => medicines.some((m) => sameWording(m.name, name)))
+                n.value
+                  .split("\n")
+                  .filter(Boolean)
+                  .every((name) => medicines.some((m) => sameWording(m.name, name)))
               : n.kind !== "UNDECIDED" || values.suspectedMedicines.filter((m) => m.name.trim()).length > 1),
   );
+  const changed = changedAgainstPacks(values.suspectedMedicines, state).map(({ index, name, message }): ChatNote => ({
+    key: `changed:${values.suspectedMedicines[index].id ?? index}`,
+    kind: "CONFLICT",
+    label: name,
+    value: "",
+    message,
+  }));
   const unfilled: ChatNote[] =
     state.unfilled === undefined
       ? []
@@ -273,6 +284,7 @@ export async function buildReportSummary(
         ];
   const current = [
     ...unfilled,
+    ...changed,
     ...used,
     ...general.map((n) =>
       n.key.startsWith(NO_ROOM_NOTE)

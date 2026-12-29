@@ -808,6 +808,38 @@ describe.skipIf(!hasTestDb)("the sides of one box, photographed one by one", () 
       60_000,
     );
 
+    describe("two packs of one product and one of another", () => {
+      const packs: Record<string, [name: string, batch: string, expiry: string, maker: string]> = {
+        A: ["Velpran 40", "VP20002", "2028-02", "Vega Labs"],
+        F: ["Velpran 40", "VP80008", "2032-08", "Vega Labs"],
+        B: ["Zorvix 40", "ZX30003", "2029-03", "Zeni Labs"],
+      };
+      const shown = (letters: string) =>
+        [...letters].map((letter): Photo => {
+          const [name, batchLot, expiryDate, manufacturer] = packs[letter];
+          return ["pack", { name, composition: telmisartan, batchLot, expiryDate, manufacturer }];
+        });
+      const row = (letter: string) => {
+        const [name, ...details] = packs[letter];
+        return [`${name} (${telmisartan})`, ...details].join(" | ");
+      };
+      it.each(["ABF", "AFB", "BAF", "BFA", "FAB", "FBA"])(
+        "the name comes from the pack that was chosen, not from most photos: %s",
+        async (order) => {
+          for (const letter of "ABF") {
+            const { user, id } = await start();
+            const view = await show(user, id, ...shown(order));
+            expect(view.question?.kind).toBe("pack");
+            // Until it is answered, too, the name and the batch are of one pack.
+            expect(Object.keys(packs).map(row)).toContain((await report(user, id))[0]);
+            await say(user, id, view, packs[letter][1]);
+            expect(await report(user, id), letter).toEqual([row(letter)]);
+          }
+        },
+        60_000,
+      );
+    });
+
     describe("a pack that the question about the packs did not name", () => {
       const withBatch = (medicine: Shown, batchLot: string, expiryDate: string): Photo => [
         "pack",
@@ -882,6 +914,60 @@ describe.skipIf(!hasTestDb)("the sides of one box, photographed one by one", () 
       const after = await say(user, id, view, "not velpran or zorvix");
       expect(after.question?.kind).not.toBe("suspect");
       expect((await report(user, id))[0]).toBe("Nuvix 10 (Amlodipine Tablets IP 10 mg) |  |  | ");
+    }, 60_000);
+  });
+
+  describe("one brand in two strengths, and the suspected one is chosen", () => {
+    const box = (name: string, composition: string, batchLot: string, expiryDate: string): Photo => [
+      "pack",
+      { name, composition, batchLot, expiryDate, manufacturer: "Zeni Labs" },
+    ];
+    const twenty = box("Zorvix 20", "Telmisartan Tablets IP 20 mg", "ZX90009", "2031-08");
+    const forty = box("Zorvix 40", "Telmisartan Tablets IP 40 mg", "ZX30003", "2029-03");
+    const nuvix = box("Nuvix 10", "Amlodipine Tablets IP 10 mg", "NV10001", "2028-06");
+    const velpran = box("Velpran 40", "Telmisartan Tablets IP 40 mg", "VP20002", "2028-02");
+    const is = {
+      "Zorvix 20": "Zorvix 20 (Telmisartan Tablets IP 20 mg) | ZX90009 | 2031-08 | Zeni Labs",
+      "Zorvix 40": "Zorvix 40 (Telmisartan Tablets IP 40 mg) | ZX30003 | 2029-03 | Zeni Labs",
+    };
+    const nuvixToo = "Nuvix 10 (Amlodipine Tablets IP 10 mg)";
+    const ways = [
+      ["on the first photo", [twenty, forty, nuvix]],
+      ["on the second photo", [forty, twenty, nuvix]],
+      ["on the last photo", [nuvix, forty, twenty]],
+      ["with a third pack between", [twenty, velpran, nuvix, forty]],
+    ] as [string, Photo[]][];
+
+    it.each(
+      ways.flatMap(([where, photos]) =>
+        (["Zorvix 20", "Zorvix 40"] as const).flatMap((name) =>
+          [name, name.toLowerCase(), `It was ${name}`, `${name} tablet`].map(
+            (answer) => [answer, where, name, photos] as const,
+          ),
+        ),
+      ),
+    )(
+      "%s, with Zorvix 20 %s",
+      async (answer, _, name, photos) => {
+        const { user, id } = await start();
+        const view = await show(user, id, ...photos);
+        expect(Object.keys(view.question?.options ?? {})).toEqual(expect.arrayContaining(["Zorvix 20", "Zorvix 40"]));
+        const after = await say(user, id, view, answer);
+        expect(await report(user, id)).toEqual([is[name], nuvixToo]);
+        expect(after.question?.kind).not.toBe("pair");
+        expect(after.question?.kind).not.toBe("pack");
+        // Opened again, and after the next answer, it is still that one.
+        const next = await say(user, id, await getReportChat(user, id), "not known");
+        expect(await report(user, id)).toEqual([is[name], nuvixToo]);
+        expect(next.question?.kind).not.toBe("pair");
+      },
+      60_000,
+    );
+
+    it("a strength that is on no pack is still asked about", async () => {
+      const { user, id } = await start();
+      const after = await say(user, id, await show(user, id, twenty, forty, nuvix), "Zorvix 80");
+      expect(["pair", "taken"]).toContain(after.question?.field);
     }, 60_000);
   });
 });
