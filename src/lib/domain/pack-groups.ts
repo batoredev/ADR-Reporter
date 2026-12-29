@@ -6,6 +6,7 @@ import type { CaseFormValues } from "./case-form";
 import { BRAND_NAMES, GENERIC_NAMES, PHRASES } from "./drug-names";
 import {
   bestMedicineName,
+  brandsOf,
   compareMedicines,
   correctMedicineSpelling,
   differentIngredients,
@@ -500,7 +501,13 @@ export function packsNamed<T extends Pick<MedicinePack, "product">>(packs: T[], 
   };
   const of = (name: string) => {
     const exactly = packs.filter((p) => p.product && sameWording(p.product, name));
-    return exactly.length ? exactly : packs.filter((p) => p.product && !another(p.product, name));
+    if (exactly.length) return exactly;
+    const fitting = packs.filter((p) => p.product && !another(p.product, name));
+    // "Zorvix 40 mg" is the pack that says "Zorvix 40", not the one of "Velpran 40" with the same contents. "Tab.
+    // Metformin 500" still may be the XR.
+    const its = fitting.find((p) => namesProduct(name, p.product!))?.product;
+    const mayBe = (product: string) => namesProduct(name, product) || productDifference(product, its!) === "kind";
+    return its ? fitting.filter((p) => mayBe(p.product!)) : fitting;
   };
   return (
     names
@@ -564,7 +571,8 @@ export function choosePack(
  * composition (the front of the box). Packs of different brands of one medicine ("Crocin", "Dolo") are not spellings
  * of each other: there the pack in the report decides. So it does for two packs that are two products of one medicine
  * ("Dolo 500" and "Dolo 650", "Metformin" and "Metformin XR"), but never for two photos of one pack: a strip read
- * without its "XR" is still the box that says it.
+ * without its "XR" is still the box that says it. A side that only says what is in it, "Paracetamol Tablets IP 500 mg",
+ * is no other brand than the one on the front, unless it is on a pack of its own.
  */
 export function brandOnPacks(
   readings: MedicineReading[],
@@ -572,10 +580,19 @@ export function brandOnPacks(
 ): { brand?: string; several: boolean } {
   const packs = readings.filter((r) => r.pack && r.name);
   const clear = packs.filter((r) => !r.uncertain);
-  const pool = clear.length ? clear : packs;
   const photo = (r: MedicineReading) => `${r.documentId}:${r.page}`;
   const inChosen = (r: MedicineReading) => Boolean(chosen?.photos.includes(photo(r)));
   const packed = chosen ? groupPacks(readings) : [];
+  const packsOf = (r: MedicineReading) => packed.filter((p) => p.photos.includes(photo(r)));
+  const onlyContents = (r: MedicineReading) => isRecognised(r.name!) && !brandsOf(r.name!).length;
+  /** A side without a brand, and the front that has one: of one box, as far as the photos tell. */
+  const sideOf = (r: MedicineReading, front: MedicineReading) => {
+    if (!onlyContents(r) || onlyContents(front)) return false;
+    const [side, its] = [packsOf(r), packsOf(front)];
+    return !side.length || !its.length || side.some((p) => its.includes(p));
+  };
+  const read = clear.length ? clear : packs;
+  const pool = read.filter((r) => !read.some((front) => sideOf(r, front)));
   const otherPacks = new Set(packed.flatMap((p) => p.photos).filter((shown) => !chosen!.photos.includes(shown)));
   const several =
     // Also when neither brand is on the app's list: the photos show packs of two products.
@@ -583,7 +600,14 @@ export function brandOnPacks(
     clear.some((r) =>
       clear.some((o) => {
         const [x, y] = [firstWord(r.name!), firstWord(o.name!)];
-        return x !== y && isRecognised(r.name!) && isRecognised(o.name!) && slipDistance(x, y) > 2;
+        return (
+          x !== y &&
+          isRecognised(r.name!) &&
+          isRecognised(o.name!) &&
+          slipDistance(x, y) > 2 &&
+          !sideOf(r, o) &&
+          !sideOf(o, r)
+        );
       }),
     ) ||
     clear.some(

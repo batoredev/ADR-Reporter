@@ -635,7 +635,8 @@ function amountsOf(name: string): Amount[] {
     return { written, amount: written * (times ? TIMES[times] : 1) * scale, unit: unit ?? times ?? null };
   });
 }
-const brandsOf = (name: string) =>
+/** The brands on the app's list that a name has in it; none when it only says what is in the medicine. */
+export const brandsOf = (name: string) =>
   (
     correctMedicineSpelling(name)
       .name.toLowerCase()

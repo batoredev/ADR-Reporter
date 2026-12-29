@@ -7,6 +7,7 @@ import {
   medicinesNamed,
   namesInList,
   nameTyped,
+  nameWithContents,
   onlyKind,
   packDetails,
   pressedLabel,
@@ -755,5 +756,34 @@ describe("several names typed in one answer", () => {
     "Zorvix 80 and day 3",
   ])("stays one: %s", (answer) => {
     expect(namesInList(answer)).toEqual([answer]);
+  });
+});
+
+describe("a brand typed with its contents in brackets", () => {
+  it.each([
+    ["Zorvix 40 (Telmisartan 40 mg)", "Zorvix 40 (Telmisartan 40 mg)"],
+    ["Crocin 500 (Paracetamol 500 mg)", "Crocin 500 (Paracetamol 500 mg)"],
+    ["Zorvix (telmisartan) 40 mg", "Zorvix (telmisartan) 40 mg"],
+    ["Tab Zorvix 40 (Telmisartan)", "Zorvix 40 (Telmisartan)"],
+    ["Zorvix AM (Telmisartan 40 mg + Amlodipine 5 mg)", "Zorvix AM (Telmisartan 40 mg + Amlodipine 5 mg)"],
+    ["Zorvix 500 (Paracetamol Tablets IP 500 mg)", "Zorvix 500 (Paracetamol Tablets IP 500 mg)"],
+  ])("is one name: %s", (answer, name) => {
+    expect(nameWithContents(answer)).toBe(name);
+  });
+  it.each([
+    "Zorvix 40",
+    "Zorvix 40 (stopped)",
+    "Zorvix 40 (since Monday)",
+    "Zorvix 40 (not Telmisartan)",
+    "Zorvix 40 (with Telmisartan)",
+    "Zorvix 40 (stopped Telmisartan)",
+    "Zorvix 40 (Telmisartan stopped)",
+    "Zorvix 40 (instead of Telmisartan)",
+    "Zorvix 40 (allergic to Telmisartan)",
+    "Zorvix 650 (Dolo 650)",
+    "Zorvix 40 and Nuvix 10 (Telmisartan)",
+    "(Telmisartan 40 mg)",
+  ])("is not read into: %s", (answer) => {
+    expect(nameWithContents(answer)).toBeNull();
   });
 });

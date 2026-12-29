@@ -520,6 +520,55 @@ describe("the name the packs give", () => {
       expect(brandOnPacks(readings, packs[0])).toEqual({ brand: "Metformin XR 500 mg", several: false });
     }
   });
+
+  describe("with a side that only says what is in it", () => {
+    const contents = "Paracetamol Tablets IP 500 mg";
+    const both = <T>(a: T, b: T) => [
+      [a, b],
+      [b, a],
+    ];
+    it("is the brand on the front, whichever photo came first", () => {
+      const front = shows({ name: "Calpol 500", composition: contents });
+      const back = shows({ name: contents, batch: "PK77001", expiry: "2027-08" });
+      for (const readings of both(front, back)) {
+        const packs = groupPacks(readings);
+        expect(packs).toHaveLength(1);
+        expect(brandOnPacks(readings, packs[0])).toEqual({ brand: "Calpol 500", several: false });
+      }
+    });
+    it("stays the name of a pack that has a batch of its own", () => {
+      const calpol = shows({ name: "Calpol 500", composition: contents, batch: "CL50001", expiry: "2027-08" });
+      const generic = shows({ name: contents, batch: "GN60002", expiry: "2028-01" });
+      for (const readings of both(calpol, generic)) {
+        const packs = groupPacks(readings);
+        expect(packs).toHaveLength(2);
+        const name = (batch: string) =>
+          brandOnPacks(
+            readings,
+            packs.find((p) => p.batch === batch)!,
+          ).brand;
+        expect(name("GN60002")).toBe(contents);
+        expect(name("CL50001")).toBe("Calpol 500");
+      }
+    });
+  });
+});
+
+describe("the packs of the product that was named", () => {
+  const contents = "Telmisartan Tablets IP 40 mg";
+  const packs = groupPacks([
+    shows({ name: "Velpran 40", composition: contents, batch: "VP20002" }),
+    shows({ name: "Zorvix 40", composition: contents, batch: "ZX30003" }),
+  ]);
+  it.each(["Zorvix 40", "Zorvix 40 mg", "Zorvix 40 tablets", "Zorvix 40 (Telmisartan 40 mg)"])(
+    "are not those of another brand with the same contents: %s",
+    (name) => {
+      expect(packsNamed(packs, [name]).map((p) => p.batch)).toEqual(["ZX30003"]);
+    },
+  );
+  it("are all of them for a name that does not tell the brand", () => {
+    expect(packsNamed(packs, ["Telmisartan 40 mg"])).toEqual(packs);
+  });
 });
 
 describe("names of one medicine", () => {

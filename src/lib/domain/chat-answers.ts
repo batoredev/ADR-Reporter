@@ -11,6 +11,7 @@ import {
   type DateAnchors,
 } from "./clinical-text";
 import {
+  brandsOf,
   findMedicineMentions,
   frequencyCode,
   normalizeRoute,
@@ -588,6 +589,21 @@ export function nameTyped(content: string): string | null {
   if (onlyIllness(name)) return null;
   const words = (name.match(/[a-z]{3,}/gi) ?? []).filter((word) => !KIND_ONLY.test(word));
   return words.length && (!TELLING.test(name) || words.some(isRecognised)) ? name : null;
+}
+
+/**
+ * "Zorvix 40 (Telmisartan 40 mg)", with nothing else said but its batch or course: the brand and what is in it are one
+ * name, as on the label of a pack. Null when the brackets hold something else ("Zorvix 40 (stopped)").
+ */
+export function nameWithContents(content: string): string | null {
+  const said = suspectWords(nameAndRest(content).name).replace(/[\s.]+$/, "");
+  const [, head, contents] = said.match(/^([^()]+?)\s*\(([^()]+)\)(?:\s*\d+(?:\.\d+)?\s*(?:mg|mcg|gm?|iu)?)?$/i) ?? [];
+  const brand = head && nameTyped(head)?.replace(/^(?:tab|cap|syp|inj|t|c)(?:\.\s*|\s+)/i, "");
+  if (!brand || namesInList(brand).length > 1 || !isRecognised(contents)) return null;
+  // "(not Telmisartan)" and "(Dolo 650)" are not what is in it.
+  if (NO_PART.test(contents) || nameTyped(contents) !== contents.trim() || brandsOf(contents).length) return null;
+  const name = said.slice(said.indexOf(brand));
+  return content.includes(name) ? name : null;
 }
 
 const NAME_AND_NUMBER =
