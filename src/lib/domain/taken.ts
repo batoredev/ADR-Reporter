@@ -10,28 +10,31 @@ import {
   type ChatState,
   type MedicineRole,
   type TakenChoice,
+  type WrittenIn,
 } from "./report-chat";
 
 const SUBJECT = /^(?:(?:it|that)(?:['’]?s|\s+was|\s+is)|(?:the\s+)?patient|he|she|they)\s+/i;
 const TOOK = /^(?:(?:was|were|is|are|had|has|have)\s+)?(?:took|taken|takes|taking|used|using|got|given)\s+/i;
+/** "The patient took Crocin 500" without its first words. */
+export const whatWasTaken = (text: string) => text.trim().replace(SUBJECT, "").replace(TOOK, "");
 
 /**
  * The answer to "Which one did the patient take?": one of the names offered, the first of which is the one written, or
  * all of them. The batch number on the pack of one of them names it too. Null when it does not say one of them beyond
  * doubt: "80 mg?" asks back, and "both" of three leaves open which two. So does "the prescribed one" when the one written
- * is what the reporter typed, and not what a prescription says.
+ * is what the reporter typed or a laboratory report mentions, and not what a prescription says.
  */
 export function takenSaid(
   content: string,
   names: string[],
   batches: string[][] = [],
-  source: "PRESCRIPTION" | "REPORT" = "PRESCRIPTION",
+  source: WrittenIn = "PRESCRIPTION",
 ): string | null {
   const text = content.trim().replace(/[.!]+$/, "");
   const exact = names.find((name) => name.toLowerCase() === text.toLowerCase());
   if (exact) return exact;
   if (text.includes("?")) return null;
-  const said = text.replace(SUBJECT, "").replace(TOOK, "");
+  const said = whatWasTaken(text);
   const every = /^(both|all)(?:\s+(?:of\s+(?:them|these)|(two|three|four)|medicines))?$/i.exec(said);
   if (every) {
     const count = /^both$/i.test(every[1]) ? "two" : every[2]?.toLowerCase();

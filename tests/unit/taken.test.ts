@@ -86,4 +86,13 @@ describe("the answer to “Which one did the patient take?”", () => {
   ])("for a name that the reporter typed: “%s” is %s", (said, taken) => {
     expect(takenSaid(said, TWO, BATCHES, "REPORT")).toBe(taken);
   });
+
+  it("knows a prescribed one only when one of the two is from a prescription", () => {
+    for (const said of ["the prescribed one", "as prescribed", "the one on the prescription"]) {
+      expect(takenSaid(said, TWO, BATCHES, "PRESCRIPTION")).toBe(TWO[0]);
+      expect(takenSaid(said, TWO, BATCHES, "PAPER")).toBe(null);
+    }
+    expect(takenSaid("the pack", TWO, BATCHES, "PAPER")).toBe(TWO[1]);
+    expect(takenSaid("both", TWO, BATCHES, "PAPER")).toBe(BOTH_TAKEN);
+  });
 });

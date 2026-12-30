@@ -222,12 +222,20 @@ export const ALL_TAKEN = "ALL";
 /** Names the product that was not taken, where the prescription and a pack differ and the reporter said which one was. */
 export const TAKEN_NOTE = "taken:";
 
+/** Where the name stands that a pack differs from; PAPER is one that prescribes nothing, such as a laboratory report. */
+export type WrittenIn = "PRESCRIPTION" | "REPORT" | "PAPER";
+export const SAYING: Record<WrittenIn, string> = {
+  PRESCRIPTION: "The prescription",
+  REPORT: "The report",
+  PAPER: "Another document",
+};
+
 /**
- * Two names that may be one medicine; or (with a source) the product that the prescription or the report names and a
+ * Two names that may be one medicine; or (with a source) the product that a document or the report names and a
  * pack of another one: then `taken` is the key of the one the reporter said was taken.
  */
 export interface ChatPair extends MedicinePair {
-  source?: "PRESCRIPTION" | "REPORT";
+  source?: WrittenIn;
   taken?: string;
   /** The message with that answer. An earlier one, undone or asked again since, says nothing any more. */
   takenBy?: string;
@@ -468,7 +476,7 @@ export function chatState(raw: unknown): ChatState {
             a: z.string(),
             b: z.string(),
             answer: z.enum(["SAME", "DIFFERENT"]).optional().catch(undefined),
-            source: z.enum(["PRESCRIPTION", "REPORT"]).optional().catch(undefined),
+            source: z.enum(["PRESCRIPTION", "REPORT", "PAPER"]).optional().catch(undefined),
             taken: z.string().optional().catch(undefined),
             takenBy: z.string().optional().catch(undefined),
             again: z.boolean().optional().catch(undefined),
@@ -1950,7 +1958,7 @@ function takenQuestion(state: ChatState, { pairs, offered }: TakenChoice): ChatQ
     names.map(({ name }, i) => `${i ? (i === names.length - 1 ? " and " : ", ") : ""}"${name}"`).join("");
   const [written, ...packs] = offered;
   const pair = pairs.find((p) => !state.deferred.includes(`${p}.taken`)) ?? pairs[0];
-  const from = state.pairs[pair].source === "REPORT" ? "report" : "prescription";
+  const from = SAYING[state.pairs[pair].source ?? "PRESCRIPTION"];
   // A pack of the one written was photographed too.
   const ofOthers = new Set(packs.flatMap((o) => packsOffered(state, o)).flatMap((p) => p.photos));
   const shown = state.medicines[written.key]?.packs.some((p) => p.photos.some((photo) => !ofOthers.has(photo)))
@@ -1958,7 +1966,7 @@ function takenQuestion(state: ChatState, { pairs, offered }: TakenChoice): ChatQ
     : `, the pack${packs.length > 1 ? "s" : ""} ${quoted(packs)}`;
   return {
     key: `${pair}.taken`,
-    text: `The ${from} says "${written.name}"${shown}. Which one did the patient take?`,
+    text: `${from} says "${written.name}"${shown}. Which one did the patient take?`,
     entity: "medicine",
     entityKey: pair,
     entityName: written.name,
