@@ -316,7 +316,11 @@ describe.skipIf(!hasTestDb)("which one the patient took, when the prescription a
     const PANTOPRAZOLE = "Tab. Pantoprazole 40 mg | 1 unit | 1-0-1 |  |  |  | other";
     const TAKEN = /^Calpol 500 .*\) \|  \|  \| PK77001 \| 2027-08 \| Sava \| suspected$/;
 
-    it.each(typed.filter(([brand]) => brand === "Crocin 650"))(
+    // "Calpol 650" too: the brand of the pack in another strength, which was prescribed and not taken.
+    const sameBrand = ["Calpol 650", "Tab. Calpol 650"].flatMap((said) =>
+      both.map((packFirst) => ["Calpol 650", said, packFirst] as const),
+    );
+    it.each([...typed.filter(([brand]) => brand === "Crocin 650"), ...sameBrand])(
       "is what was taken, also when the reporter names the prescribed brand after that answer: %s, said %s, pack first %s",
       async (brand, said, packFirst) => {
         const { user, id, view } = await until(brand, packFirst);
@@ -1107,19 +1111,18 @@ describe.skipIf(!hasTestDb)("which one the patient took, when the prescription a
         });
 
         it.each([
-          ["He took Crocin 500.", true],
-          ["The patient was given Crocin 500", true],
-          ["Crocin 500 twice daily", false],
-          ["The patient took Crocin 500 twice daily for fever", false],
-        ])("tells a medicine from a dose when the dose was asked for: %s", async (words, another) => {
+          "He took Crocin 500.",
+          "The patient was given Crocin 500",
+          // With a dose too: it is said of that strength, and not an answer about the one that was asked for.
+          "Crocin 500 twice daily",
+          "The patient took Crocin 500 twice daily for fever",
+        ])("tells a medicine from a dose when the dose was asked for: %s", async (words) => {
           const { user, id } = await start();
           let view = await show(user, id, PAPER("LAB_REPORT"));
           view = await say(user, id, view, "not known");
           expect(view.question?.field).toBe("details");
           view = await tell(user, id, view, words, [{ name: "Crocin 500", field: "name", value: "Crocin 500" }]);
-          expect(view.question?.field === "pair").toBe(another);
-          // Taken for its dose, both people are told about the two strengths.
-          if (!another) expect(await reviewerReads(user, id)).toMatch(/different strengths \(650, 500\)/);
+          expect(view.question?.field).toBe("pair");
         });
 
         it.each(["dose", "batchLot"] as const)("never loses what was typed for it in the form: %s", async (field) => {
@@ -1588,7 +1591,11 @@ describe.skipIf(!hasTestDb)("which one the patient took, when the prescription a
       expect((await report(user, id))[0]).toBe(TAKEN_PACK);
     });
 
-    it("keeps a dose that is not only the strength in the name", async () => {
+    // "2 tablets" of 20 mg are not 2 tablets of the 80 mg that was taken: how much is asked for again.
+    it.each([
+      [EIGHTY, ""],
+      [TWENTY, "2 tablets"],
+    ])("keeps a dose with the strength that it was said of: %s was taken", async (taken, dose) => {
       const { user, id } = await start();
       let view = await getReportChat(user, id);
       for (let i = 0; view.question?.kind !== "suspect" && i < 6; i++) view = await say(user, id, view, "Not known");
@@ -1596,9 +1603,9 @@ describe.skipIf(!hasTestDb)("which one the patient took, when the prescription a
         { name: TWENTY, field: "name", value: TWENTY },
         { name: TWENTY, field: "dose", value: "2 tablets" },
       ]);
-      await say(user, id, await show(user, id, PACK), EIGHTY);
+      await say(user, id, await show(user, id, PACK), taken);
       expect((await values(user, id)).suspectedMedicines.map((m) => [m.name, m.dose, m.batchLot])).toEqual([
-        [EIGHTY, "2 tablets", "PK77001"],
+        [taken, dose, taken === EIGHTY ? "PK77001" : ""],
       ]);
     });
 

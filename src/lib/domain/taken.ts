@@ -1,6 +1,6 @@
 import type { CaseFormValues } from "./case-form";
 import { packSaid, placeNamed } from "./chat-answers";
-import { strengthOf } from "./medicines";
+import { differenceBesidesBrand, strengthOf } from "./medicines";
 import {
   BOTH_TAKEN,
   equivalentValues,
@@ -69,11 +69,18 @@ const isEmpty = (value: unknown) =>
 const emptied = (value: unknown) =>
   typeof value === "boolean" ? false : value && typeof value === "object" ? { value: "", approx: false } : "";
 
+/** How much and how often go with the strength and the form they were said of, and the route with the form. */
+const ofAnotherProduct = (field: string, said: string, taken: string) => {
+  const reason = ["dose", "frequency", "route"].includes(field) && differenceBesidesBrand(said, taken);
+  return reason === "form" || (reason === "strength" && field !== "route");
+};
+
 /**
  * The reporter has said which product was taken. The others leave the report, and what a document gave for them goes
  * with them: the dose of the prescribed product is not that of the pack, and the batch of a pack is no other product's.
  * What the reporter said or typed is about the medicine that was taken, so it stays; only a dose that is no more than the
- * strength in the other one's name goes. `fromDocument` tells for each value with a known source whether a document gave
+ * strength in the other one's name goes, and how much and how often when the two differ in strength or form: "Crocin 500
+ * twice daily" tells nothing about a tablet of 650 mg. `fromDocument` tells for each value with a known source whether a document gave
  * it. Returns the places whose source is no longer true.
  */
 export function settleTaken(
@@ -110,6 +117,23 @@ export function settleTaken(
     offered.find((o) => o.key === taken)?.product ?? (itsPair ? state.pairs[itsPair].b : state.pairs[pairs[0]].a);
   for (const pair of pairs) Object.assign(state.pairs[pair], { answer: "DIFFERENT", taken });
 
+  // A pack that was not taken had been chosen by its batch number: the number is the reporter's answer, and still that
+  // of the pack, under whichever name it is kept.
+  const isOffered = (key: string) => offered.some((o) => o.key === key);
+  const shownOn = (f: ChatFact, its: (key: string) => boolean) =>
+    facts.some(
+      (o) => o.documentId && its(o.entityKey) && o.field === f.field && equivalentValues(f.field, o.value, f.value),
+    );
+  const ofPack = new Set(
+    facts.filter(
+      (f) =>
+        f.messageId &&
+        PACK_FIELDS.includes(f.field) &&
+        isOffered(f.entityKey) &&
+        shownOn(f, (key) => key !== taken && isOffered(key)) &&
+        !shownOn(f, (key) => key === taken),
+    ),
+  );
   for (const dropped of new Set(offered.map((o) => o.key).filter((key) => key !== taken))) {
     const its = facts.filter((f) => f.entity === "medicine" && f.entityKey === dropped);
     const from = place(dropped);
@@ -136,6 +160,12 @@ export function settleTaken(
         return strength !== null && strength !== strengthOf(name) && strengths.includes(strength);
       };
       if (its.some((f) => f.messageId && f.field === "dose" && onlyIts(f.value) && holds(f))) cleared.add("dose");
+      const itsNames = offered.filter((o) => o.key === dropped).map((o) => o.product ?? itsName);
+      // "Crocin twice daily" leaves the strength out, and holds for the one that was taken as well.
+      const itsOwn = (f: ChatFact) =>
+        itsNames.some((n) => ofAnotherProduct(f.field, n, name)) &&
+        (!f.entityName || ofAnotherProduct(f.field, f.entityName, name));
+      for (const f of its) if (f.messageId && (itsOwn(f) || ofPack.has(f)) && holds(f)) cleared.add(f.field);
       for (const field of cleared) if (field in row) row[field] = emptied(row[field]);
       row.unknownFields = row.unknownFields.filter((f) => !PACK_FIELDS.includes(f));
       for (const field of [...cleared, "name"]) gone.push(path(field));
@@ -196,6 +226,15 @@ export function settleTaken(
   const at = place(taken);
   const product = offered.find((o) => o.key === taken)?.product;
   if (at && product && !at.row.name.toLowerCase().includes(product.toLowerCase())) {
+    // Known by another name until now ("Dolo 650" of a paper): what was said of that strength is not about this one.
+    for (const f of facts) {
+      if (f.entity !== "medicine" || f.entityKey !== taken || f.onPack || !f.entityName) continue;
+      if (!(f.field in at.row) || !ofAnotherProduct(f.field, f.entityName, product)) continue;
+      if (!equivalentValues(f.field, readFactValue(values, state, f), f.value)) continue;
+      at.row[f.field] = emptied(at.row[f.field]);
+      gone.push(`${at.list}.${at.row.id}.${f.field}`);
+      state.deferred = state.deferred.filter((d) => d !== `${taken}.details` && d !== `${taken}.${f.field}`);
+    }
     at.row.name = product;
     gone.push(`${at.list}.${at.row.id}.name`);
     if (at.row.id && !state.made?.includes(at.row.id)) state.made = [...(state.made ?? []), at.row.id];
@@ -204,6 +243,14 @@ export function settleTaken(
   const row = at?.row;
   for (const f of facts) {
     const itsOwn = f.entityKey === taken;
+    if (ofPack.has(f)) {
+      if (at && itsOwn && f.field in at.row && equivalentValues(f.field, readFactValue(values, state, f), f.value)) {
+        at.row[f.field] = emptied(at.row[f.field]);
+        gone.push(`${at.list}.${at.row.id}.${f.field}`);
+      }
+      state.decisions[f.id] = "SKIPPED";
+      continue;
+    }
     if (f.entity !== "medicine" || (!itsOwn && !(f.messageId && offered.some((o) => o.key === f.entityKey)))) continue;
     if (f.field === "name" ? itsOwn : !row || !(f.field in row) || isEmpty(row[f.field])) delete state.decisions[f.id];
   }

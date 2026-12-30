@@ -20,7 +20,7 @@ import {
   slipDistance,
 } from "./medicines";
 import { isRecognised } from "./pack-groups";
-import { equivalentValues, FIELD_OPTIONS } from "./report-chat";
+import { equivalentValues, FIELD_OPTIONS, splitSentences } from "./report-chat";
 import { onlyIllness } from "./short-forms";
 
 // Not the strength of a combination ("20/5/12.5 mg").
@@ -206,6 +206,62 @@ export const medicinesNamed = (text: string) =>
       " ",
     ),
   ).filter((m) => !FORM_OR_ROUTE.test(m.name));
+
+/**
+ * Every medicine named in a sentence, in order, with its place: two strengths of one medicine are two names. `known`: the
+ * names in the report, for brands that are on no list.
+ */
+function namesWritten(sentence: string, known: string[]): { name: string; at: number; denied: boolean }[] {
+  const brands = known.flatMap(
+    (n) => n.replace(/^(?:tab|cap|syp|inj|t|c)(?:\.\s*|\s+)/i, "").match(/^[a-z][a-z-]{3,}/i) ?? [],
+  );
+  const found: { name: string; at: number; end: number }[] = [];
+  const add = (name: string, quote: string, from: number) => {
+    const at = sentence.indexOf(quote, from);
+    if (at >= 0 && !found.some((f) => at < f.end && at + quote.length > f.at))
+      found.push({ name, at, end: at + quote.length });
+  };
+  for (const { name, quote } of medicinesNamed(sentence)) add(name, quote, 0);
+  let from = 0;
+  for (const part of sentence.split(/([,;:()]|\b(?:and|then|but|not|or|plus|instead\s+of)\b)/i)) {
+    for (const { name, quote } of medicinesNamed(part)) add(name, quote, from);
+    for (const brand of brands) {
+      const at = part.toLowerCase().indexOf(brand.toLowerCase());
+      const full = at < 0 ? brand : nameInFull(part.slice(at), part.slice(at, at + brand.length));
+      if (/\d/.test(full)) add(full, full, from);
+    }
+    from += part.length;
+  }
+  const DENIAL = /(?:\b(?:not|never|no|without)|n['’]t)\s+(?:(?:take|taken|taking|given|used?|on|the|any)\s+)*$/i;
+  return found
+    .sort((a, b) => a.at - b.at)
+    .map(({ name, at }) => ({ name, at, denied: DENIAL.test(sentence.slice(0, at)) }));
+}
+/**
+ * The medicines that a detail may be said of in a message: wherever its words stand, the one named before them in the
+ * sentence or right after them, or else the only side there is. "Twice daily" is of Crocin 500 in "Crocin 500 twice daily,
+ * not Crocin 650". The likeliest first; none when the sentence names none.
+ */
+export function namedWith(message: string, quote: string, known: string[] = []): { name: string; denied: boolean }[] {
+  const words = quote.trim().toLowerCase();
+  if (!words) return [];
+  return splitSentences(message).flatMap((sentence) => {
+    const text = sentence.toLowerCase();
+    if (!text.includes(words)) return [];
+    const names = namesWritten(sentence, known);
+    const said = names.filter((n) => !n.denied);
+    const found: typeof names = [];
+    for (let at = text.indexOf(words); at >= 0; at = text.indexOf(words, at + words.length)) {
+      const after = said.find((n) => n.at > at);
+      const beside = after && /^\s*(?:(?:of|for)\s+)?$/.test(sentence.slice(at + words.length, after.at));
+      const before = said.filter((n) => n.at <= at).at(-1);
+      found.push(
+        ...[before, beside || !before ? after : undefined, said.length ? undefined : names[0]].filter((n) => !!n),
+      );
+    }
+    return found;
+  });
+}
 
 export type Detail = "dose" | "route" | "frequency" | "startDate" | "stopDate" | "indication";
 export interface DetailReading {

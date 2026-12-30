@@ -323,6 +323,8 @@ export interface ChatState {
    * only when they are the same entry twice.
    */
   made?: string[];
+  /** Facts that fill in nothing because they were said of another strength or form than the entry has by its name. */
+  setAside?: string[];
   /**
    * Set together with an answer that is recorded, and removed when the report is filled from it: the failed tries so
    * far. While it is here, the report may lack something the reporter has said.
@@ -501,6 +503,7 @@ export function chatState(raw: unknown): ChatState {
         .catch({})
         .default({}),
       made: z.array(z.string()).catch([]).default([]),
+      setAside: z.array(z.string()).optional().catch(undefined),
       claims: z
         .array(
           z.object({

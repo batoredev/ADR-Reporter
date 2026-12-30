@@ -868,8 +868,17 @@ export const differentProducts = (a: string, b: string): boolean => productDiffe
 /** What makes two names of one medicine two products, the first found in this order, or null when nothing does. */
 export function productDifference(a: string, b: string): "form" | "brand" | "kind" | "salt" | "strength" | null {
   if (formsDiffer(a, b)) return "form";
-  if (otherBrand(a, b)) return "brand";
-  if (kindsBeside(a, b).join() !== kindsBeside(b, a).join()) return "kind";
+  return otherBrand(a, b) ? "brand" : differenceBesidesBrand(a, b);
+}
+/**
+ * What makes them two products when another brand is none: "Dolo 500" and "Crocin 650" differ in strength, "Dolo 500" and
+ * "Crocin 500" in nothing.
+ */
+export function differenceBesidesBrand(a: string, b: string): "form" | "kind" | "salt" | "strength" | null {
+  if (formsDiffer(a, b)) return "form";
+  const compared = (kind: string) => !KINDS_OF_A_BRAND.has(kind) || !otherBrand(a, b);
+  const [c, d] = [kindsBeside(a, b), kindsBeside(b, a)].map((kinds) => kinds.filter(compared).join());
+  if (c !== d) return "kind";
   if (shareNone(new Set(saltsOf(a)), new Set(saltsOf(b)))) return "salt";
   return strengthDifference(a, b) ? "strength" : null;
 }
