@@ -37,13 +37,15 @@ async function photo(name: string) {
     .toBuffer();
   return new File([new Uint8Array(bytes)], `${name}-${shade}.png`, { type: "image/png" });
 }
+/** Reports with a photo that was sent and is not read yet: the next one shown is that one. */
+const waiting = new Set<string>();
 async function show(user: User, id: string, ...photos: Photo[]) {
   const { output } = await provider
     .configuredProviders({ AI_PROVIDER: "fixture" })[0]
     .generate({ task: "extract-document", system: "", prompt: "", schema: chatExtractionSchema });
   const blank = Object.fromEntries(Object.keys(output.medications[0]).map((k) => [k, none])) as Med;
   for (const [kind, ...medicines] of photos) {
-    await uploadChatBatch(user, id, randomUUID(), [await photo(kind)]);
+    if (!waiting.delete(id)) await uploadChatBatch(user, id, randomUUID(), [await photo(kind)]);
     const spy = vi.spyOn(provider, "generateWithFallback").mockResolvedValue({
       output: {
         ...output,
@@ -1026,6 +1028,255 @@ describe.skipIf(!hasTestDb)("which one the patient took, when the prescription a
           const rows = await report(user, id);
           expect(rows.filter((row) => row.endsWith("suspected"))).toEqual([taken === "Calpol 500" ? PACKED : TYPED]);
           for (const row of rows) if (!row.endsWith("suspected")) expect(row).toMatch(/^Crocin 650 /);
+        });
+
+        it.each(PAPERS.flatMap((paper) => ORDERS.map((order) => [paper, order] as const)))(
+          "never has the strength that only the paper shows as the suspected one, also when nobody answers: %s, %s",
+          async (paper, order) => {
+            const shown: Photo = [paper, { name: "Crocin 650", ...DOSE }];
+            // With the pack before the typed name, the pack was the only medicine there was.
+            const presumed = order.startsWith("P") ? PACKED : TYPED;
+            const { user, id, view } = await inOrder(order, shown);
+            for (const now of [view, await getReportChat(user, id)]) {
+              expect(now.question?.text).toBe(QUESTION);
+              expect(told(now).join(" ")).toMatch(/Check which one the patient took/);
+              // Its dose and its strength stay with it.
+              const [suspected, ...others] = await report(user, id);
+              expect(suspected).toBe(presumed);
+              for (const row of others) expect(row).toBe("Crocin 650 | 1 unit | 1-0-1 |  |  |  | other");
+            }
+            expect(await reviewerReads(user, id)).toMatch(/Check which one the patient took/);
+            const medicines = await approved(user, id);
+            expect(medicines.map((m) => m.name)).toEqual([presumed.split(" | ")[0]]);
+          },
+        );
+
+        it.each(["both", "not known"].flatMap((reply) => ["XTP", "XPT"].map((order) => [reply, order] as const)))(
+          "keeps the typed one as the presumed one after the answer %s: %s",
+          async (reply, order) => {
+            for (const paper of ["LAB_REPORT", "prescription"] as const) {
+              const { user, id, view } = await inOrder(order, PAPER(paper));
+              const now = await say(user, id, view, reply);
+              expect(isAsked(now)).toBe(false);
+              expect((await report(user, id)).filter((row) => row.endsWith("suspected"))).toEqual([TYPED]);
+            }
+          },
+        );
+
+        it.each(["both", "not known"].flatMap((reply) => ["XTP", "XPT"].map((order) => [reply, order] as const)))(
+          "says that nobody confirmed it after the answer %s: %s",
+          async (reply, order) => {
+            const { user, id, view } = await inOrder(order, PAPER("LAB_REPORT"));
+            const now = await say(user, id, view, reply);
+            expect(told(now).join(" ")).toMatch(
+              /Crocin 500 was entered as the suspected medicine, but this is not confirmed/,
+            );
+            if (reply === "not known")
+              expect(await reviewerReads(user, id)).toMatch(/It is not known which one the patient took/);
+          },
+        );
+
+        // N is "not known" to the question asked next, such as what was done with the medicine of the paper.
+        it.each(
+          PAPERS.flatMap((paper) => ["XNPT", "XNTP", "XNNPT", "XNNTP", "XNT"].map((order) => [paper, order] as const)),
+        )('counts "not known" as nothing said about the medicine of the paper: %s, %s', async (paper, order) => {
+          const { user, id } = await start();
+          let view = await getReportChat(user, id);
+          for (const step of order)
+            if (step === "X") {
+              view = await show(user, id, PAPER(paper));
+              expect(view.question?.field).toBe("actionTaken");
+            } else if (step === "P") view = await show(user, id, CALPOL);
+            else if (step === "N") view = await say(user, id, view, "not known");
+            else
+              view = await tell(user, id, view, "The patient took Crocin 500", [
+                { name: "Crocin 500", field: "name", value: "Crocin 500" },
+              ]);
+          expect(view.question?.text).toBe(
+            order === "XNT" ? 'Are "Crocin 650" and "Crocin 500" the same medicine?' : QUESTION,
+          );
+          expect((await report(user, id)).filter((row) => row.endsWith("suspected"))).toEqual([TYPED]);
+          // What is not known about the one is not said of the other.
+          expect((await values(user, id)).suspectedMedicines.map((m) => [m.actionTaken, m.unknownFields])).toEqual([
+            ["", []],
+          ]);
+          expect(await reviewerReads(user, id)).toMatch(
+            order === "XNT" ? /Crocin 650 is not in the report yet/ : /Check which one the patient took/,
+          );
+          expect((await approved(user, id)).map((m) => m.name)).toEqual(["Crocin 500"]);
+        });
+
+        it.each([
+          ["He took Crocin 500.", true],
+          ["The patient was given Crocin 500", true],
+          ["Crocin 500 twice daily", false],
+          ["The patient took Crocin 500 twice daily for fever", false],
+        ])("tells a medicine from a dose when the dose was asked for: %s", async (words, another) => {
+          const { user, id } = await start();
+          let view = await show(user, id, PAPER("LAB_REPORT"));
+          view = await say(user, id, view, "not known");
+          expect(view.question?.field).toBe("details");
+          view = await tell(user, id, view, words, [{ name: "Crocin 500", field: "name", value: "Crocin 500" }]);
+          expect(view.question?.field === "pair").toBe(another);
+          // Taken for its dose, both people are told about the two strengths.
+          if (!another) expect(await reviewerReads(user, id)).toMatch(/different strengths \(650, 500\)/);
+        });
+
+        it.each(["dose", "batchLot"] as const)("never loses what was typed for it in the form: %s", async (field) => {
+          const { user, id } = await start();
+          let view = await show(user, id, PAPER("LAB_REPORT"));
+          const before = await values(user, id);
+          const typed = { ...before.suspectedMedicines[0], [field]: "HB 123" };
+          await saveDraft(user, id, (await loadCase(user, id)).c.lockVersion, {
+            ...before,
+            suspectedMedicines: [typed],
+          });
+          view = await getReportChat(user, id);
+          view = await tell(user, id, view, "The patient took Crocin 500", [
+            { name: "Crocin 500", field: "name", value: "Crocin 500" },
+          ]);
+          view = await show(user, id, CALPOL);
+          expect(view.question?.text).toBe(QUESTION);
+          expect((await report(user, id)).filter((row) => row.includes("HB 123"))).toHaveLength(1);
+          expect((await report(user, id)).find((row) => row.includes("HB 123"))).toMatch(/^Crocin 650 /);
+        });
+
+        // Y is another medicine: on a paper of its own, or typed.
+        const MORE = ["YXTP", "XYTP", "XTYP", "XTPY", "YXPT", "XPTY", "TYXP", "PYTX"];
+        it.each(
+          ["paper", "typed"].flatMap((how) =>
+            // While a choice is open, another medicine that is typed is not taken: "Choose one of the options shown."
+            MORE.filter((order) => how === "paper" || !/T.*Y/.test(order) || order.startsWith("T")).flatMap((order) =>
+              ["Crocin 500", "Calpol 500"].map((taken) => [how, order, taken] as const),
+            ),
+          ),
+        )("offers the typed name also with another medicine in the report: %s, %s, %s", async (how, order, taken) => {
+          const { user, id } = await start();
+          let view = await getReportChat(user, id);
+          const Y = "Pantoprazole 40 mg tablet";
+          for (const step of order)
+            if (step === "P") view = await show(user, id, CALPOL);
+            else if (step === "X") view = await show(user, id, PAPER("LAB_REPORT"));
+            else if (step === "Y" && how === "paper") view = await show(user, id, ["LAB_REPORT", { name: Y }]);
+            else {
+              const name = step === "T" ? "Crocin 500" : Y;
+              const words = step === "T" ? `The patient took ${name}` : `The patient also takes ${name}`;
+              view = await tell(user, id, view, words, [{ name, field: "name", value: name }]);
+            }
+          expect(view.question?.text).toBe(QUESTION);
+          expect(Object.values(view.question!.options!).slice(0, 2)).toEqual(["Crocin 500", "Calpol 500"]);
+          for (const row of await report(user, id))
+            if (row.endsWith("suspected")) expect(row).not.toMatch(/^Crocin 650/);
+          let now = await say(user, id, view, taken);
+          expect(isAsked(now)).toBe(false);
+          if (now.question?.kind === "suspect") now = await say(user, id, now, taken);
+          const rows = await report(user, id);
+          const name = (row: string) => row.split(" | ")[0];
+          // Typed first, the other medicine was the answer to which one is suspected.
+          const suspected = rows.filter((row) => row.endsWith("suspected"));
+          if (how === "typed" && order.startsWith("Y")) expect(suspected.map(name)).toEqual([Y]);
+          else expect(suspected).toEqual([taken === "Calpol 500" ? PACKED : TYPED]);
+          expect(
+            rows
+              .map(name)
+              .filter((n) => n !== "Crocin 650")
+              .sort(),
+          ).toEqual([taken, Y].sort());
+        });
+
+        describe("and no pack was photographed", () => {
+          const SAME_QUESTION = 'Are "Crocin 650" and "Crocin 500" the same medicine?';
+          const inTurn = async (paper: Photo[0], typed = "Crocin 500") => {
+            const { user, id } = await start();
+            const view = await show(user, id, [paper, { name: "Crocin 650", ...DOSE }]);
+            const said = await tell(user, id, view, `The patient took ${typed}`, [
+              { name: typed, field: "name", value: typed },
+            ]);
+            return { user, id, view: said };
+          };
+
+          it.each(PAPERS)("has the typed one as the presumed one until it is answered: %s", async (paper) => {
+            const { user, id, view } = await inTurn(paper);
+            for (const now of [view, await getReportChat(user, id)]) {
+              expect(now.question?.text).toBe(SAME_QUESTION);
+              expect(await report(user, id)).toEqual([TYPED]);
+              expect(told(now).join(" ")).toMatch(
+                /Crocin 650 is not in the report yet\. Crocin 500 was entered as the suspected medicine, but this is not confirmed/,
+              );
+            }
+            expect(await reviewerReads(user, id)).toMatch(/Crocin 650 is not in the report yet/);
+            expect((await approved(user, id)).map((m) => m.name)).toEqual(["Crocin 500"]);
+          });
+
+          it.each(["Two different medicines", "not known"])("still asks which one is suspected: %s", async (reply) => {
+            for (const suspected of ["Crocin 500", "Crocin 650"]) {
+              const { user, id, view } = await inTurn("prescription");
+              const now = await say(user, id, view, reply);
+              expect(now.question?.kind).toBe("suspect");
+              expect(Object.values(now.question!.options!)).toEqual(
+                expect.arrayContaining(["Crocin 500", "Crocin 650"]),
+              );
+              expect(told(now).join(" ")).not.toMatch(/recognised as the same medicine/);
+              await say(user, id, now, suspected);
+              const rows = await report(user, id);
+              expect(rows.filter((row) => row.endsWith("suspected")).map((row) => row.split(" | ")[0])).toEqual([
+                suspected,
+              ]);
+              expect(rows.find((row) => row.startsWith("Crocin 650"))).toMatch(/^Crocin 650 \| 1 unit \| 1-0-1 /);
+              expect(rows.find((row) => row.startsWith("Crocin 500"))).toMatch(/^Crocin 500 \|  \|  \| /);
+            }
+          });
+
+          it.each(["Same medicine", "Two different medicines"])("can be undone: %s", async (reply) => {
+            const { user, id, view } = await inTurn("LAB_REPORT");
+            const before = await report(user, id);
+            const { undoPair, revision, lockVersion } = await say(user, id, view, reply);
+            if (!undoPair) return expect(reply).toBe("Two different medicines");
+            await undoMedicinePair(user, id, { id: undoPair.id, revision, lockVersion });
+            // Undone, the two are kept apart, and it is asked which one is suspected.
+            expect((await getReportChat(user, id)).question?.kind).toBe("suspect");
+            expect(await report(user, id)).toEqual(before);
+          });
+
+          it.each(["the pack", "another paper"])(
+            "has the typed one also when it is typed while %s is read",
+            async (what) => {
+              const { user, id } = await start();
+              const view = await show(user, id, ["LAB_REPORT", { name: "Crocin 650", ...DOSE }]);
+              await uploadChatBatch(user, id, randomUUID(), [await photo("later")]);
+              waiting.add(id);
+              await tell(user, id, view, "The patient took Crocin 500", [
+                { name: "Crocin 500", field: "name", value: "Crocin 500" },
+              ]);
+              const now = await show(user, id, what === "the pack" ? CALPOL : ["LAB_REPORT", { name: "Pantolox 40" }]);
+              expect(now.question?.text).toBe(what === "the pack" ? QUESTION : SAME_QUESTION);
+              expect((await report(user, id)).filter((row) => row.endsWith("suspected"))).toEqual([TYPED]);
+            },
+          );
+
+          it("asks nothing when the typed name has the strength of the paper", async () => {
+            const { user, id, view } = await inTurn("LAB_REPORT", "Crocin 650");
+            expect(view.question?.kind).not.toBe("pair");
+            expect(view.question?.text ?? "").not.toMatch(/same medicine|Which one did/);
+            expect(await report(user, id)).toEqual(["Crocin 650 | 1 unit | 1-0-1 |  |  |  | suspected"]);
+          });
+
+          it("has both apart when the pack comes afterwards", async () => {
+            for (const taken of ["Crocin 500", "Calpol 500"]) {
+              const { user, id } = await inTurn("LAB_REPORT");
+              const view = await show(user, id, CALPOL);
+              expect(view.question?.text).toBe(QUESTION);
+              expect(told(view).join(" ")).toMatch(/because it was typed, but this is not confirmed/);
+              expect(told(view).join(" ")).not.toMatch(/The only medicine in this report/);
+              const now = await say(user, id, view, taken);
+              expect(now.question?.kind).not.toBe("suspect");
+              expect(told(now).join(" ")).not.toMatch(/recognised as the same medicine|not confirmed/);
+              expect(await report(user, id)).toEqual([
+                taken === "Calpol 500" ? PACKED : TYPED,
+                "Crocin 650 | 1 unit | 1-0-1 |  |  |  | other",
+              ]);
+            }
+          });
         });
 
         it.each(PAPERS.flatMap((paper) => ["Crocin 500", "Calpol 500"].map((taken) => [paper, taken] as const)))(

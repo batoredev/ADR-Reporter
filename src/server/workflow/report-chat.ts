@@ -19,6 +19,7 @@ import {
   caseFieldsFromForm,
   caseFormSchema,
   emptyConcomitantProduct,
+  emptySuspectedMedicine,
   type CaseFormValues,
 } from "@/lib/domain/case-form";
 import { assessCompleteness } from "@/lib/domain/completeness";
@@ -305,6 +306,17 @@ const CORRECTING_WORDS =
 /** The medicine whose details a question asked for: a strength in the answer is then its dose. */
 const medicineAsked = (questionKey: string | null | undefined) =>
   questionKey && !/\.(?:actionTaken|taken)$/.test(questionKey) ? questionKey.split(".")[0] : undefined;
+/** "The patient took Crocin 500" and nothing more says which medicine it was, also when its dose was asked for. */
+const onlySaysTaken = (words: string, name: string) => {
+  const [before, after, ...more] = words.toLowerCase().split(name.trim().toLowerCase());
+  return (
+    !more.length &&
+    /^\s*(?:(?:the\s+)?patient|he|she|they|i)\s+(?:took|had|(?:has|had)\s+taken|(?:is|was)\s+(?:taking|given))\s+$/.test(
+      before,
+    ) &&
+    /^[\s.!]*$/.test(after ?? "-")
+  );
+};
 type Client = Prisma.TransactionClient | typeof db;
 type Answer = z.infer<typeof chatAnswerSchema>["updates"][number];
 
@@ -861,6 +873,16 @@ async function readChatContext(user: CurrentUser, caseId: string, client: Client
     if (Object.entries(state.pairs).some(([p, o]) => o.again && p.startsWith(`${base}|`) && sameWording(o.a, name)))
       return null;
     const key = joinedKey(`${base}${PRODUCT}${name.trim().toLowerCase()}`);
+    // Told apart from what a paper has, which is not in the report: the typed one is the only entry, and still another.
+    const besides = state.pairs[`${base}|${key}`];
+    if (
+      besides &&
+      besides.answer !== "SAME" &&
+      state.entities[key] &&
+      !rowsOf(base).some((row) => row.rowId !== state.entities[key].rowId) &&
+      prescribedNames.some((n) => sameWording(n, besides.a) && keyOf(n) === base)
+    )
+      return { key, of: { key: base, name: besides.a }, added: false, packed: false, brand: false };
     // While it is asked which one was taken, the typed one and the pack may both have an entry.
     const asked = Object.entries(state.pairs).some(([p, { answer }]) => !answer && p.startsWith(`${key}|`));
     // Nor does the entry of a pack of another brand count that differs from what a paper has, unless both were taken: it
@@ -902,7 +924,8 @@ async function readChatContext(user: CurrentUser, caseId: string, client: Client
     const at = naming.toLowerCase().indexOf(name.trim().toLowerCase());
     const denied = /(?:\b(?:not|never|no|without)\b|n['’]t\b)[^,;]*$/i.test(naming.slice(0, Math.max(at, 0)));
     const corrected = denied || CORRECTING_WORDS.test(words) || Boolean(correctedName(words, entry.name, true));
-    if (!added && (corrected || (about && joinedKey(about.split("#")[0]) === base))) return null;
+    const itsDose = about && joinedKey(about.split("#")[0]) === base && !onlySaysTaken(words, name);
+    if (!added && (corrected || itsDose)) return null;
     // The entry has the name of the side with only the contents, and the front was photographed since.
     const front = apart.find(
       (p) => p.brand && brandOf(p.name) && (onlyRead || !brandOf(entry.name) || besideBrand(entry.name, p.name)),
@@ -2053,10 +2076,23 @@ async function readChatContext(user: CurrentUser, caseId: string, client: Client
   // Asked only while the photo is in the report and nothing else has told which medicine it is.
   for (const [key, o] of Object.entries(state.owners))
     if (!o.answer && !unmatchedPacks.some((p) => p.key === key)) delete state.owners[key];
-  // Once it is known which of the typed one and the pack was taken, the pack is not asked about again with a paper that
-  // has another strength of the typed one.
-  const settledPacks = Object.entries(state.pairs).flatMap(([pair, { source, taken }]) =>
-    source === "REPORT" && taken ? [joinedKey(pair.split("|")[1])] : [],
+  // The typed brand has an entry of its own beside that of a paper with another strength of it: the pack is asked about
+  // with the name that was typed here too.
+  for (const p of otherProducts) {
+    const [paper, pack] = p.keys;
+    if (!p.source || p.source === "REPORT" || state.pairs[p.keys.join("|")]?.answer) continue;
+    const said = facts.filter((f) => f.entity === "medicine" && f.field === "name" && f.messageId);
+    const typed = said.findLast(
+      ({ entityKey: key, value }) =>
+        key.startsWith(paper + PRODUCT) && key !== pack && Boolean(state.entities[key]) && otherBrand(value, p.b),
+    );
+    if (!typed || said.some((f) => f.entityKey === paper)) continue;
+    Object.assign(p, { a: typed.value, keys: [typed.entityKey, pack], source: "REPORT" });
+  }
+  // Once it is known which of the typed one and the pack was taken, or that both were, the pack is not asked about again
+  // with a paper that has another strength of the typed one.
+  const settledPacks = Object.entries(state.pairs).flatMap(([pair, { source, taken, answer }]) =>
+    source === "REPORT" && (taken || answer === "DIFFERENT") ? [joinedKey(pair.split("|")[1])] : [],
   );
   const stillAsked = otherProducts.filter(
     ({ source, keys }) => !source || source === "REPORT" || !settledPacks.includes(joinedKey(keys[1])),
@@ -2542,6 +2578,74 @@ const PLACED_AS_OTHER =
   "Added as another medicine the patient was taking. Change it in the form if it is also suspected or not relevant.";
 const PRESUMED_MESSAGE =
   "The only medicine in this report, so it was recorded as the suspected medicine. Check that it is the one suspected of causing the reaction, or change it in the form.";
+/** For the medicine the reporter typed while it is asked whether that one or the pack was taken. */
+const PRESUMED_TYPED =
+  "Recorded as the suspected medicine because it was typed, but this is not confirmed. Check that the patient took it, or change it in the form.";
+/**
+ * A paper came first, so its medicine was presumed to be the suspected one. Since then the reporter typed the brand in
+ * another strength, and it is asked whether that one or the pack was taken, or whether the two are one medicine. Nobody
+ * has said that the one on the paper was taken, so the typed one is presumed instead, also when the report is sent
+ * without an answer. With a pack, that of the paper stays as another medicine with its own details; without one it waits.
+ * Returns the typed one.
+ */
+function typedOverPaper(values: CaseFormValues, state: ChatState, data: ChatContext, filledPaths: Set<string>) {
+  const presumed = state.inferredSuspect;
+  const row = values.suspectedMedicines.find((m) => m.id && m.id === state.entities[presumed ?? ""]?.rowId);
+  if (!presumed || !row || !state.made?.includes(row.id!)) return null;
+  const has = (key: string) => rowFor(values, state, { entity: "medicine", entityKey: key, entityName: "" });
+  const open = data.otherProducts.flatMap(({ a, b, keys, source }) => {
+    if (state.pairs[keys.join("|")]?.answer) return [];
+    // With the pack, or whether the typed one and that of the paper are one medicine.
+    const typed = source ? { key: keys[0], name: a } : { key: keys[1], name: b };
+    const its = source ? source === "REPORT" && !keys.includes(presumed) && !has(keys[1]) : keys[0] === presumed;
+    const said = data.facts.some((f) => f.entityKey === typed.key && f.field === "name" && f.messageId);
+    return its && said && typed.key.split("#")[0] === presumed.split("#")[0] && !has(typed.key)
+      ? [{ ...typed, withPack: Boolean(source) }]
+      : [];
+  })[0];
+  const its = data.facts.filter((f) => f.entity === "medicine" && f.entityKey === presumed);
+  const names = its.filter((f) => f.field === "name");
+  if (!open || !names.length || names.some((f) => f.messageId || f.onPack)) return null;
+  // Renamed in the form, or with something typed that has no place among the other medicines: the reporter's own entry.
+  if (state.medicines[presumed]?.edited || !names.some((f) => sameWording(f.value, row.name))) return null;
+  const path = `suspectedMedicines.${row.id}.`;
+  const typedHere = Object.entries(emptySuspectedMedicine()).flatMap(([field, empty]) => {
+    if (field === "id" || field === "name" || field === "unknownFields") return [];
+    const value = row[field as keyof typeof row];
+    // "Not known" says nothing about it.
+    if (value === "UNKNOWN" || JSON.stringify(value) === JSON.stringify(empty)) return [];
+    const inferred = state.notes.some((n) => n.key === path + field && n.kind === "INFERRED");
+    const read = filledPaths.has(path + field) && !its.some((f) => f.messageId && f.field === field);
+    return inferred || read ? [] : [field];
+  });
+  if (typedHere.some((field) => !Object.hasOwn(emptyConcomitantProduct(), field))) return null;
+  const { name } = row;
+  if (open.withPack || typedHere.length) {
+    if (!moveMedicine(values, state, presumed, name, "CONCOMITANT")) return null;
+    state.roles[presumed] = "CONCOMITANT";
+    setNote(state, {
+      key: `placed:${presumed}`,
+      kind: "INFERRED",
+      label: name,
+      value: "",
+      message: PLACED_AS_OTHER,
+    });
+  } else {
+    // Two medicines may have been taken: which one is suspected is asked, and until then that of the paper waits.
+    values.suspectedMedicines.splice(values.suspectedMedicines.indexOf(row), 1);
+    delete state.entities[presumed];
+    delete state.roles[presumed];
+    for (const f of its) delete state.decisions[f.id];
+    state.notes = state.notes.filter((n) => !n.key.startsWith(path));
+  }
+  state.notes = state.notes.filter((n) => n.key !== `placed:${presumed}` || n.kind === "INFERRED");
+  delete state.inferredSuspect;
+  return {
+    ...open,
+    instead: presumed,
+    removed: values.suspectedMedicines.includes(row) || has(presumed) ? null : path,
+  };
+}
 
 /** Characters of a long text field of the form. */
 const LONGEST_TEXT = 4000;
@@ -3082,6 +3186,15 @@ async function applyFacts(
     }
   // With one left, that one is the suspected medicine.
   if (state.undecided.length < 2) state.undecided = [];
+  const reading = data.jobs.some((j) => ["WAITING_PAGES", "QUEUED", "RUNNING"].includes(j.status));
+  // Not while a photo is being read: nothing is presumed until then.
+  const typedInstead = reading ? null : typedOverPaper(values, state, data, filledPaths);
+  // Taken out again, it is named as not in the report yet.
+  if (typedInstead?.removed)
+    await tx.fieldProvenance.deleteMany({ where: { caseId, fieldPath: { startsWith: typedInstead.removed } } });
+  if (typedInstead)
+    for (const f of facts)
+      if (f.entityKey === typedInstead.instead && !state.decisions[f.id] && !open.includes(f)) open.push(f);
   const inferred = state.inferredSuspect;
   const presumed = [...(inferred ? [inferred] : []), ...state.undecided];
   const presumedRows = presumed.map(suspectedRow);
@@ -3091,7 +3204,6 @@ async function applyFacts(
   const suspectKnown =
     values.suspectedMedicines.some((m) => m.name.trim() && !presumedRows.includes(m)) ||
     Object.entries(state.roles).some(([key, role]) => role === "SUSPECTED" && !isPresumed(key));
-  const reading = data.jobs.some((j) => ["WAITING_PAGES", "QUEUED", "RUNNING"].includes(j.status));
   // While it is open which product was taken, the other one is not entered: the prescribed one is, or the one that was
   // in the report already.
   const entered = (key: string) =>
@@ -3128,6 +3240,15 @@ async function applyFacts(
       message: PLACED_AS_OTHER,
     });
   };
+  // The pack came after the typed one had taken the place of what a paper has: that is another medicine from now on.
+  for (const { keys, source } of data.otherProducts) {
+    const paper = keys[0].split("#")[0];
+    if (source !== "REPORT" || state.pairs[keys.join("|")]?.answer || state.inferredSuspect !== keys[0]) continue;
+    if (keys.includes(paper) || state.roles[paper] || medicineRow(paper)) continue;
+    const names = facts.filter((f) => f.entity === "medicine" && f.entityKey === paper && f.field === "name");
+    if (names.length && names.every((f) => f.documentId && !f.onPack))
+      placeAsOther({ key: paper, name: names[0].value });
+  }
   // "Not known" to which medicine is suspected: each one that may have caused the reaction is entered as suspected and
   // shown for a look, so that none is lost. One taken regularly, or given for the reaction, has its place already.
   const undecided =
@@ -3157,7 +3278,7 @@ async function applyFacts(
   if (!suspectKnown && !inferred && !reading && !values.suspectedMedicines.some((m) => m.name.trim())) {
     // With a single medicine there is nothing to choose: it is the suspected one. Asking "which medicine caused
     // it?" with one answer wastes the reporter's time; the choice is shown for the final confirmation instead.
-    const unplaced = unplacedNow();
+    const unplaced = typedInstead ? [typedInstead] : unplacedNow();
     if (unplaced.length === 1) {
       const only = unplaced[0];
       state.roles[only.key] = "SUSPECTED";
@@ -3183,7 +3304,7 @@ async function applyFacts(
   // for which product was taken has a note of its own.
   const waiting = unplacedMedicines(values, state, open).filter((m) => !besideEntered(m.key));
   const presumedKey = state.inferredSuspect;
-  const presumedName = presumedKey ? suspectedRow(presumedKey)?.name : undefined;
+  const presumedName = presumedKey ? (suspectedRow(presumedKey)?.name ?? typedInstead?.name) : undefined;
   state.notes = state.notes.filter((n) => n.key !== WAITING_NOTE);
   const noteWaiting = (names: string[], presumed?: string) => {
     const [is, it] = names.length > 1 ? ["are", "them"] : ["is", "it"];
@@ -3209,6 +3330,18 @@ async function applyFacts(
       value: "",
       message: PRESUMED_MESSAGE,
     });
+  // Typed, and the one on the paper stands beside it: it is not the only medicine, and not confirmed until the answer.
+  const typedOpen = data.otherProducts.some(
+    ({ keys }) =>
+      keys[keys[0] === presumedKey ? 0 : 1] === presumedKey &&
+      presumedKey?.includes(PRODUCT) &&
+      !state.pairs[keys.join("|")]?.answer &&
+      facts.some((f) => f.entityKey === presumedKey && f.field === "name" && f.messageId) &&
+      Boolean(typedInstead || medicineRow(presumedKey.split("#")[0]) || state.roles[presumedKey.split("#")[0]]),
+  );
+  for (const n of state.notes)
+    if (n.key === `placed:${presumedKey}` && n.kind === "PRESUMED")
+      n.message = typedOpen ? PRESUMED_TYPED : PRESUMED_MESSAGE;
   for (const f of open)
     if (f.entity === "medicine" && state.roles[f.entityKey] === "SKIP" && !state.decisions[f.id])
       state.decisions[f.id] = "SKIPPED";
