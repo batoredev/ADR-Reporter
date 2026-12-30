@@ -71,6 +71,7 @@ import {
   medicineDetails,
   medicinesNamed,
   namedWith,
+  regimenDenied,
   pressedLabel,
   treatmentStated,
   writtenDate,
@@ -2049,8 +2050,7 @@ async function readChatContext(user: CurrentUser, caseId: string, client: Client
     // The product chosen as the one that was taken, while that answer stands: it is one of the medicine that was chosen.
     // Not what was typed about another one while that was asked.
     const takenPair = asked.questionKey?.endsWith(".taken") ? asked.questionKey.slice(0, -6) : "";
-    const settledBy = state.pairs[takenPair]?.takenBy;
-    const takenKey = !settledBy || settledBy === message.id ? state.pairs[takenPair]?.taken : undefined;
+    const takenKey = takenPair && settles(message, takenPair) ? state.pairs[takenPair]?.taken : undefined;
     const ageSaid = parsed.data.updates.find((u) => u.entity === "case" && u.field === "ageValue")?.value;
     const open = (message.metadata as { unclear?: UnclearStatement }).unclear;
     if (open)
@@ -4175,13 +4175,17 @@ async function applyFacts(
       ? `: check the name in the report.${left ? ` N${left.slice(1)}.` : ""}`
       : `${left ? `, so ${left}` : ""}.`;
   };
+  // Other medicines have no batch field. Their unanswered pack choice is stored only in deferred.
+  const unknownChoice = (key: string) =>
+    packNotKnown.has(key) ||
+    (state.deferred.includes(`${key}.pack`) && values.concomitantProducts.some((m) => m === medicineRow(key)));
   for (const [key, { packs, chosen }] of twoPacks)
     setNote(state, {
       key: `packs:${key}`,
       kind: "CONFLICT",
       label: medicineRow(key)!.name,
       value: "",
-      message: `The photos show ${packs.length} packs: ${packs.map(told).join("; ")}.${packNotKnown.has(key) ? ` It is not known which one the patient took${unknownPack(packs)}` : `${chosen ? ` The details of the pack with ${told(chosen)} were used.` : ""} Check which one the patient took.`}`,
+      message: `The photos show ${packs.length} packs: ${packs.map(told).join("; ")}.${unknownChoice(key) ? ` It is not known which one the patient took${unknownPack(packs)}` : `${chosen ? ` The details of the pack with ${told(chosen)} were used.` : ""} Check which one the patient took.`}`,
     });
   // One of several products in the photos was named: the others are left out of the report, and that is said. Not when
   // the reporter was asked which one the patient took: then the packs in that question were not taken.
@@ -5810,8 +5814,15 @@ async function takeAnswer(
   const entryAsked = [...data.values.suspectedMedicines, ...data.values.concomitantProducts].find(
     (m) => m.name === question?.entityName,
   ) ?? { name: question?.entityName ?? "" };
+  // A dose volunteered early belongs to the medicine being asked about. It does
+  // not answer what was done with that medicine.
+  const doseOnly =
+    question?.field === "actionTaken" &&
+    /^\s*(?:one|two|three|four|half|\d+(?:\.\d+)?)\s+(?:tablets?|capsules?)\s*\.?\s*$/i.test(body.content) &&
+    "dose" in entryAsked &&
+    !entryAsked.dose;
   const details =
-    question?.field === "details" &&
+    (question?.field === "details" || doseOnly) &&
     question.entity === "medicine" &&
     !unknown &&
     // "Dolo 650 from 22/10 for fever" is about another medicine: its details are not this one's.
@@ -5823,7 +5834,7 @@ async function takeAnswer(
           data.resolveMedicine(m.name) === data.resolveMedicine(question.entityName)),
     )
       ? medicineDetails(body.content, {
-          asked: question.fields,
+          asked: doseOnly ? ["dose"] : question.fields,
           prescribed: hintFor(data.values, data.state, data.hints, entryAsked)?.prescribed,
           anchors: data.anchorsAt(new Date()),
           reaction: data.values.reactionTerms,
@@ -6249,7 +6260,13 @@ async function takeAnswer(
         ].filter(Boolean);
         const missed = medicinesNamed(body.content).filter((m) => !inForm.some((n) => sameMedicine(n, m.name)));
         // "Crocin 500" and nothing else, which a paper has put into the report: the reporter has now said it too.
-        const saidToo = (alone ? namesInList(alone) : []).filter((name) => inForm.some((n) => data.shortFor(name, n)));
+        // An explicit statement of use counts even if the reader returned no updates.
+        // Only strip this affirmative prefix for a name already on the form.
+        const repeated = body.content.trim().match(/^(?:(?:the\s+)?patient|he|she|they|i)\s+took\s+(.+)$/i)?.[1];
+        const repeatedName = repeated && nameTyped(repeated);
+        const saidToo = (alone ? namesInList(alone) : repeatedName ? [repeatedName] : []).filter((name) =>
+          inForm.some((n) => data.shortFor(name, n)),
+        );
         for (const { name, quote } of whole ? [] : [...missed, ...saidToo.map((name) => ({ name, quote: name }))])
           if (!read.some((n) => sameMedicine(n, name)))
             updates.push({
@@ -6624,6 +6641,53 @@ async function takeAnswer(
         }
       // "Crocin 500 twice daily, not Crocin 650", when Crocin 650 was asked about: a detail stays with the strength that it
       // was said of, whoever read it. Where that one has no place it is not recorded, and the reporter is told.
+      // The general prescription reader keeps the first mention of a brand. Two separately
+      // scheduled strengths each need their own name and frequency.
+      if (
+        question?.field === "details" &&
+        !correction &&
+        /[,;]|\b(?:then|and)\b/i.test(body.content) &&
+        !deniedIn(body.content, () => true)
+      ) {
+        const schedules = body.content
+          .split(/[,;]|\b(?:then|and)\b/i)
+          .flatMap((part) => prescriptionDetails(part))
+          .filter((line) => line.frequency && /\d/.test(line.name));
+        const separate = schedules.filter((line) =>
+          schedules.some((other) => sameMedicine(line.name, other.name) && saysAnother(line.name, other.name)),
+        );
+        for (const { name, frequency } of separate) {
+          if (!frequency) continue;
+          for (const [field, value] of [
+            ["name", name],
+            ["frequency", frequency],
+          ] as const) {
+            if (!quoteFound(body.content, value)) continue;
+            if (
+              updates.some(
+                (u) =>
+                  u.entity === "medicine" && u.field === field && sameWording(u.entityName, name) && u.value === value,
+              )
+            )
+              continue;
+            updates.push({
+              entity: "medicine",
+              entityName: name,
+              field,
+              value,
+              sourceText: value,
+              approximate: false,
+              uncertain: false,
+            });
+          }
+        }
+      }
+      updates = updates.filter((u) => {
+        if (u.entity !== "medicine" || !["dose", "frequency", "route"].includes(u.field)) return true;
+        if (!regimenDenied(body.content, u.sourceText, u.value)) return true;
+        askBack.push("I left out the detail you ruled out. What dose and schedule did the patient follow, if known?");
+        return false;
+      });
       const placed = new Map<string, string>();
       if (!correction)
         updates = updates.filter((u) => {
@@ -6673,6 +6737,53 @@ async function takeAnswer(
             const given = u.value === noneAnswer("reactionManagement", "none") ? "no other treatment given" : u.value;
             u.value = `${stopped}; ${given.replace(/\.$/, "")}.`;
           }
+      // A single denial of use is not a change of strength, even if the paper names the same brand.
+      const statement = body.content.trim().replace(/[.!]+$/, "");
+      const deniedProduct = statement.match(
+        /^([^,;.!?]+?)\s+(?:was\s+)?(?:prescribed\s+but\s+)?(?:not|never)\s+(?:taken|given|used|administered)$/i,
+      )?.[1];
+      if (deniedProduct && nameTyped(deniedProduct) && (question?.field === "details" || question?.field === "name")) {
+        updates = updates.filter((u) => u.entity !== "medicine");
+        roles = [];
+        askBack.push("I left the medicines unchanged. Which medicine and strength did the patient actually take?");
+      }
+      // A reply naming treatment for the reaction does not identify the suspected cause.
+      const namedHere = updates.filter((u) => u.entity === "medicine" && u.field === "name");
+      const purpose = statement
+        .match(/\b(?:for|to relieve|to treat)\s+(?:(?:the|this|a|his|her|their)\s+)?([a-z-]+)$/i)?.[1]
+        ?.toLowerCase();
+      if (
+        question?.field === "name" &&
+        purpose &&
+        namedHere.length === 1 &&
+        !/[,;!?]|\.\s|\b(?:and|but|after|suspect\w*|caused?)\b/i.test(statement) &&
+        treatmentStated(
+          statement,
+          (part) => namesMedicine(part, namedHere[0].entityName),
+          data.values.reactionTerms,
+          true,
+        )
+      ) {
+        const sameSymptom =
+          purpose === "reaction" ||
+          data.values.reactionTerms
+            .toLowerCase()
+            .split(/[^a-z-]+/)
+            .includes(purpose);
+        if (
+          sameSymptom &&
+          /\b(?:took|given|gave|received|used|administered|applied)\b/i.test(statement) &&
+          !deniedIn(statement, () => true)
+        ) {
+          roles = [{ entityName: namedHere[0].entityName, role: "TREATMENT", sourceText: body.content }];
+        } else {
+          updates = updates.filter((u) => u.entity !== "medicine");
+          roles = [];
+          askBack.push(
+            "I could not tell if this medicine was for the reaction or was suspected of causing it. Please clarify.",
+          );
+        }
+      }
       roles = roles.filter((r) => r.entityName.trim() && quoteFound(body.content, r.sourceText));
     }
     // A product on the packs of a medicine, chosen as the suspected one, says which pack was taken too. Both of them

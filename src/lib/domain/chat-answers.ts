@@ -263,6 +263,33 @@ export function namedWith(message: string, quote: string, known: string[] = []):
   });
 }
 
+// Match a complete contraction. The final letters of "patient took" are not a denial.
+const contractions = /\b(?:did|does|do|was|were|is|are|has|have|had|could|would|should|ca|wo)n['\u2019]?t\b/gi;
+
+/**
+ * A dose or frequency can be read correctly as text and still be explicitly denied.
+ * Check the clause containing the actual words, including short replies with no name.
+ * A different, affirmative occurrence of the same detail is still usable.
+ */
+export function regimenDenied(message: string, sourceText: string, value: string): boolean {
+  const lower = message.toLowerCase();
+  const literal = value.trim().toLowerCase();
+  const quote = sourceText.trim().toLowerCase();
+  const words = literal && lower.includes(literal) ? literal : quote;
+  if (!words) return false;
+  const deniedUse =
+    /\b(?:not|never)\s+(?:(?:been|actually|ever)\s+)*(?:take|took|taken|taking|given|give|use|used|receive|received|administered|started)\b/i;
+  const clauses = splitSentences(lower).flatMap((sentence) => sentence.split(/[,;]|\b(?:but|instead|then|and)\b/i));
+  const matches = clauses.filter((part) => part.includes(words));
+  return (
+    matches.length > 0 &&
+    matches.every((part) => {
+      const before = part.slice(0, part.indexOf(words)).replace(contractions, "not");
+      return deniedUse.test(part.replace(contractions, "not")) || /\b(?:not|never|no|without)\s*$/i.test(before);
+    })
+  );
+}
+
 export type Detail = "dose" | "route" | "frequency" | "startDate" | "stopDate" | "indication";
 export interface DetailReading {
   found: Partial<Record<Detail, { value: string; quote: string; approximate?: boolean }>>;
@@ -427,7 +454,7 @@ export function treatmentStated(message: string, names: (part: string) => boolea
         sentence
           .split(/,\s*|\s+and\s+/i)
           .filter(names)
-          .every((part) => NOT_GIVEN.test(part))
+          .every((part) => NOT_GIVEN.test(part.replace(contractions, "not")))
       )
         return false;
       if (forReaction.test(sentence)) return true;
@@ -1043,4 +1070,4 @@ export const deniedIn = (content: string, names: (part: string) => boolean) =>
 
 // "Was not given", "no cetirizine given", "refused": it treated nothing.
 const NOT_GIVEN =
-  /(?:\b(?:not|never)|n['’]?t)\s+(?:(?:yet|been)\s+)*(?:given|gave|give|taken|took|take|administered|started|used|received|required|needed|applied)\b|\bno\s+(?:\w+\s+){1,2}(?:given|taken|used|started)\b|\b(?:refused|declined)\b/i;
+  /\b(?:not|never)\s+(?:(?:yet|been)\s+)*(?:given|gave|give|taken|took|take|administered|started|used|received|required|needed|applied)\b|\bno\s+(?:\w+\s+){1,2}(?:given|taken|used|started)\b|\b(?:refused|declined)\b/i;

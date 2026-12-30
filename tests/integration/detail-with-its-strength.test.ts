@@ -133,6 +133,132 @@ describe.skipIf(!hasTestDb)("how much and how often stay with the strength they 
     expect(view.question).toMatchObject({ field: "details", entityName: "Crocin 650" });
     return { user, id, view };
   };
+  it.each([
+    "The patient took Crocin 500 for rash",
+    "She was given Crocin 500 for the rash.",
+    "I took Crocin 500 to relieve the rash",
+  ])("does not infer a suspect from treatment alone: %s", async (text) => {
+    const { user, id } = await start();
+    const view = await getReportChat(user, id);
+    const after = await tell(user, id, view, text, [["Crocin 500", "name", "Crocin 500"]]);
+    expect(after.question?.field).toBe("name");
+    await getReportChat(user, id);
+    const saved = await values(user, id);
+    expect(saved.suspectedMedicines.filter((m) => m.name)).toHaveLength(0);
+    expect(saved.concomitantProducts).toContainEqual(
+      expect.objectContaining({ name: "Crocin 500", usedToTreatReaction: true }),
+    );
+  });
+
+  it("asks before assuming that a different symptom was the reported reaction", async () => {
+    const { user, id } = await start();
+    const after = await tell(user, id, await getReportChat(user, id), "I took Crocin 500 to relieve the itching", [
+      ["Crocin 500", "name", "Crocin 500"],
+    ]);
+    expect(after.question?.field).toBe("name");
+    expect(await report(user, id)).toEqual([]);
+  });
+
+  it.each([
+    "Crocin 500 was prescribed but never taken.",
+    "Crocin 500 was not taken.",
+    "The patient did not take Crocin 500.",
+    "The patient didn't take Crocin 500",
+    "No Crocin 500 was given",
+  ])("does not promote a denied strength offered at the details question: %s", async (text) => {
+    const { user, id, view } = await askedAbout650("prescription");
+    await tell(user, id, view, text, [["Crocin 500", "name", "Crocin 500"]]);
+    await getReportChat(user, id);
+    expect(await report(user, id)).toEqual(["Crocin 650 |  | "]);
+  });
+
+  describe.each(PAPERS)("a denied schedule on the same product (%s)", (paper) => {
+    it.each([
+      "I did not take Crocin 650 twice daily",
+      "He never took Crocin 650 twice daily",
+      "The patient didn't take Crocin 650 twice daily",
+      "The patient didnt take Crocin 650 twice daily",
+      "The patient wasn\u2019t given Crocin 650 twice daily",
+      "She was not given Crocin 650 twice daily",
+      "Crocin 650 was never taken twice daily",
+      "Crocin 650, not twice daily",
+      "Not twice daily",
+    ])("does not save a denied frequency, even if the reader returned it: %s", async (text) => {
+      const { user, id, view } = await askedAbout650(paper);
+      const after = await tell(user, id, view, text, [["Crocin 650", "frequency", "twice daily"]]);
+      expect(after.messages.at(-1)?.content).not.toContain("frequency twice daily");
+      await getReportChat(user, id);
+      expect(await report(user, id)).toEqual(["Crocin 650 |  | "]);
+    });
+
+    it("keeps an affirmative frequency when a different one is denied", async () => {
+      const { user, id, view } = await askedAbout650(paper);
+      await tell(user, id, view, "Crocin 650 once daily, not twice daily", [["Crocin 650", "frequency", "once daily"]]);
+      expect(await report(user, id)).toEqual(["Crocin 650 |  | once daily"]);
+    });
+
+    it("does not turn the denied schedule into a dose when extraction is empty", async () => {
+      const { user, id, view } = await askedAbout650(paper);
+      await tell(user, id, view, "He did not take Crocin 650 one tablet twice daily", []);
+      expect(await report(user, id)).toEqual(["Crocin 650 |  | "]);
+    });
+  });
+
+  it.each(["Crocin 650 once daily, then Crocin 500 twice daily", "Crocin 500 twice daily and Crocin 650 once daily"])(
+    "keeps both schedules even if the reader misses the second strength: %s",
+    async (text) => {
+      const { user, id, view } = await askedAbout650("prescription");
+      let next = await tell(user, id, view, text, []);
+      if (next.question?.kind === "pair") next = await say(user, id, next, "DIFFERENT");
+      if (next.question?.kind === "suspect") await say(user, id, next, "Crocin 500");
+      await getReportChat(user, id);
+      expect((await report(user, id)).sort()).toEqual(["Crocin 500 |  | twice daily", "Crocin 650 |  | once daily"]);
+    },
+  );
+
+  it.each(["One tablet", "2 tablets", "One capsule"])(
+    "keeps an early dose without guessing an action: %s",
+    async (text) => {
+      const { user, id } = await start();
+      const view = await show(user, id, ["prescription", { name: "Crocin 650" }]);
+      expect(view.question?.field).toBe("actionTaken");
+      const after = await tell(user, id, view, text, []);
+      expect(after.question?.field).toBe("actionTaken");
+      await getReportChat(user, id);
+      expect(await report(user, id)).toEqual(["Crocin 650 | " + text + " | "]);
+    },
+  );
+
+  it.each(["The patient took Crocin 500", "She took Crocin 500."])(
+    "honours an explicit typed brand even when the reader returns nothing: %s",
+    async (text) => {
+      const { user, id } = await start();
+      const view = await show(user, id, ["prescription", { name: "Crocin 500" }]);
+      await tell(user, id, view, text, []);
+      const after = await show(user, id, ["pack", { name: "Calpol 500", batchLot: "PK77001" }]);
+      expect(after.question?.field).toBe("taken");
+      expect((await getReportChat(user, id)).question?.field).toBe("taken");
+    },
+  );
+
+  it("shows the unknown pack of another medicine to both people after reload", async () => {
+    const { user, id } = await start();
+    await say(user, id, await getReportChat(user, id), "Zorvix 80 and Nuvix 10");
+    const view = await show(
+      user,
+      id,
+      ["pack", { name: "Nuvix 10", composition: "Amlodipine Tablets IP 10 mg", batchLot: "NV10001" }],
+      ["pack", { name: "Cardomir 40", composition: "Telmisartan Tablets IP 40 mg", batchLot: "CM40004" }],
+      ["pack", { name: "Velpran 40", composition: "Telmisartan Tablets IP 40 mg", batchLot: "VP20002" }],
+    );
+    expect(view.question?.kind).toBe("pack");
+    await say(user, id, view, "not known");
+    const after = await getReportChat(user, id);
+    for (const notes of [after.summary.attention.map((n) => n.message), await reviewerReads(user, id)]) {
+      expect(notes.join(" ")).toContain("It is not known which one the patient took");
+      expect(notes.join(" ")).not.toContain("were used.");
+    }
+  });
   const READ: [string, (often: string) => [string, string, string][]][] = [
     ["nothing", () => []],
     ["only how often, without a name", (often) => [["", "frequency", often]]],

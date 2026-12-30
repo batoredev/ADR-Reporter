@@ -281,6 +281,14 @@ describe.skipIf(!hasTestDb)("a pack, after only one of the two was taken", () =>
     expect(suspectedMedicines).toHaveLength(1);
     expect(suspectedMedicines[0]).toMatchObject({ name: expect.stringMatching(/^Dolo 500/), batchLot: "DLO555" });
     expect(suspectedMedicines[0].name).not.toContain("650");
+    // A report saved before takenBy was stored uses the last actual answer, not the interruption.
+    const { state } = await db.reportChat.findUniqueOrThrow({ where: { caseId: id } });
+    const saved = state as { pairs: Record<string, { takenBy?: string }> };
+    for (const pair of Object.values(saved.pairs)) delete pair.takenBy;
+    await db.reportChat.update({ where: { caseId: id }, data: { state: saved } });
+    const reopened = await getReportChat(user, id);
+    expect(reopened.values.suspectedMedicines[0].name).toBe(suspectedMedicines[0].name);
+    expect(reopened.values.suspectedMedicines[0].batchLot).toBe("DLO555");
     // What was typed last is not passed over.
     expect(`${after.question?.text} ${told(after).join(" ")}`).toContain("Calpol 650");
   });
