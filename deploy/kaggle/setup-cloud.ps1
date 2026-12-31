@@ -1,10 +1,11 @@
 # Sets up everything for the cloud test that a script can do, in two parts, on the laptop, in PowerShell:
 #   powershell -ExecutionPolicy Bypass -File deploy\kaggle\setup-cloud.ps1
 # 1. The front door: a free Cloudflare Worker (workers.dev) with one address that never changes. Done once.
-# 2. Supabase: the new table, the settings and the current API, pointed at the front door. Only after the backup
-#    has said BACKUP CHECKED. It can be run again at any time; it changes nothing that is already right.
+# 2. Supabase: the settings and the current API, pointed at the front door. Only after the backup has said BACKUP
+#    CHECKED. It can be run again at any time; it changes nothing that is already right. The database needs no change
+#    for this version (009 is already in place); -WithSql opens the SQL editor with 009 for a project that lacks it.
 # It asks for the access key once and never shows, prints or saves it. Sign-ins open in the browser.
-param([switch]$SkipFrontDoor, [switch]$SkipSupabase)
+param([switch]$SkipFrontDoor, [switch]$SkipSupabase, [switch]$WithSql)
 $ErrorActionPreference = "Stop"
 $root = Resolve-Path "$PSScriptRoot\..\.."
 Set-Location $root
@@ -16,9 +17,10 @@ $branch = (git rev-parse --abbrev-ref HEAD).Trim()
 function Step($text) { Write-Host "`n== $text" -ForegroundColor Cyan }
 function Check($ok, $text) { if (-not $ok) { Write-Host "STOPPED: $text" -ForegroundColor Red; exit 1 } }
 
-$secure = Read-Host "Paste your access key (Kaggle secret MODEL_SERVER_TOKEN), or just press Enter to make a new one" -AsSecureString
+Write-Host "Use the key that is already in Supabase as OLLAMA_API_KEY and in Kaggle as MODEL_SERVER_TOKEN."
+$secure = Read-Host "Paste that access key and press Enter (type new only if you have none yet)" -AsSecureString
 $key = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure))
-if (-not $key) {
+if ($key -eq "new") {
   $b = New-Object byte[] 32
   [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
   $key = -join ($b | ForEach-Object { $_.ToString("x2") })
@@ -65,9 +67,11 @@ if (-not $SkipSupabase) {
   npx --yes $supabase projects list *> $null
   if ($LASTEXITCODE -ne 0) { npx --yes $supabase login; Check ($LASTEXITCODE -eq 0) "Supabase sign-in did not finish." }
 
-  Get-Content "supabase\migrations\009_learning_examples.sql" -Raw | Set-Clipboard
-  Start-Process "https://supabase.com/dashboard/project/$ref/sql/new"
-  Read-Host "The new table's SQL is on the clipboard. Paste it in the SQL editor that just opened, press Run, then press Enter here (it skips itself if it ran before)"
+  if ($WithSql) {
+    Get-Content "supabase\migrations\009_learning_examples.sql" -Raw | Set-Clipboard
+    Start-Process "https://supabase.com/dashboard/project/$ref/sql/new"
+    Read-Host "The new table's SQL is on the clipboard. Paste it in the SQL editor that just opened, press Run, then press Enter here (it skips itself if it ran before)"
+  }
 
   npx --yes $supabase secrets set --project-ref $ref `
     "DEMO_MODE=true" "AI_PROVIDER=ollama" "LEARN_FROM_REPORTS=off" `

@@ -17,16 +17,17 @@ phone or laptop -> website (Cloudflare) -> API (Supabase) -> tunnel with access 
 ## Your steps (short)
 
 Everything else is done by `deploy\kaggle\setup-cloud.ps1` and the notebook. Keys and passwords stay with you: the
-script asks for them in the window and never shows or saves them.
+script asks for them in the window and never shows or saves them. The branch to use is `claude/kaggle-pdf-checker`:
+it holds the reviewed app (0cb5ef8) and the cloud files.
 
 1. **Kaggle:** in Settings, verify your phone number.
 2. **Kaggle:** Datasets > New Dataset, upload `Desktop\ADR-Kaggle\adr-reader-models.zip`, name it
    `adr-reader-models`, keep it Private.
-3. **Laptop:** run the Supabase backup and wait for `BACKUP CHECKED` (part B).
-4. **Laptop:** run `powershell -ExecutionPolicy Bypass -File deploy\kaggle\setup-cloud.ps1`. Press Enter for a new
-   access key, save it in your password manager and add it in Kaggle as the secret `MODEL_SERVER_TOKEN` when it asks.
-   Sign in to Cloudflare and Supabase when the browser opens, and paste and run the SQL when it asks. At the end the
-   notebook cell is on the clipboard.
+3. **Laptop:** `git fetch`, `git checkout claude/kaggle-pdf-checker`, `git pull`, then run the Supabase backup again
+   (part B) and wait for `BACKUP CHECKED`: a new API version goes online in step 4.
+4. **Laptop:** run `powershell -ExecutionPolicy Bypass -File deploy\kaggle\setup-cloud.ps1`. Paste the access key
+   that is already in Supabase (`OLLAMA_API_KEY`) when it asks; Kaggle's secret `MODEL_SERVER_TOKEN` must be the same
+   key. Sign in to Cloudflare and Supabase when the browser opens. At the end the notebook cell is on the clipboard.
 5. **Kaggle:** Code > New Notebook: GPU T4 x2, Internet On, Add Input > `adr-reader-models`, tick the secret
    `MODEL_SERVER_TOKEN`, paste the cell, then Save Version > Save & Run All. Stop it in Kaggle after each test.
 
@@ -154,8 +155,9 @@ npx supabase@2.106.0 functions download api --project-ref keoojymdmpnrwlmngaro -
 
 ## D. GitHub and the website
 
-Cloudflare builds every pushed branch by itself. The test version of branch `claude/pack-prescription-death-checks` is at
-<https://claude-pack-prescription-dea.adr-reporter.pages.dev>. The main address keeps the older version until the branch
+Cloudflare builds every pushed branch by itself. The test version of branch `claude/kaggle-pdf-checker` is at
+<https://claude-kaggle-pdf-checker.adr-reporter.pages.dev> (the reviewed app plus the cloud files; branch
+`claude/pack-prescription-death-checks` is at <https://claude-pack-prescription-dea.adr-reporter.pages.dev>). The main address keeps the older version until the branch
 is merged, and the older website does not fit the new API, so use only the test address after part C.
 
 ## E. Test
