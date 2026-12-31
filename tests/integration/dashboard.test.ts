@@ -42,9 +42,14 @@ describe.skipIf(!hasTestDb)("dashboard visibility (seeded test database)", () =>
 
   it("filters by status and search text", async () => {
     const hod = await userFor("hod@demo.test");
-    const returned = (await getDashboard(hod, { sort: "activity", status: "RETURNED" })).recent;
+    const { recent: returned, matching } = await getDashboard(hod, { sort: "activity", status: "RETURNED" });
     expect(returned.every((c) => c.status === "RETURNED")).toBe(true);
-    expect(returned.map((c) => c.caseNumber)).toContain("ADR-004");
+    // The list is cut short: how many there are is said beside it.
+    const all = { AND: [visibleCasesWhere(hod), { status: "RETURNED" as const }] };
+    expect(matching).toBe(await db.adrCase.count({ where: all }));
+    const found = await getDashboard(hod, { sort: "activity", status: "RETURNED", q: "ADR-004" });
+    expect(found.recent.map((c) => c.caseNumber)).toEqual(["ADR-004"]);
+    expect(found.matching).toBe(1);
     // Ciprofloxacin appears only in the seeded data, so the result cannot be crowded out by test cases.
     const cipro = (await getDashboard(hod, { sort: "activity", q: "ciproflox" })).recent;
     expect(cipro.map((c) => c.caseNumber)).toEqual(["ADR-004"]);

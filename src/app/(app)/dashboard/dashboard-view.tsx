@@ -55,6 +55,9 @@ function Metric({ label, value, tone }: { label: string; value: number; tone?: "
   );
 }
 
+/** The list on this page is a short one: how many more there are is said below it. */
+const SHOWN = 8;
+
 export function DashboardView() {
   const user = useUser();
   const params = useSearchParams();
@@ -68,7 +71,7 @@ export function DashboardView() {
 
   return (
     <Loaded state={state}>
-      {({ metrics, recent }) => (
+      {({ metrics, recent, matching }) => (
         <div className="mx-auto max-w-6xl space-y-6">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
@@ -275,7 +278,7 @@ export function DashboardView() {
                       </TableCell>
                     </TableRow>
                   ) : (
-                    recent.slice(0, 8).map((c) => {
+                    recent.slice(0, SHOWN).map((c) => {
                       const medicine = c.suspectedMedicines[0]?.name;
                       return (
                         <TableRow key={c.id}>
@@ -334,6 +337,12 @@ export function DashboardView() {
                 </TableBody>
               </Table>
             </div>
+            {matching > SHOWN ? (
+              <p className="text-[13px] text-muted-foreground">
+                Showing {SHOWN} of {matching} cases. Search for a case number, initials or a medicine to find another
+                one.
+              </p>
+            ) : null}
             <Link
               href={canReview(user) ? "/review" : "/my-reports"}
               className="inline-flex min-h-10 items-center text-sm font-medium text-primary hover:underline"

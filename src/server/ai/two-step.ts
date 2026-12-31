@@ -48,7 +48,12 @@ Copy handwriting as best you can; copy numbers, dates and abbreviations exactly.
 export const CHECK_PROMPT = `Copy out every line of English text visible in this photo, one line per line, in reading order.
 Write exactly what is printed or handwritten; if a word cannot be read, leave it out. Do not add anything.`;
 
-const wordsOf = (text: string) => text.toLowerCase().match(/[a-z0-9]+(?:[./-][a-z0-9]+)*/g) ?? [];
+/** "S.R." and "X. R" are SR and XR, however they are printed; "M.R.P." is a price. */
+const releaseWritten = (name: string) => name.replace(/(?<![A-Za-z.])([SXECM])\.\s?R\b\.?(?!\.?[A-Za-z])/g, "$1R");
+const wordsOf = (text: string) =>
+  releaseWritten(text)
+    .toLowerCase()
+    .match(/[a-z0-9]+(?:[./-][a-z0-9]+)*/g) ?? [];
 /** Share of a text's words that the other reading also has (order and line breaks do not matter). */
 export function sharedWords(text: string, other: string): number {
   const seen = new Set(wordsOf(other));
@@ -220,7 +225,9 @@ export function compositionPrinted(composition: string, views: TextViews): boole
 }
 /** A listed brand written in a text ("MEFTAL-P"), as written, or null. */
 function brandIn(text: string): string | null {
-  return text.match(/[A-Za-z][A-Za-z-]+/g)?.find((w) => Object.hasOwn(BRAND_NAMES, w.toLowerCase())) ?? null;
+  // Without the hyphen of a strength joined on: "Telma-40" is Telma.
+  const words = text.match(/[A-Za-z][A-Za-z-]+/g)?.map((w) => w.replace(/-+$/, ""));
+  return words?.find((w) => Object.hasOwn(BRAND_NAMES, w.toLowerCase())) ?? null;
 }
 
 const PACK_MARKS =
@@ -244,10 +251,16 @@ const DOSAGE_FORM =
 // Checked word by word with a simple anchored pattern, so no line from a photo can make the check slow.
 const STRENGTH_WORD =
   /^(?:\d+(?:\.\d+)?(?:mg|mcg|g|gm|ml|iu|%)?|mg|mcg|g|gm|ml|iu|%|sr|xr|er|cr|ls|cv|ds|mr|od|forte|plus)$/i;
-function isStrengthTail(tail: string): boolean {
-  if (tail.length > 40 || !/\d/.test(tail)) return false;
-  const words = tail.split(/[\s-]+/).filter(Boolean);
-  return words.length > 0 && words.every((w) => STRENGTH_WORD.test(w));
+const VARIANT_WORD = /^(?:sr|xr|er|cr|ls|cv|ds|mr|od|forte|plus)$/i;
+/** `numbered`: the name before it has its strength already, so a variant may follow alone ("Telma-40" + "S.R."). */
+function isStrengthTail(tail: string, numbered = false): boolean {
+  if (tail.length > 40) return false;
+  const words = tail
+    .split(/[\s-]+/)
+    .filter(Boolean)
+    .map((w) => (/\d/.test(w) ? w : w.replace(/\./g, "")));
+  const allowed = /\d/.test(tail) ? STRENGTH_WORD : numbered ? VARIANT_WORD : null;
+  return !!allowed && words.length > 0 && words.every((w) => allowed.test(w));
 }
 const MAKER =
   /\b(?:manufactured\s+(?:in\s+india\s+)?by|mfd\.?\s*by|mfg\.?\s*by|made\s+in\s+india\s+by)\b\s*:?\s*(.*)$/i;
@@ -382,15 +395,52 @@ function withStrengths(composition: string, lines: string[]): string {
 const NOT_BRAND_WORD =
   /\b(?:for|of|in|the|with|and|use|only|oral|administration|tablets?|capsules?|drops|sachets?|film|coated|prescription|medicine|keep|store|each|contains|cream|gel|syrup|ointment|solution|spray|injection|powder|inhaler|repetabs|treatment|external|topical|weight|package)\b/i;
 const PACKAGING_START =
-  /^(?:excipients?|composition|each\b|contains|eq\.|eq\b|equiv|schedule|mfg|mfd|batch|b\.\s*no|lot\b|store|keep|dosage|colou?r|approved|exp|use before|m\.?r\.?p|(?:retail\s+)?price\b)/i;
+  /^(?:excipients?|composition|each\b|contains|eq\.|eq\b|equiv|schedule|mfg|mfd|batch|b\.\s*no|lot\b|store|keep|dosage|colou?r|approved|exp|use before|man\.?\s*:?\s*\d{2}\b|gtin\b|m\.?r\.?p|(?:retail\s+)?price\b)/i;
 /** What the tablet looks like, printed beside its picture: "Sustained-Release White Day Tablet". */
 const APPEARANCE =
   /^(?:(?:round|oval|oblong|scored|coated|film|sustained|extended|slow|release|white|yellow|orange|pink|red|blue|green|brown|day|night)[\s-]+)+(?:tablets?|caplets?|capsules?)$/i;
+/** The heading of what a tablet holds beside the medicine: "Excipients q.s.", "Approved colours used in ...". */
+const FILLER_LABEL =
+  /\b(?:(?:approved|permitted)\s+)?(?:excipients?|other\s+ingredients|colou?rs?|colou?ring\s+agents?)\b/i;
+/** Colours of tablets and capsule shells; known without a heading. Not titanium dioxide: sun creams are made of it. */
+const COLOURS =
+  /\b(?:FCF|sunset\s+yellow|quinoline\s+yellow|brilliant\s+blue|tartrazine|erythrosine|ponceau|carmoisine|allura\s+red|indigo\s+carmine|(?:red|yellow|black|brown)\s+(?:iron|ferric)\s+oxide|(?:iron|ferric)\s+oxide\s+(?:red|yellow|black|brown))\b/i;
+const COLOUR_START =
+  /^(?:sunset|quinoline|brilliant|tartrazine|erythrosine|ponceau|carmoisine|allura|indigo|titanium|iron|ferric|red|yellow|black|brown|blue|green)\b/i;
+/**
+ * The lines with the colours and fillers emptied, over all the lines their list runs on ("... (Brilliant Blue FCF," /
+ * "Sunset Yellow FCF & Titanium Dioxide IP)"), so that "Sunset" is not taken for the brand in front of its ingredient.
+ */
+function withoutFillers(lines: string[]): string[] {
+  let list = "";
+  let taken = 0;
+  return lines.map((line) => {
+    const goesOn =
+      taken > 0 && taken < 4 && (/(?:[,&(:]|\band)\s*$/i.test(list) || list.split("(").length > list.split(")").length);
+    const label = line.search(FILLER_LABEL);
+    if (!goesOn && label < 0 && !COLOURS.test(line)) {
+      list = "";
+      taken = 0;
+      return line;
+    }
+    list = goesOn ? `${list} ${line}` : line;
+    taken = goesOn ? taken + 1 : 1;
+    // A brand read onto the same line, in front of the heading.
+    const before = label > 0 && !goesOn ? line.slice(0, label) : "";
+    return /[®™]/.test(before) ? before : "";
+  });
+}
+/** "Sunset Yellow FCF", "Titanium Dioxide IP": taken for the name, but printed only among the colours. */
+function isColour(name: string, lines: string[]): boolean {
+  const t = fold(name).trim().toLowerCase();
+  const has = (line: string) => fold(line).toLowerCase().includes(t);
+  return COLOUR_START.test(t) && lines.some(has) && !withoutFillers(lines).some(has);
+}
 /** A brand that is only initials: "B.B.C." (but not "U.S.P.", "M.R.P." or "I.V."). */
 const isInitials = (name: string) =>
   /^(?:[A-Z]\.\s?){2,4}[A-Z]\.?$/.test(name.trim()) &&
   !/^(?:usp|mrp|gmp|mfg|mfd|exp|pvt|ltd|who|rmp)$/i.test(name.replace(/[^A-Za-z]/g, ""));
-/** Not a name at all: a company, a category, or only a size, count or strength ("15ml", "1mg / 1ml", "10 Sachet"). */
+/** Not a name at all: a company, a category, a colour, or only a size, count or strength ("15ml", "10 Sachet"). */
 function notAName(name: string, lines: string[]): boolean {
   const at = lines.findIndex((l) => fold(l).includes(fold(name).trim()));
   const letters = fold(name)
@@ -399,6 +449,7 @@ function notAName(name: string, lines: string[]): boolean {
   return (
     isCompany(name, at >= 0 ? lines[at + 1] : "", lines) ||
     isCategory(name) ||
+    isColour(name, lines) ||
     APPEARANCE.test(fold(name).trim()) ||
     (!/[A-Za-z]{3,}/.test(letters) && !isInitials(name.replace(/[®™]/g, "")))
   );
@@ -463,6 +514,9 @@ const AMOUNT = /\d\s*(?:mg|mcg|[µμ]g|g|gm|iu|i\.u\.|%)(?![a-z])/i;
 const SLOGAN =
   /\b(?:relie\w*|help\w*|treat\w*|fast|rapid|action|acting|formula|natural|flavou?r\w*|effective|heals?|remov\w*|softe\w*|taste)\b/i;
 
+/** A heading or footnote of a "Supplement facts" table: "Amount per Serving %RDA Value", "***No RDA established." */
+const TABLE_NOTE = /\bR\.?D\.?A\b|\bdaily\s+values?\b|\bper\s+serving\b|\bserving\s+size\b/i;
+
 /**
  * The composition without the words printed around it. The model copies neighbouring lines in with it ("Metronidazole
  * 500 mg Antiprotozoal | Anaerobicidal", "... LAMISIL 1% Broad spectrum antifungal Cream 15 g"): each printed line that
@@ -470,7 +524,12 @@ const SLOGAN =
  * is kept, because the same brand may also be a syrup.
  */
 function withoutNeighbours(composition: string, name: string | null, lines: string[]): string {
-  let text = ` ${composition.replace(/\s+/g, " ").trim()} `;
+  const table = lines.some((line) => TABLE_NOTE.test(line));
+  // The stars that lead to a footnote, and the full stop before them: "Melatonin 5 mg. ***".
+  const own = table
+    ? composition.replace(/\*+/g, " ").replace(/(\d\s*(?:mg|mcg|g|iu))\.(?=\s|$)/gi, "$1")
+    : composition;
+  let text = ` ${own.replace(/\s+/g, " ").trim()} `;
   let form: string | undefined;
   const take = (words: string, by = " ") => {
     const parts = words.split(/[\s|,;]+/).filter(Boolean);
@@ -487,10 +546,14 @@ function withoutNeighbours(composition: string, name: string | null, lines: stri
     .toLowerCase();
   for (const [i, line] of lines.entries()) {
     const t = fold(line)
-      .replace(/[®™]/g, "")
+      .replace(/[®™]|^\*+|\*+$/g, "")
       .replace(/\s+/g, " ")
       .replace(/[\s;:,]+$/, "")
       .trim();
+    if (TABLE_NOTE.test(t) && !(AMOUNT.test(t) && ingredientsIn(t).length)) {
+      take(t);
+      continue;
+    }
     const purpose = t.replace(DOSAGE_FORM, "").replace(/[\s.]+$/, "");
     const parts = purpose
       .split(/[|,;&/]|\band\b/i)
@@ -564,6 +627,20 @@ const KEPT_NAME = new WeakSet<object>();
 /** How often, as prescriptions write it: "TDS", "T.i.d.", "Q6H", "1-0-1", "once daily", "at bedtime". */
 const FREQUENCY_WORDS =
   /(?<![\w-])(?:[obt]\.?\s?d\.?(?:\s?s\.?)?|[btq]\.?\s?i\.?\s?d\.?|q\.?d\.?s\.?|h\.?\s?s\.?|sos|prn|stat|q\s?\d{1,2}\s?h|(?:once|twice|thrice|(?:two|three|four|[234])\s+times)\s+(?:a\s+day|daily|per\s+day|a\s+week|weekly)|every\s+\d{1,2}\s+hours?|at\s+(?:bedtime|night)|(?:[0-4]|½|1\/2)(?:\s?[-+]\s?(?:[0-4]|½|1\/2)){2,3})(?![\w-])/gi;
+/** With or without food, which says nothing of how often: "A/F", "B-F", "after meals". */
+const FOOD_WORDS = String.raw`(?:[ab]\s?[/.-]\s?f|[ap]\.\s?c)\.?|(?:after|before|with)\s+(?:food|meals?)`;
+const FOOD_NOTE = new RegExp(`^\\(?(${FOOD_WORDS})\\)?$`, "i");
+/** The course straight after how often: "OD 7 days", "1-0-0 A/F - 2 weeks"; not "OD, review after 7 days". */
+const COURSE_AFTER = new RegExp(
+  `${FREQUENCY_WORDS.source}(?:\\s*\\(?(?:${FOOD_WORDS})\\)?)?[\\s,:–-]*(?<![\\d-])(\\d{1,3}\\s?(?:days?|d|weeks?|wks?|months?))\\b(?!\\s*(?:back|ago|before|earlier))`,
+  "i",
+);
+/** A number of tablets, in the way prescriptions count them: "I OD", "II BD", "1 TDS". */
+const COUNTS: Record<string, string> = { i: "1", ii: "2", iii: "3", "1": "1", "2": "2", "3": "3", "½": "½" };
+const COUNT_BEFORE = new RegExp(`^[\\s,:–-]*(i{1,3}|[1-3]|½)\\s+(?=${FREQUENCY_WORDS.source})`, "i");
+/** How often, written last in the name the model gave: "Zentopan DSR OD". */
+const FREQUENCY_LAST = new RegExp(`^(.*[a-z0-9.)])[\\s,–-]+(${FREQUENCY_WORDS.source})$`, "i");
+const EYE = /\b(?:eye|drops?|ophth\w*)\b/i;
 /** How much at a time. A strength ("500 mg") is part of the medicine's name, not a dose. */
 const DOSE_WORDS = new RegExp(
   `${WHOLE_AMOUNT}\\s?(?:ml|tabs?|tablets?|caps?|capsules?|drops?|puffs?|sprays?|units?|amps?|ampoules?|tsp|teaspoons?|sachets?)\\b`,
@@ -604,11 +681,44 @@ function onlyOne(own: string[], pattern: RegExp, accept = (_value: string) => tr
     const found = [...line.matchAll(pattern)]
       .map((m) => m[0].trim())
       .filter(accept)
-      .filter((v) => !(/^o\.?\s?d\.?$/i.test(v) && /\b(?:eye|drops?|ophth\w*)\b/i.test(own.join(" "))));
+      .filter((v) => !(/^o\.?\s?d\.?$/i.test(v) && EYE.test(own.join(" "))));
     const different = new Map(found.map((v) => [v.toLowerCase().replace(/[\s.]/g, ""), v]));
     if (different.size) return different.size === 1 ? [...different.values()][0] : null;
   }
   return null;
+}
+
+// The words before a history label that belong to it: without its "no", "No H/O DM" would say the opposite.
+const BEFORE_HISTORY =
+  "(?:\\b(?:no|nil|not|a|any|significant|relevant|past|personal|previous|denies|without|other|known)\\s+)*";
+/** "H/O", "K/C/O": wherever they stand in a line, but not "F/H/O". */
+const HISTORY_SIGN = new RegExp(`${BEFORE_HISTORY}(?<![\\w/])(?:h\\s?/\\s?o|k\\s?/\\s?c\\s?/\\s?o)\\b`, "i");
+/** In words, only at the start of a line: "history of allergy" is also in warnings and on printed forms. */
+const HISTORY_LABEL =
+  /^(?:(?:no|nil|not\s+a)\s+)?(?:(?:significant|relevant|known|past|medical|drug|food)\s+)*(?:(?<=known\s+)case\s+of|history(?:\s+of(?!\s+present)|\s*[:-])|allerg(?:y|ies|ic)(?:\s+to\b|\s*[:-]))|^pmhx?\b/i;
+/** Complete without anything after it. */
+const NO_ALLERGY = /^(?:nkd?a\b|(?:no|nil)\s+(?:known\s+)?(?:(?:drug|food)\s+)?allerg(?:y|ies)\b)/i;
+/** "x 3 days", "since 2 weeks", "2 days back": what the patient came with, not what they had before. */
+const OF_LATE = /\b\d{1,3}\s*(?:hrs?|hours?|d|days?|wks?|weeks?)\b/i;
+
+/**
+ * The patient's history as each line of a prescription gives it ("K/C/O DM, HTN", "Known allergy to Penicillin"), in
+ * the words written there. Not a relative's, not today's complaint, and not a printed heading left empty.
+ */
+function historyLines(lines: string[]): string[] {
+  return lines.flatMap((line) => {
+    const t = line.replace(/^[\s•*>-]+/, "").trim();
+    if (/\bfamily\b/i.test(t)) return [];
+    const at = NO_ALLERGY.test(t) || HISTORY_LABEL.test(t) ? 0 : t.search(HISTORY_SIGN);
+    if (at < 0) return [];
+    const written = t
+      .slice(at)
+      .split(VITALS)[0]
+      .replace(/[\s.,;:-]+$/, "");
+    const told = written.replace(HISTORY_LABEL, "").replace(HISTORY_SIGN, "");
+    if (!NO_ALLERGY.test(written) && (!/[a-z]{2}/i.test(told) || /^\W*y(?:es)?\W+no?\W*$/i.test(told))) return [];
+    return written.length > 160 || OF_LATE.test(written) ? [] : [written];
+  });
 }
 
 /**
@@ -619,7 +729,8 @@ function onlyOne(own: string[], pattern: RegExp, accept = (_value: string) => tr
  * - on a pack, the brand ("MEFTAL-P", "Moxikind® CV") is the name and the generic text is the composition;
  * - a "Composition" block's ingredient lines together are the composition;
  * - the diagnosis written after "Clinical Description" or "Dx", without the vital signs beside it;
- * - handwriting slips in frequencies and courses ("50S" and "SDS" are SOS, "x sd" is x 5d).
+ * - handwriting slips in frequencies and courses ("50S" and "SDS" are SOS, "x sd" is x 5d);
+ * - the patient's history on a line of its own ("H/O Migraine with Vertigo") that was left out.
  */
 export function reviseReading(compact: CompactReading, transcript: string): CompactReading {
   const out: CompactReading = { ...compact, medicines: compact.medicines.map((m) => ({ ...m })) };
@@ -657,14 +768,42 @@ export function reviseReading(compact: CompactReading, transcript: string): Comp
       const line = lines.find((l) => l.toLowerCase().includes(name));
       const rest = line ? line.slice(line.toLowerCase().indexOf(name) + name.length) : "";
       const own = line ? [rest, ...dosingLines(lines, lines.indexOf(line), out.medicines, m)] : [];
-      // "0-0-1" or "TDS" written beside the medicine, or on the line under it, that the model left out.
-      if (!m.frequency) m.frequency = onlyOne(own, FREQUENCY_WORDS);
+      // "0-0-1" or "TDS" written beside the medicine, or on the line under it, that the model left out; of "1-0-0 A/F"
+      // it may give only the "A/F".
+      const food = m.frequency?.trim().match(FOOD_NOTE)?.[1];
+      if (!m.frequency || food) {
+        const often = onlyOne(own, FREQUENCY_WORDS);
+        m.frequency = often && food ? `${often} ${food}` : often;
+      }
+      // "I" of "- I OD" is how many, not how often.
+      if (m.frequency && Object.hasOwn(COUNTS, m.frequency.trim().toLowerCase()))
+        m.frequency = onlyOne(own, FREQUENCY_WORDS) ?? m.frequency;
+      const last = m.frequency ? null : m.name.trim().match(FREQUENCY_LAST);
+      // "OD" also ends brands ("Zanocin OD"): it is how often only when the other medicines have theirs in this place.
+      const isBrandOd = (often: string) =>
+        /^o\.?\s?d\.?$/i.test(often) &&
+        (EYE.test(m.name!) ||
+          !out.medicines.some(
+            (other) =>
+              other !== m &&
+              other.name &&
+              other.frequency &&
+              lines.some((l) => ` ${norm(l)} `.includes(` ${norm(`${other.name} ${other.frequency}`)} `)),
+          ));
+      if (last && !isBrandOd(last[2])) {
+        m.name = last[1];
+        m.frequency = last[2];
+        own[0] = `${last[2]}${rest}`;
+      }
+      // A single digit may be the strength ("Amaryl 2 OD"), unless the name has one already.
+      const count = rest.match(COUNT_BEFORE)?.[1].toLowerCase();
+      if (!m.dose && count && (/i/.test(count) || /\d/.test(m.name))) m.dose = COUNTS[count];
       if (!m.dose) m.dose = onlyOne(own, DOSE_WORDS, isOneDose);
       if (!m.duration) {
         const course = rest.match(
           /\b(?:x\s?[0-9sS]{1,3}\s?(?:d|days?|wks?|weeks?)|for\s\d{1,3}\s?(?:days?|weeks?))\b/i,
         );
-        if (course) m.duration = course[0];
+        m.duration = course?.[0] ?? own.map((l) => l.match(COURSE_AFTER)?.[1]).find(Boolean) ?? null;
       }
       if (m.dose && /^\d{1,4}(?:\.\d{1,2})?$/.test(m.dose.trim())) {
         const unit = rest.match(
@@ -676,6 +815,7 @@ export function reviseReading(compact: CompactReading, transcript: string): Comp
         if (unit) m.dose = unit[0];
       }
     }
+    if (m.name) m.name = releaseWritten(m.name);
     if (m.duration) m.duration = m.duration.replace(/\b([xX]\s*)[sS](\s*d(?:ays?)?\b)/, "$15$2");
     // The label read into the batch: "B.NO.KO30267" and "B..STC23196" (the "No" lost) are KO30267 and STC23196.
     // "BN12345" with no separator is left alone.
@@ -753,7 +893,7 @@ export function reviseReading(compact: CompactReading, transcript: string): Comp
     // Nor is the company ("MINAPHARM", "LEO"), a category ("Bronchodilator") or a size ("15ml"): the brand is the
     // word marked ® or ™, or the brand-like line. Picked by rule, it is shown for checking.
     if (m.name && notAName(m.name, lines)) {
-      const brand = brandOnPack(lines);
+      const brand = brandOnPack(withoutFillers(lines));
       m.name = brand;
       if (brand) {
         RULE_NAMED.add(m);
@@ -767,7 +907,7 @@ export function reviseReading(compact: CompactReading, transcript: string): Comp
     }
     // No name picked, but the brand is printed in front of the generic name: "Megamox Amoxicillin +".
     if (!m.name) {
-      const brand = brandBeforeGeneric(lines);
+      const brand = brandBeforeGeneric(withoutFillers(lines));
       if (brand) {
         m.name = brand;
         RULE_NAMED.add(m);
@@ -826,20 +966,28 @@ export function reviseReading(compact: CompactReading, transcript: string): Comp
       const name = plain(m.name).toLowerCase();
       const line = lines
         .map(plain)
-        .find((l) => l.toLowerCase().startsWith(name) && isStrengthTail(l.slice(name.length)));
-      if (line && line.length > name.length) m.name = line;
+        .find((l) => l.toLowerCase().startsWith(name) && isStrengthTail(l.slice(name.length), /\d/.test(name)));
+      if (line && line.length > name.length) m.name = releaseWritten(line);
     }
     // The composition: the ingredient lines after "contains" together, else the generic line on the front.
     const start = lines.findIndex((l) => /\bcomposition\b|\bcontains\b/i.test(l));
     const block: string[] = [];
     if (start >= 0)
       for (const line of lines.slice(start + 1, start + 12)) {
-        if (/\b(?:excipients?|colou?r|storage|dosage|keep out|mfg|batch|schedule)\b/i.test(line)) break;
+        if (/\b(?:excipients?|other\s+ingredients|colou?r|storage|dosage|keep out|mfg|batch|schedule)\b/i.test(line))
+          break;
         if (looksGeneric(line)) block.push(line.replace(/\s*(?:[.…·_]\s?){3,}\s*/g, " ").trim());
       }
     const blockText = block.join(" ");
     if (blockText && (!looksGeneric(m.composition) || sharedWords(m.composition!, blockText) >= 0.8))
       m.composition = blockText;
+    // What the tablet holds beside the medicine, and the "q.s." of the fillers read onto the ingredient's line.
+    if (m.composition) {
+      const fillers = m.composition.search(FILLER_LABEL);
+      if (fillers > 0 && looksGeneric(m.composition.slice(0, fillers)))
+        m.composition = m.composition.slice(0, fillers).replace(/[\s,;:(&+]+$/, "");
+      m.composition = m.composition.replace(/\s*(?<![\w.])q\.?\s?s\.?(?![\w.])(?!\s+to\b)/gi, "").trim() || null;
+    }
     // "12 µg" loses its sign on the way through the model and becomes "12 g", a million times as much.
     if (m.composition)
       m.composition = m.composition
@@ -918,7 +1066,17 @@ export function reviseReading(compact: CompactReading, transcript: string): Comp
     } else m.manufacturer = null;
   }
 
-  if (!out.diagnosis && ["PRESCRIPTION", "CLINICAL_NOTE", "DISCHARGE_SUMMARY"].includes(out.documentType)) {
+  const clinical = ["PRESCRIPTION", "CLINICAL_NOTE", "DISCHARGE_SUMMARY"].includes(out.documentType);
+  if (clinical) {
+    const same = (a: string, b: string) => sharedWords(a, b) >= 0.8 || sharedWords(b, a) >= 0.8;
+    // "H/O rash after Amoxicillin" that was read as the reaction is no history as well.
+    const reactions = [out.reaction, out.reactionDetails].filter((v): v is string => !!v?.trim());
+    const history = out.medicalHistory?.split(";").filter((part) => part.trim()) ?? [];
+    for (const line of historyLines(lines))
+      if (![...history, ...reactions].some((known) => same(known, line))) history.push(line);
+    if (history.length) out.medicalHistory = history.map((part) => part.trim()).join("; ");
+  }
+  if (!out.diagnosis && clinical) {
     // Not "c/o": it also means "care of" before a name in an address.
     const at = lines.findIndex((l) => /\b(?:clinical description|diagnosis|dx|impression)\b\s*[:-]?/i.test(l));
     if (at >= 0) {
@@ -1138,8 +1296,10 @@ export function expandReading(
       }
     }
     const nameLine = m.name ? sourceLine(lines, m.name) : null;
+    const nameHas = (v: string) => ` ${norm(nameLine ?? "")} `.includes(` ${norm(v)} `);
+    // "II OD" on the medicine's line is where the dose "2" was read.
     const onNameLine = (v: string | null) =>
-      v && nameLine && ` ${norm(nameLine)} `.includes(` ${norm(v)} `) ? nameLine : v;
+      v && nameLine && (nameHas(v) || (/^[123]$/.test(v) && nameHas("i".repeat(Number(v))))) ? nameLine : v;
     const name = read(m.name);
     return {
       name: RULE_NAMED.has(m) ? { ...name, uncertain: true } : name,

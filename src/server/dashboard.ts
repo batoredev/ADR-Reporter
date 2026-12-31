@@ -83,8 +83,10 @@ export async function getDashboard(user: CurrentUser, filters: DashboardFilters)
       ]
     : [];
 
+  const where = { AND: [visible, ...(filters.status ? [{ status: filters.status }] : []), ...search] };
+  const matching = await db.adrCase.count({ where });
   const recent = await db.adrCase.findMany({
-    where: { AND: [visible, ...(filters.status ? [{ status: filters.status }] : []), ...search] },
+    where,
     orderBy: ORDER_BY[filters.sort],
     take: 15,
     select: {
@@ -101,7 +103,7 @@ export async function getDashboard(user: CurrentUser, filters: DashboardFilters)
     },
   });
 
-  return { metrics, recent };
+  return { metrics, recent, matching };
 }
 
 export type DashboardCase = Awaited<ReturnType<typeof getDashboard>>["recent"][number];

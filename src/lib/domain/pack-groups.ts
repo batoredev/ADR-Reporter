@@ -6,16 +6,21 @@ import type { CaseFormValues } from "./case-form";
 import { BRAND_NAMES, GENERIC_NAMES, PHRASES } from "./drug-names";
 import {
   bestMedicineName,
+  brandsOf,
   compareMedicines,
   correctMedicineSpelling,
   differentIngredients,
   differentProducts,
+  headOf,
   medicineKey,
+  moreInside,
+  numberIsStrength,
   productDifference,
   slipDistance,
   strengthDifference,
   strengthOf,
 } from "./medicines";
+import { oneProduct } from "./pack-fit";
 import { nameForForm } from "./long-text";
 import { SIMILAR_BRANDS } from "./similar-brands";
 
@@ -66,6 +71,12 @@ export interface MedicineRecord {
   edited?: boolean;
   /** The name as the reporter typed it in the form, before a photo completed it. */
   typed?: string;
+  /** Answers given before the name was changed in the form to another photographed product: they are about the old one. */
+  before?: string[];
+  /** The details of its pack that the reporter said in the chat: they count like those typed in the form. */
+  held?: string[];
+  /** Its name and its pack when the chat was last open: changed since, what was said until then is about the old one. */
+  seen?: { name: string; batchLot: string; expiryDate: string };
   prescribed?: string;
   brand?: string;
   composition?: string;
@@ -210,8 +221,18 @@ export function joinByBatch(readings: Omit<MedicineReading, "key">[], prescribed
 }
 
 const printedName = (r: MedicineReading) => r.name ?? r.saidOf ?? "";
-/** "XR", "DS": what a name says of its kind. */
-const tellsKind = (name: string) => productDifference(name, "-") === "kind";
+/** "XR", "DS", "Prolonged-Release": what a name or a label says of its kind. */
+export const tellsKind = (name: string) => productDifference(name, "-") === "kind";
+/**
+ * What the sides of one box say is in it, the side in hand first. One side says "Prolonged-Release Tablets" and another
+ * only "Metformin 500 mg": the box is slow release, whichever side is in the photo.
+ */
+export function labelsOfBox(own: string[], sides: string[]): string[] {
+  const agrees = (side: string) =>
+    own.every((label) => !differentIngredients(label, side) && !strengthDifference(label, side));
+  const telling = [...own, ...sides.filter(agrees)].filter(tellsKind);
+  return telling.length ? [...new Set(telling)] : own;
+}
 /**
  * Two photos whose names cannot both be printed on one pack: 250 mg and 500 mg, a tablet and a capsule. A strip read
  * without the "XR" that the label confirms is still that pack.
@@ -224,9 +245,42 @@ function twoNames(a: MedicineReading, b: MedicineReading) {
   if (both.length || !told.composition || !tellsKind(told.composition)) return true;
   return strengthDifference(x, y);
 }
-/** Two photos whose labels, both clear, name different active ingredients. */
-const otherLabel = (a: MedicineReading, b: MedicineReading) =>
-  !a.compositionUncertain && !b.compositionUncertain && differentIngredients(a.composition ?? "", b.composition ?? "");
+const sameLetters = (text: string) => text.toLowerCase().replace(/[^a-z]/g, "");
+/**
+ * Two brands, also when the app knows neither: "Velpran 40" and "Zorvix 40", both of telmisartan 40 mg. An ingredient, a
+ * maker, a part of the other name or a slip in reading it is no brand of its own.
+ */
+function twoBrands(a: MedicineReading, b: MedicineReading) {
+  if (a.uncertain || b.uncertain) return false;
+  const [x, y] = [a, b].map((r) => sameLetters(headOf(printedName(r))));
+  if (Math.min(x.length, y.length) < 4 || slipDistance(x, y) <= 2) return false;
+  const around = [a, b].map((r) => sameLetters(`${r.composition ?? ""} ${r.manufacturer ?? ""}`)).join(" ");
+  const names = [a, b].map((r) => sameLetters(printedName(r)));
+  return ![x, y].some(
+    (word) =>
+      around.includes(word) || names.every((name) => name.includes(word)) || (isRecognised(word) && isIngredient(word)),
+  );
+}
+const isIngredient = (word: string) => medicineKey(word) === word;
+/**
+ * Two photos whose labels, both clear, name different active ingredients, or one of them an ingredient more: a part of
+ * the label may be missing on the photo, but it may be another product as well.
+ */
+const otherLabel = (a: MedicineReading, b: MedicineReading) => {
+  const [x, y] = [a.composition ?? "", b.composition ?? ""];
+  return !a.compositionUncertain && !b.compositionUncertain && (differentIngredients(x, y) || moreInside(x, y));
+};
+/**
+ * Two fronts of which one does not say its strength ("Quelmar", "Quelmar B12"), and what is in them, both clear, tells
+ * two strengths.
+ */
+const otherContents = (a: MedicineReading, b: MedicineReading) => {
+  if (!a.composition || !b.composition || a.compositionUncertain || b.compositionUncertain) return false;
+  const labels = [a.composition, b.composition];
+  if ([a, b].every((r) => numberIsStrength(printedName(r), labels))) return false;
+  const [x, y] = [a, b].map((r) => `${printedName(r)} (${r.composition})`);
+  return productDifference(x, y) === "strength";
+};
 /** The same name with a digit read differently: "260 mg", hard to read, beside a clear "250 mg". */
 function digitSlip(a: string, b: string) {
   const [x, y] = [a, b].map((name): string[] => name.match(/\d+(?:\.\d+)?/g) ?? []);
@@ -257,7 +311,7 @@ function productsOf(readings: MedicineReading[]): Map<MedicineReading, number> {
   const oneBatch = (a: MedicineReading, b: MedicineReading) =>
     [...(batches.get(printed(a)) ?? [])].some((batch) => batches.get(printed(b))?.has(batch));
   const twoProducts = (a: MedicineReading, b: MedicineReading) =>
-    twoNames(a, b) || (otherLabel(a, b) && !oneBatch(a, b));
+    twoNames(a, b) || ((twoBrands(a, b) || otherLabel(a, b) || otherContents(a, b)) && !oneBatch(a, b));
   const differing = names.filter((r) => names.some((o) => twoProducts(r, o)));
   const fitsTwo = (r: MedicineReading) => {
     const fitting = differing.filter((o) => !twoProducts(r, o));
@@ -416,7 +470,9 @@ export function groupPacks(readings: MedicineReading[]): MedicinePack[] {
   const productName = (of: number) => {
     const name = nameOnly(of);
     // "Zorvix 10" twice, with other ingredients: only what is in them tells the two apart.
-    const twin = [...new Set(products.values())].some((o) => o !== of && productDifference(name, nameOnly(o)) === null);
+    const twin = [...new Set(products.values())].some(
+      (o) => o !== of && productDifference(name, nameOnly(o)) === null && headOf(name) === headOf(nameOnly(o)),
+    );
     const contents = [...products].find(([r, i]) => i === of && r.composition && !r.compositionUncertain)?.[0]
       .composition;
     return twin && contents && !says(name, contents) ? nameForForm(`${name} (${contents})`) : name;
@@ -449,7 +505,13 @@ export function packsNamed<T extends Pick<MedicinePack, "product">>(packs: T[], 
   };
   const of = (name: string) => {
     const exactly = packs.filter((p) => p.product && sameWording(p.product, name));
-    return exactly.length ? exactly : packs.filter((p) => p.product && !another(p.product, name));
+    if (exactly.length) return exactly;
+    const fitting = packs.filter((p) => p.product && !another(p.product, name));
+    // "Zorvix 40 mg" is the pack that says "Zorvix 40", not the one of "Velpran 40" with the same contents. "Tab.
+    // Metformin 500" still may be the XR.
+    const its = fitting.find((p) => namesProduct(name, p.product!))?.product;
+    const mayBe = (product: string) => namesProduct(name, product) || productDifference(product, its!) === "kind";
+    return its ? fitting.filter((p) => mayBe(p.product!)) : fitting;
   };
   return (
     names
@@ -458,10 +520,19 @@ export function packsNamed<T extends Pick<MedicinePack, "product">>(packs: T[], 
       .find((some) => some.length > 0 && some.length < packs.length) ?? packs
   );
 }
+/** The entry has the name of this product. It may tell more: "Velpran 40 mg", "Velpran 40 (Telmisartan 40 mg)". */
+export const namesProduct = (entry: string, product: string) =>
+  [entry, entry.replace(/\s*\([^()]*\)\s*$/, "")].some((name) => oneProduct({ name }, { name: product }));
+/** The packs of the product with exactly this name, when the photos show packs of others too. */
+export function packsCalled<T extends Pick<MedicinePack, "product">>(packs: T[], name: string): T[] {
+  const its = packs.filter((p) => p.product && namesProduct(name, p.product));
+  return its.length < packs.length ? its : [];
+}
 const showsExpiry = (p: MedicinePack) => [p.expiry, ...(p.otherExpiries ?? [])].filter((d) => d !== undefined);
 /**
  * The packs that may still be the one taken after what the reporter said of it. One when that tells; a batch number
- * that is on packs of two products does not.
+ * that is on packs of two products does not. A date that is on none of the packs with that batch number contradicts it,
+ * and does not make it another pack.
  */
 export function packsLeft(
   packs: MedicinePack[],
@@ -469,11 +540,11 @@ export function packsLeft(
 ): MedicinePack[] {
   const named = packsNamed(packs, said.names);
   if (!said.batch && !said.expiry) return named;
-  const fitting = named.filter(
-    (p) =>
-      (!said.batch || [p.batch, p.alternative].some((b) => b && packCode(b) === packCode(said.batch!))) &&
-      (!said.expiry || showsExpiry(p).some((d) => sameExpiry(d, said.expiry))),
+  const numbered = named.filter(
+    (p) => !said.batch || [p.batch, p.alternative].some((b) => b && packCode(b) === packCode(said.batch!)),
   );
+  const dated = numbered.filter((p) => !said.expiry || showsExpiry(p).some((d) => sameExpiry(d, said.expiry)));
+  const fitting = dated.length || !said.batch ? dated : numbered;
   return new Set(fitting.flatMap((p) => p.product ?? [])).size > 1 ? fitting : fitting.slice(0, 1);
 }
 /**
@@ -505,7 +576,8 @@ export function choosePack(
  * composition (the front of the box). Packs of different brands of one medicine ("Crocin", "Dolo") are not spellings
  * of each other: there the pack in the report decides. So it does for two packs that are two products of one medicine
  * ("Dolo 500" and "Dolo 650", "Metformin" and "Metformin XR"), but never for two photos of one pack: a strip read
- * without its "XR" is still the box that says it.
+ * without its "XR" is still the box that says it. A side that only says what is in it, "Paracetamol Tablets IP 500 mg",
+ * is no other brand than the one on the front, unless it is on a pack of its own.
  */
 export function brandOnPacks(
   readings: MedicineReading[],
@@ -513,21 +585,34 @@ export function brandOnPacks(
 ): { brand?: string; several: boolean } {
   const packs = readings.filter((r) => r.pack && r.name);
   const clear = packs.filter((r) => !r.uncertain);
-  const pool = clear.length ? clear : packs;
   const photo = (r: MedicineReading) => `${r.documentId}:${r.page}`;
   const inChosen = (r: MedicineReading) => Boolean(chosen?.photos.includes(photo(r)));
-  const otherPacks = new Set(
-    chosen
-      ? groupPacks(readings)
-          .flatMap((p) => p.photos)
-          .filter((shown) => !chosen.photos.includes(shown))
-      : [],
-  );
+  const packed = chosen ? groupPacks(readings) : [];
+  const packsOf = (r: MedicineReading) => packed.filter((p) => p.photos.includes(photo(r)));
+  const onlyContents = (r: MedicineReading) => isRecognised(r.name!) && !brandsOf(r.name!).length;
+  /** A side without a brand, and the front that has one: of one box, as far as the photos tell. */
+  const sideOf = (r: MedicineReading, front: MedicineReading) => {
+    if (!onlyContents(r) || onlyContents(front)) return false;
+    const [side, its] = [packsOf(r), packsOf(front)];
+    return !side.length || !its.length || side.some((p) => its.includes(p));
+  };
+  const read = clear.length ? clear : packs;
+  const pool = read.filter((r) => !read.some((front) => sideOf(r, front)));
+  const otherPacks = new Set(packed.flatMap((p) => p.photos).filter((shown) => !chosen!.photos.includes(shown)));
   const several =
+    // Also when neither brand is on the app's list: the photos show packs of two products.
+    (Boolean(chosen?.product) && packed.some((p) => p.product && p.product !== chosen!.product)) ||
     clear.some((r) =>
       clear.some((o) => {
         const [x, y] = [firstWord(r.name!), firstWord(o.name!)];
-        return x !== y && isRecognised(r.name!) && isRecognised(o.name!) && slipDistance(x, y) > 2;
+        return (
+          x !== y &&
+          isRecognised(r.name!) &&
+          isRecognised(o.name!) &&
+          slipDistance(x, y) > 2 &&
+          !sideOf(r, o) &&
+          !sideOf(o, r)
+        );
       }),
     ) ||
     clear.some(

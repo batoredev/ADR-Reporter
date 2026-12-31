@@ -185,12 +185,28 @@ describe.skipIf(!hasTestDb)("a second product of a medicine already in the repor
     });
   }, 60_000);
 
+  // Until it is answered, the one that was typed is presumed, and that of the prescription waits: nobody said it was taken.
+  const waits = (view: Awaited<ReturnType<typeof getReportChat>>, name: string) =>
+    view.summary.attention.some((n) =>
+      n.message
+        .split(/ (?:is|are) not in the report yet/)[0]
+        .split(", ")
+        .includes(name),
+    );
+
   it("is asked about when the words do not say that it was added", async () => {
     const { user, id, view } = await told(FIRST, "T. Cefixime 200 mg BD");
     expect(view.question?.kind).toBe("pair");
-    expect((await report(user, id)).suspected).toEqual([[FIRST, "1 tablet", "1-0-0"]]);
+    expect(await report(user, id)).toEqual({ suspected: [["T. Cefixime 200 mg", null, "BD"]], others: [] });
+    expect(waits(view, FIRST)).toBe(true);
     const after = await say(user, id, view, "DIFFERENT");
     expect(after.question?.kind).toBe("suspect");
+    expect(waits(after, FIRST)).toBe(true);
+    await say(user, id, after, "T. Cefixime 200 mg");
+    expect(await report(user, id)).toEqual({
+      suspected: [["T. Cefixime 200 mg", null, "BD"]],
+      others: [[FIRST, "1 tablet", "1-0-0"]],
+    });
   }, 60_000);
 
   // "Also" and "not" of another sentence say nothing about this medicine.
@@ -205,7 +221,14 @@ describe.skipIf(!hasTestDb)("a second product of a medicine already in the repor
       expect(view.question?.kind).toBe("pair");
       expect(view.question?.text).toContain(second);
       const { suspected, others } = await report(user, id);
-      expect(suspected.concat(others)).toEqual([[first, "1 tablet", "1-0-0"]]);
+      expect(others).toEqual([]);
+      expect(suspected).toHaveLength(1);
+      expect(suspected[0][0]).toContain(second);
+      expect(waits(view, first)).toBe(true);
+      await say(user, id, await say(user, id, view, "DIFFERENT"), suspected[0][0] ?? "");
+      const now = await report(user, id);
+      expect(now.suspected).toEqual(suspected);
+      expect(now.others).toContainEqual([first, "1 tablet", "1-0-0"]);
     },
     60_000,
   );

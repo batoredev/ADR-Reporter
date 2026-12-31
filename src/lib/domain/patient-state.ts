@@ -26,7 +26,17 @@ export function notAsReported(
     const says = report.outcome ? `: the outcome is “${OUTCOME_LABELS[report.outcome]}”` : "";
     return `This report does not say that the patient died${says}. If the patient died, open the report and write “The patient died” in the chat, or change the outcome in the form.`;
   }
-  if (patient !== "DIED" && dead)
-    return "This report says that the patient died. If that is wrong, open the report and write “The patient is alive” in the chat, or correct the outcome in the form.";
+  if (patient !== "DIED" && dead) {
+    const unknown = patient === "UNKNOWN";
+    // Everything in the form that says so: with one of the two left, the report would be refused again. The date of
+    // death goes with the tick.
+    const steps = [
+      ...(report.outcome === "FATAL" ? [unknown ? "set the outcome to “Unknown”" : "change the outcome"] : []),
+      ...(report.seriousnessCriteria.includes("DEATH") || report.deathDate.value ? ["untick “Death”"] : []),
+    ].join(" and ");
+    return unknown
+      ? `This report says that the patient died. If nobody knows whether that is so, open the report and ${steps} in the form.`
+      : `This report says that the patient died. If that is wrong, open the report and write “The patient is alive” in the chat, or ${steps} in the form.`;
+  }
   return null;
 }

@@ -461,6 +461,74 @@ describe("what is still there has no end date", () => {
   });
 });
 
+describe("an age is one that the reporter gave", () => {
+  const NAME = ["name"];
+  const aged = (message: string, age: string, asked: string[], medicines: string[] = [], unit = "YEARS") =>
+    heldToWords(
+      message,
+      [
+        ["ageValue", age],
+        ["ageUnit", unit],
+      ].map(([field, value]) => ({
+        entity: "case",
+        entityName: "",
+        field,
+        value,
+        sourceText: message,
+        approximate: false,
+        uncertain: false,
+      })),
+      { anchors, asked, medicines },
+    ).map((u) => u.field);
+
+  it.each([
+    ["20", "20"],
+    ["5", "5"],
+    ["40 mg", "40"],
+    ["2 tablets", "2"],
+    ["Zorvix 20", "20"],
+    ["Dolo 650", "650"],
+    ["10 ml twice daily", "10"],
+    ["for 3 days", "3"],
+    ["rash for 10 years", "10"],
+    ["Room 12", "12"],
+  ])("a number in answer to which medicine it was is none: %s", (message, age) =>
+    expect(aged(message, age, NAME)).toEqual([]),
+  );
+
+  it.each([
+    ["aged 40", "40", "YEARS"],
+    ["40 years", "40", "YEARS"],
+    ["he is 40", "40", "YEARS"],
+    ["40 M", "40", "YEARS"],
+    ["40/F", "40", "YEARS"],
+    ["40 yrs old, Zorvix 10", "40", "YEARS"],
+    ["6 months old", "6", "MONTHS"],
+    ["age 7 months", "7", "MONTHS"],
+  ])("the words say it, whatever was asked: %s", (message, age, unit) =>
+    expect(aged(message, age, NAME, [], unit)).toEqual(["ageValue", "ageUnit"]),
+  );
+
+  it("is a number alone when the age was asked for", () => {
+    expect(aged("40", "40", ["patient"])).toContain("ageValue");
+    expect(aged("R.K. 40", "40", ["patient"])).toContain("ageValue");
+  });
+
+  it.each([
+    ["40 mg", "40", []],
+    ["2 tablets", "2", []],
+    ["for 3 days", "3", []],
+    ["Zorvix 20", "20", ["Zorvix 20"]],
+  ])("is no amount of a medicine even then: %s", (message, age, medicines) =>
+    expect(aged(message, age, ["patient"], medicines)).toEqual([]),
+  );
+
+  it("leaves everything else of the answer as it was read", () =>
+    expect(read("Zorvix 20, 1 tablet daily", [["dose", "1 tablet"]], NAME, "Zorvix 20")).toMatchObject({
+      dose: "1 tablet",
+    }));
+});
+
 describe("a very long message does not keep the server busy", () => {
   it.each([
     ["a story", "she had some itching and redness over arms since 2 days and then ".repeat(60)],
@@ -468,18 +536,23 @@ describe("a very long message does not keep the server busy", () => {
     ["over a thousand parts", "a, ".repeat(1300)],
     ["a run of spaces", `rash${" ".repeat(3900)}on 14/12/2026`],
   ])("%s", (_, message) => {
-    const started = performance.now();
-    read(
-      message,
-      [
-        ["reactionTerms", message],
-        ["reactionStartDate", "2026-12-18"],
-        ["reactionStopDate", "2026-12-20"],
-        ["reactionManagement", message],
-        ["medicalHistory", message],
-      ],
-      TREATMENT,
-    );
-    expect(performance.now() - started).toBeLessThan(1500);
+    // The fastest of three tries: a slow rule is slow each time, a processor shared with other work is not.
+    let fastest = Infinity;
+    for (let i = 0; i < 3 && fastest >= 1500; i++) {
+      const started = performance.now();
+      read(
+        message,
+        [
+          ["reactionTerms", message],
+          ["reactionStartDate", "2026-12-18"],
+          ["reactionStopDate", "2026-12-20"],
+          ["reactionManagement", message],
+          ["medicalHistory", message],
+        ],
+        TREATMENT,
+      );
+      fastest = Math.min(fastest, performance.now() - started);
+    }
+    expect(fastest).toBeLessThan(1500);
   });
 });

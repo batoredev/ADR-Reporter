@@ -22,6 +22,8 @@ import {
   setNote,
   splitSentences,
   type ChatFact,
+  frontName,
+  onlyContents,
 } from "@/lib/domain/report-chat";
 import { form } from "../fixtures/form";
 
@@ -309,6 +311,10 @@ describe("checks added after the reporter's live tests (1 November 2026)", () =>
 
   it("treats the same value in other words as agreeing", () => {
     expect(equivalentValues("frequency", "TID", "three times a day")).toBe(true);
+    expect(equivalentValues("frequency", "1-0-0 A/F", "once a day")).toBe(true);
+    expect(equivalentValues("frequency", "1-0-0 A/F", "OD after food")).toBe(true);
+    expect(equivalentValues("frequency", "1-0-0 A/F", "OD before food")).toBe(false);
+    expect(equivalentValues("frequency", "1-0-0 A/F", "1-0-1 A/F")).toBe(false);
     expect(equivalentValues("dose", "1 cap", "1 capsule")).toBe(true);
     expect(equivalentValues("dose", "500mg", "500 mg")).toBe(true);
     expect(equivalentValues("route", "orally", "Oral")).toBe(true);
@@ -317,6 +323,12 @@ describe("checks added after the reporter's live tests (1 November 2026)", () =>
     expect(equivalentValues("indication", "fever", "sinusitis")).toBe(false);
     expect(equivalentValues("dose", "1 cap", "500 mg")).toBe(false);
     expect(equivalentValues("outcome", "RECOVERED", "recovered")).toBe(false);
+  });
+
+  it("checks a frequency against its words, and also what it says of food", () => {
+    expect(needsEvidenceCheck("frequency", "TDS after food", "three times a day after food")).toBe(false);
+    expect(needsEvidenceCheck("frequency", "TDS after food", "three times a day before food")).toBe(true);
+    expect(needsEvidenceCheck("frequency", "TDS after food", "three times a day")).toBe(true);
   });
 
   it("checks yes/no readings and pack readings against their words", () => {
@@ -579,5 +591,28 @@ describe("found in the second conversation test", () => {
     expect(historyFlagsIn("No allergies, known case of liver cirrhosis")).toEqual(["HEPATIC_DYSFUNCTION"]);
     expect(historyFlagsIn("allergic to sulfa drugs")).toEqual(["ALLERGY"]);
     expect(historyFlagsIn("No known allergies. Occasional alcohol.")).toEqual([]);
+  });
+});
+
+describe("a name that only says what is in the medicine", () => {
+  it.each([
+    ["Paracetamol Tablets IP 500 mg", true],
+    ["Paracetamol Tablets (Paracetamol 500 mg)", true],
+    ["Crocin 500", false],
+    ["Crocin 500 (Paracetamol 500 mg)", false],
+    // A brand that is not on the app's list.
+    ["Zorvix 10 mg tablets (Amitriptyline 10 mg)", false],
+    ["Zorvix 10 mg tablets", false],
+  ])("%s: %s", (name, only) => expect(onlyContents(name)).toBe(only));
+
+  it("is replaced by the brand on the front, and a name with the brand stays as it is", () => {
+    const state = chatState({});
+    const record = (brand?: string) => ({ ...(brand ? { brand } : {}), spellings: [], packs: [] });
+    state.medicines = { a: record("Zorvix 40") as never, b: record() as never, c: record("Telmisartan IP") as never };
+    expect(frontName(state, "a", "Telmisartan Tablets IP 40 mg")).toBe("Zorvix 40");
+    for (const name of ["Zorvix 40 (Telmisartan 40 mg)", "Zorvix Telmisartan 40 mg"])
+      expect(frontName(state, "a", name)).toBe(name);
+    for (const key of ["b", "c", "unknown"])
+      expect(frontName(state, key, "Telmisartan Tablets IP 40 mg")).toBe("Telmisartan Tablets IP 40 mg");
   });
 });

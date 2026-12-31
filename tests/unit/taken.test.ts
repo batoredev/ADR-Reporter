@@ -66,4 +66,33 @@ describe("the answer to “Which one did the patient take?”", () => {
     const batches = names === TWO ? BATCHES : names.map(() => []);
     expect(takenSaid(said, names, batches)).toBe(taken);
   });
+
+  it.each<[string, string | null]>([
+    ["the one I typed", TWO[0]],
+    ["The one that I wrote.", TWO[0]],
+    ["what I typed", TWO[0]],
+    ["as I entered", TWO[0]],
+    ["the one in the report", TWO[0]],
+    ["the pack", TWO[1]],
+    ["the one on the box", TWO[1]],
+    ["He took the 80 mg one", TWO[1]],
+    ["both", BOTH_TAKEN],
+    // Nobody prescribed what the reporter typed.
+    ["the prescribed one", null],
+    ["as prescribed", null],
+    ["the one on the prescription", null],
+    ["not the one I typed", null],
+    ["the one I typed?", null],
+  ])("for a name that the reporter typed: “%s” is %s", (said, taken) => {
+    expect(takenSaid(said, TWO, BATCHES, "REPORT")).toBe(taken);
+  });
+
+  it("knows a prescribed one only when one of the two is from a prescription", () => {
+    for (const said of ["the prescribed one", "as prescribed", "the one on the prescription"]) {
+      expect(takenSaid(said, TWO, BATCHES, "PRESCRIPTION")).toBe(TWO[0]);
+      expect(takenSaid(said, TWO, BATCHES, "PAPER")).toBe(null);
+    }
+    expect(takenSaid("the pack", TWO, BATCHES, "PAPER")).toBe(TWO[1]);
+    expect(takenSaid("both", TWO, BATCHES, "PAPER")).toBe(BOTH_TAKEN);
+  });
 });

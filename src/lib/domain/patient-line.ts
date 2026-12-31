@@ -127,6 +127,7 @@ const PATIENT_NEXT = rx(
     `(?:${YEARS}|${MONTHS}|${WEEKS}|${DAYS}|m(?![a-z]))?(?:${SEP}old)?${SEP})?${GENDER})`,
 );
 const YEARS_NEXT = rx(`^${SEP}\\d{1,3}\\s*-?\\s*${YEARS}`);
+const ONLY_NUMBER = /^[\s,-]*\d{1,3}[\s.]*$/;
 const AGE_AND_END = rx(`^${SEP}\\d{1,3}(?:\\s*-?\\s*${YEARS})?(?:\\s*old)?[\\s.]*$`);
 
 /** What a message can be about besides the patient. */
@@ -138,6 +139,7 @@ export interface MedicineContext {
 }
 /** Words that a brand adds to its name before a letter: "Zorvix Forte M". */
 const BRAND_WORDS = "plus|forte|gold|trio|duo|total|active?|ultra|advance|retard|[xsecm]r|xl|la|ds";
+const BRAND_WORD = rx(`^(?:${BRAND_WORDS})$`);
 const LETTER_AFTER_NAME = rx(`^\\s*[a-z]{3,}(?:[\\s-]+(?:${BRAND_WORDS}))*[\\s-]+[mf](?![a-z.'])`);
 /**
  * "500 mg", "0.2/500", "40/12.5", "850" after the letter. "3/12" is three months, "2500 g" the weight of a newborn, "45"
@@ -154,6 +156,20 @@ const AGE_NEXT = rx(
 );
 const AGE_AND_GENDER = rx(`^${SEP}\\d{1,3}${SEP}(?:${YEARS})?${SEP}${GENDER}`);
 
+/** The word that names a medicine: "zorvix" of "Tab. Zorvix 10". */
+const nameWord = (name: string) =>
+  name
+    .toLowerCase()
+    .match(/[a-z]{3,}/g)
+    ?.find((w) => !NOT_A_NAME.has(w));
+/**
+ * True when the number after these words is a strength and no age: a medicine is asked for, or one of the words is a
+ * medicine of the report or what a brand adds to its name ("Zorvix Forte 40").
+ */
+const isStrengthOf = ({ words }: Name, { wanted, known = [] }: MedicineContext) =>
+  wanted ||
+  words.some((w, i) => (i > 0 && BRAND_WORD.test(w)) || known.some((name) => nameWord(name) === w.toLowerCase()));
+
 /**
  * True when a message starts with a medicine that has the letter of a gender in its name: "Zorvix M 0.2/500". "Ravi M"
  * is a patient, unless the question asks for a medicine.
@@ -162,11 +178,6 @@ function medicineFirst(text: string, { wanted = false, known = [] }: MedicineCon
   const first = text.match(/^\s*([a-z]{3,})/i);
   const word = first?.[1].toLowerCase() ?? "";
   if (!first || NOT_A_NAME.has(word)) return false;
-  const nameWord = (name: string) =>
-    name
-      .toLowerCase()
-      .match(/[a-z]{3,}/g)
-      ?.find((w) => !NOT_A_NAME.has(w));
   if (!AGE_AND_GENDER.test(text.slice(first[0].length)) && known.some((name) => nameWord(name) === word)) return true;
   const letter = text.match(LETTER_AFTER_NAME);
   if (!letter) return false;
@@ -230,11 +241,12 @@ function namesIn(text: string, asked: boolean, medicines: MedicineContext): { pa
     const after = text.slice(name.end);
     const several = name.words.length > 1;
     const capitals = name.words.every((w) => /^[A-Z]/.test(w));
+    const isStrength = !asked && ONLY_NUMBER.test(after) && isStrengthOf(name, medicines);
     if (
       titled ||
       PATIENT_NEXT.test(after) ||
       (after.match(RELATION)?.index ?? 99) <= 2 ||
-      ((asked || several) && AGE_AND_END.test(after)) ||
+      ((asked || several) && AGE_AND_END.test(after) && !isStrength) ||
       ((asked || (several && capitals)) && YEARS_NEXT.test(after)) ||
       (nameWord && !after.trim()) ||
       (patientWord && several && capitals)

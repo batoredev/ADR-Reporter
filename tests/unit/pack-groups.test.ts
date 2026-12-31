@@ -4,8 +4,10 @@ import {
   choosePack,
   groupPacks,
   joinByBatch,
+  labelsOfBox,
   looksAlike,
   mergeDuplicateRows,
+  packsNamed,
   reportName,
   type MedicineReading,
 } from "@/lib/domain/pack-groups";
@@ -518,6 +520,55 @@ describe("the name the packs give", () => {
       expect(brandOnPacks(readings, packs[0])).toEqual({ brand: "Metformin XR 500 mg", several: false });
     }
   });
+
+  describe("with a side that only says what is in it", () => {
+    const contents = "Paracetamol Tablets IP 500 mg";
+    const both = <T>(a: T, b: T) => [
+      [a, b],
+      [b, a],
+    ];
+    it("is the brand on the front, whichever photo came first", () => {
+      const front = shows({ name: "Calpol 500", composition: contents });
+      const back = shows({ name: contents, batch: "PK77001", expiry: "2027-08" });
+      for (const readings of both(front, back)) {
+        const packs = groupPacks(readings);
+        expect(packs).toHaveLength(1);
+        expect(brandOnPacks(readings, packs[0])).toEqual({ brand: "Calpol 500", several: false });
+      }
+    });
+    it("stays the name of a pack that has a batch of its own", () => {
+      const calpol = shows({ name: "Calpol 500", composition: contents, batch: "CL50001", expiry: "2027-08" });
+      const generic = shows({ name: contents, batch: "GN60002", expiry: "2028-01" });
+      for (const readings of both(calpol, generic)) {
+        const packs = groupPacks(readings);
+        expect(packs).toHaveLength(2);
+        const name = (batch: string) =>
+          brandOnPacks(
+            readings,
+            packs.find((p) => p.batch === batch)!,
+          ).brand;
+        expect(name("GN60002")).toBe(contents);
+        expect(name("CL50001")).toBe("Calpol 500");
+      }
+    });
+  });
+});
+
+describe("the packs of the product that was named", () => {
+  const contents = "Telmisartan Tablets IP 40 mg";
+  const packs = groupPacks([
+    shows({ name: "Velpran 40", composition: contents, batch: "VP20002" }),
+    shows({ name: "Zorvix 40", composition: contents, batch: "ZX30003" }),
+  ]);
+  it.each(["Zorvix 40", "Zorvix 40 mg", "Zorvix 40 tablets", "Zorvix 40 (Telmisartan 40 mg)"])(
+    "are not those of another brand with the same contents: %s",
+    (name) => {
+      expect(packsNamed(packs, [name]).map((p) => p.batch)).toEqual(["ZX30003"]);
+    },
+  );
+  it("are all of them for a name that does not tell the brand", () => {
+    expect(packsNamed(packs, ["Telmisartan 40 mg"])).toEqual(packs);
+  });
 });
 
 describe("names of one medicine", () => {
@@ -734,5 +785,115 @@ describe("two entries of one medicine", () => {
     });
     expect(merge(values, true)).toMatchObject([{ lost: [{ field: "dose", value: "2 tabs" }] }]);
     expect(values.suspectedMedicines).toHaveLength(1);
+  });
+});
+
+describe("what the sides of one box say is in it", () => {
+  const SLOW = "Metformin Hydrochloride Prolonged-Release Tablets IP";
+  const PLAIN = "Metformin Hydrochloride IP 500 mg";
+  it("is the side that tells the kind, whichever side is in hand", () => {
+    expect(labelsOfBox([PLAIN], [SLOW])).toEqual([SLOW]);
+    expect(labelsOfBox([SLOW], [PLAIN])).toEqual([SLOW]);
+    // A side with only the brand or the maker.
+    expect(labelsOfBox([], [PLAIN, SLOW])).toEqual([SLOW]);
+  });
+  it("is the side in hand when no side tells a kind", () => {
+    expect(labelsOfBox([PLAIN], ["Metformin Tablets IP"])).toEqual([PLAIN]);
+    expect(labelsOfBox([], [])).toEqual([]);
+  });
+  it("takes nothing from a label with another ingredient or strength", () => {
+    expect(labelsOfBox([PLAIN], ["Gliclazide Prolonged-Release Tablets"])).toEqual([PLAIN]);
+    expect(labelsOfBox([PLAIN], ["Metformin Prolonged-Release Tablets 1000 mg"])).toEqual([PLAIN]);
+  });
+});
+
+describe("two fronts without a number, where only the contents tell the strength", () => {
+  const front = (composition: string, more: Partial<MedicineReading> = {}) =>
+    shows({ name: "Quelmar", composition, ...more });
+  const products = (...readings: MedicineReading[]) => groupPacks(readings).flatMap((p) => p.product ?? []);
+  it("are two products, and a name with the strength finds the right one", () => {
+    const packs = groupPacks([front("Telmisartan Tablets IP 20 mg"), front("Telmisartan Tablets IP 40 mg")]);
+    expect(packs.map((p) => p.product)).toEqual([
+      "Quelmar (Telmisartan Tablets IP 20 mg)",
+      "Quelmar (Telmisartan Tablets IP 40 mg)",
+    ]);
+    expect(packsNamed(packs, ["Quelmar 40"])).toEqual([packs[1]]);
+    expect(packsNamed(packs, ["Quelmar 20"])).toEqual([packs[0]]);
+    expect(packsNamed(packs, ["Quelmar"])).toEqual(packs);
+  });
+  it("are two products when one of them has its number on the front", () => {
+    const numbered = shows({ name: "Quelmar 20", composition: "Telmisartan Tablets IP 20 mg" });
+    expect(products(numbered, front("Telmisartan Tablets IP 40 mg"))).toHaveLength(2);
+    expect(products(numbered, front("Telmisartan Tablets IP 20 mg"))).toEqual([]);
+  });
+  it.each(["Quelmar B12", "Quelmar Q10 Plus", "Quelmar D3", "Quelmar 3 Plus"])(
+    "are two products when the number on both is no strength: %s",
+    (name) => {
+      const [ten, twenty] = [10, 20].map((n) => shows({ name, composition: `Felicin Tablets ${n} mg` }));
+      expect(products(ten, twenty)).toHaveLength(2);
+      expect(products(twenty, ten)).toHaveLength(2);
+      expect(products(ten, shows({ name, composition: "Felicin 10 mg" }))).toEqual([]);
+    },
+  );
+  it.each<[string, MedicineReading[]]>([
+    ["the same contents", [front("Telmisartan Tablets IP 20 mg"), front("Telmisartan 20 mg")]],
+    [
+      "one number on both fronts that one label says, and the weight of the salt on the other",
+      [
+        shows({ name: "Quelcal 500", composition: "Calcium 500 mg" }),
+        shows({ name: "Quelcal 500", composition: "Calcium 1250 mg" }),
+      ],
+    ],
+    ["contents hard to read", [front("Telmisartan 20 mg"), front("Telmisartan 40 mg", { compositionUncertain: true })]],
+    [
+      "one batch number: one of them was read wrongly",
+      [front("Telmisartan 20 mg", { batch: "VDX00417" }), front("Telmisartan 40 mg", { batch: "VDX00417" })],
+    ],
+    [
+      "a part of the contents without its amount",
+      [front("Telmisartan and Amlodipine Tablets IP"), front("Telmisartan 40 mg + Amlodipine 5 mg")],
+    ],
+    ["no amount on one side", [front("Telmisartan 40 mg"), front("Telmisartan Tablets IP")]],
+    [
+      "a number on both fronts, which decides",
+      [
+        shows({ name: "Quelmar 20", composition: "Telmisartan 20 mg" }),
+        shows({ name: "Quelmar 20", composition: "Telmisartan 200 mg" }),
+      ],
+    ],
+  ])("are one product with %s", (_, readings) => expect(products(...readings)).toEqual([]));
+});
+
+describe("two fronts of one medicine that may be two products", () => {
+  const products = (...readings: MedicineReading[]) => groupPacks(readings).flatMap((p) => p.product ?? []);
+  const label = "Telmisartan Tablets IP 40 mg";
+  const both = (a: Partial<MedicineReading>, b: Partial<MedicineReading>) => {
+    const [x, y] = [a, b].map((r) => shows({ composition: label, ...r }));
+    expect(products(y, x)).toHaveLength(products(x, y).length);
+    return products(x, y);
+  };
+  it("are two brands with the same contents, also when no list has them", () => {
+    expect(both({ name: "Velpran 40" }, { name: "Zorvix 40" })).toEqual(["Velpran 40", "Zorvix 40"]);
+    expect(both({ name: "Velpran" }, { name: "Zorvix" })).toEqual(["Velpran", "Zorvix"]);
+    expect(both({ name: "Telma 40" }, { name: "Zorvix 40" })).toEqual(["Telma 40", "Zorvix 40"]);
+  });
+  it.each<[string, Partial<MedicineReading>, Partial<MedicineReading>]>([
+    ["the ingredient on the other side", { name: "Zorvix 40" }, { name: "Telmisartan 40 mg" }],
+    ["the brand read with a slip", { name: "Zorvix 40" }, { name: "Zorvlx 40" }],
+    ["the brand in two words", { name: "NidraTone 40" }, { name: "Nidra Tone 40" }],
+    ["a word before the brand", { name: "New Zorvix 40" }, { name: "Zorvix 40" }],
+    ["the maker read as the name", { name: "Zorvix 40" }, { name: "Northcross", manufacturer: "Northcross Labs" }],
+    ["a name that was hard to read", { name: "Zorvix 40" }, { name: "Velpran 40", uncertain: true }],
+    ["one batch number", { name: "Zorvix 40", batch: "VDX00417" }, { name: "Velpran 40", batch: "VDX00417" }],
+  ])("are one product with %s", (_, a, b) => expect(both(a, b)).toEqual([]));
+  it("are two products when one label has an ingredient more", () => {
+    const two = "Felicin 40 mg + Samtide 5 mg";
+    const three = `${two} + Norpide 10 mg`;
+    expect(both({ name: "Zorvix", composition: two }, { name: "Zorvix", composition: three })).toEqual([
+      `Zorvix (${two})`,
+      `Zorvix (${three})`,
+    ]);
+    const unsure = { name: "Zorvix", composition: three, compositionUncertain: true };
+    expect(both({ name: "Zorvix", composition: two }, unsure)).toEqual([]);
   });
 });

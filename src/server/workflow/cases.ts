@@ -10,6 +10,7 @@ import {
   toFormValues,
   type CaseFormValues,
 } from "@/lib/domain/case-form";
+import { otherPackBlocks } from "@/lib/domain/pack-details";
 import { changedPaths, fieldLabel } from "@/lib/domain/case-fields";
 import { assessCompleteness, type Finding } from "@/lib/domain/completeness";
 import { claimsAbout, openContradictions, type Contradiction } from "@/lib/domain/contradictions";
@@ -22,6 +23,7 @@ import { formatCaseNumber } from "@/lib/domain/labels";
 import { buildCaseSnapshot, caseSnapshotInclude } from "@/lib/domain/snapshot";
 import { todayInAppZone } from "@/lib/format";
 import { writeAudit } from "@/server/audit";
+import { filledFromOtherPacks, severalPacks } from "@/server/workflow/pack-sources";
 import type { CurrentUser } from "@/server/auth/current-user";
 import { db } from "@/server/db";
 import { readGroup } from "./database-reads";
@@ -406,7 +408,8 @@ export async function photosBlockingSubmit(client: Tx, caseId: string): Promise<
   // A read page keeps its claim until the report is filled from it.
   const notFilled = new Set(jobs.filter((j) => j.status === "SUCCEEDED" && j.leaseToken).map((j) => j.documentId));
   // After several failed tries the report can be submitted: what may be missing is then named for the reporter to check.
-  const { unfilled } = chatState(chat?.state);
+  const state = chatState(chat?.state);
+  const { unfilled } = state;
   const taken = leftOut.size
     ? await client.fieldProvenance.groupBy({
         by: ["documentId"],
@@ -415,6 +418,7 @@ export async function photosBlockingSubmit(client: Tx, caseId: string): Promise<
       })
     : [];
   return [
+    ...(await otherPacksBlocking(client, caseId, state)),
     ...[...reading].map((id) => ({
       path: "documents",
       message: `${names.get(id)} is still being read. Wait for it, or skip it in the Files tab of the chat`,
@@ -444,6 +448,19 @@ export async function photosBlockingSubmit(client: Tx, caseId: string): Promise<
       message: `${t._count._all} detail${t._count._all === 1 ? "" : "s"} in the report still come from ${names.get(t.documentId!) ?? "a photo"}, which was left out as another patient's. Change or clear them in the form`,
     })),
   ];
+}
+
+/**
+ * A medicine renamed in the form to another photographed product keeps the batch number, expiry date and maker of the
+ * pack before until the chat is opened. What the reporter typed is theirs, and is only pointed out.
+ */
+async function otherPacksBlocking(client: Tx, caseId: string, state: ReturnType<typeof chatState>): Promise<Finding[]> {
+  if (!severalPacks(state)) return [];
+  const c = await client.adrCase.findUniqueOrThrow({ where: { id: caseId }, include: caseSnapshotInclude });
+  return (await filledFromOtherPacks(client, caseId, toFormValues(c), state)).map((m) => ({
+    path: `suspectedMedicines.${m.index}.${m.fields[0]}`,
+    message: otherPackBlocks(m),
+  }));
 }
 
 export async function submitCase(
@@ -516,7 +533,9 @@ export async function submitCase(
       where: { id: c.id },
       data: {
         status: resubmission ? "RESUBMITTED" : "SUBMITTED",
-        ...(open.length || input.patient === "UNKNOWN" ? { isPotentiallySerious: true } : {}),
+        // Worked out again each time: what made an earlier version urgent may be settled by now.
+        isPotentiallySerious:
+          caseFieldsFromForm(values).isPotentiallySerious || open.length > 0 || input.patient === "UNKNOWN",
         firstSubmittedAt: c.firstSubmittedAt ?? now,
         lastSubmittedAt: now,
         currentVersion: versionNo,

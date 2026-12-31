@@ -10,6 +10,9 @@ import {
   TAKEN_NOTE,
   WAITING_NOTE,
   noRoomMessage,
+  UNLISTED_NOTE,
+  notListed,
+  unlistedMessage,
   type RowList,
   CASE_FIELDS,
   chatState,
@@ -21,6 +24,8 @@ import {
   type ChatState,
 } from "@/lib/domain/report-chat";
 import { openContradictions } from "@/lib/domain/contradictions";
+import { changedAgainstPacks } from "@/lib/domain/pack-details";
+import { detailSources } from "@/server/workflow/pack-sources";
 import { sameWording } from "@/lib/domain/pack-groups";
 import { db } from "@/server/db";
 import { writeAudit } from "@/server/audit";
@@ -241,18 +246,34 @@ export async function buildReportSummary(
     (n) =>
       !rows.has(n.key) &&
       (["HELD", "SIMILAR", "MERGED"].includes(n.kind) ||
-        /^(?:strength|placed|packs?|entry|form|product|typed|shared|taken):/.test(n.key)) &&
+        /^(?:strength|placed|packs?|unlisted|entry|form|product|typed|shared|taken):/.test(n.key)) &&
       // Settled in the form: only one suspected medicine is left.
       (n.key.startsWith(NO_ROOM_NOTE)
         ? missingFrom(n).length > 0
-        : n.key === WAITING_NOTE
-          ? // Until each of them is in the report, also when it was added in the form.
-            n.value.split("\n").some((name) => !medicines.some((m) => sameWording(m.name, name)))
-          : /^(?:shared|typed|taken):/.test(n.key)
-            ? // Until it, or one of the two, is taken out or renamed in the form.
-              n.value.split("\n").every((name) => medicines.some((m) => sameWording(m.name, name)))
-            : n.kind !== "UNDECIDED" || values.suspectedMedicines.filter((m) => m.name.trim()).length > 1),
+        : n.key.startsWith(UNLISTED_NOTE)
+          ? notListed(n.value.split("\n"), medicines).length > 0
+          : n.key === WAITING_NOTE
+            ? // Until each of them is in the report, also when it was added in the form.
+              n.value.split("\n").some((name) => !medicines.some((m) => sameWording(m.name, name)))
+            : /^(?:shared|typed|taken):/.test(n.key)
+              ? // Until it, or one of the two, is taken out or renamed in the form.
+                n.value
+                  .split("\n")
+                  .filter(Boolean)
+                  .every((name) => medicines.some((m) => sameWording(m.name, name)))
+              : n.kind !== "UNDECIDED" || values.suspectedMedicines.filter((m) => m.name.trim()).length > 1),
   );
+  const typedRows = values.suspectedMedicines;
+  const changed = changedAgainstPacks(typedRows, state, detailSources(provenance, typedRows, state))
+    // Said already beside the value itself: the photo reads another batch number.
+    .filter(({ path }) => !path || ![...used].some((n) => n.key === path && n.kind === "CONFLICT"))
+    .map(({ index, name, message }, at): ChatNote => ({
+      key: `changed:${typedRows[index].id ?? index}:${at}`,
+      kind: "CONFLICT",
+      label: name,
+      value: "",
+      message,
+    }));
   const unfilled: ChatNote[] =
     state.unfilled === undefined
       ? []
@@ -268,11 +289,14 @@ export async function buildReportSummary(
         ];
   const current = [
     ...unfilled,
+    ...changed,
     ...used,
     ...general.map((n) =>
       n.key.startsWith(NO_ROOM_NOTE)
         ? { ...n, message: noRoomMessage(n.key.slice(NO_ROOM_NOTE.length) as RowList, missingFrom(n)) }
-        : n,
+        : n.key.startsWith(UNLISTED_NOTE)
+          ? { ...n, message: unlistedMessage(notListed(n.value.split("\n"), medicines)) }
+          : n,
     ),
   ];
   // The app's own description repeats what the report has, also what is still marked for a look.

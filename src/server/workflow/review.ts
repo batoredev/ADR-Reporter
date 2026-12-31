@@ -3,7 +3,9 @@ import type { Prisma } from "@/generated/prisma/client";
 import { ChecklistItemKey, type CaseStatus } from "@/generated/prisma/enums";
 import { canReview } from "@/lib/domain/access";
 import { toFormValues } from "@/lib/domain/case-form";
+import { otherPackFound } from "@/lib/domain/pack-details";
 import { isDefinitelyBefore } from "@/lib/domain/partial-date";
+import { chatState } from "@/lib/domain/report-chat";
 import { buildCaseSnapshot, caseSnapshotInclude } from "@/lib/domain/snapshot";
 import { isDemoMode } from "@/lib/demo";
 import { todayInAppZone } from "@/lib/format";
@@ -15,6 +17,7 @@ import { saveFile } from "@/server/storage";
 import { contradictionsBeforeApproval, lockCase } from "./cases";
 import { WorkflowError } from "./errors";
 import { setLearningStatus } from "./learning";
+import { filledFromOtherPacks } from "./pack-sources";
 import { currentHold, notice, requireNoHold } from "./review-followup";
 import { PAGE_MESSAGES } from "@/lib/domain/page-messages";
 
@@ -399,6 +402,10 @@ export async function approveCase(user: CurrentUser, caseId: string, expectedVer
       }
       const open = await contradictionsBeforeApproval(tx, c, toFormValues(c));
       if (open.length) throw new WorkflowError(open.join(" "));
+      // Sent by an earlier version of the app, or changed since: another pack's batch number is never approved unseen.
+      const chat = await tx.reportChat.findUnique({ where: { caseId: c.id }, select: { state: true } });
+      const [mixed] = chat ? await filledFromOtherPacks(tx, c.id, toFormValues(c), chatState(chat.state)) : [];
+      if (mixed) throw new WorkflowError(`Return this report to correct its medicine. ${otherPackFound(mixed)}.`);
       if (c.ageValue !== null && !c.ageUnit)
         throw new WorkflowError("Return this report to confirm the age unit before approval.");
       if (isDefinitelyBefore(c.reactionStartDate, c.dateOfBirth))

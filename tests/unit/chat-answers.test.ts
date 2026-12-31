@@ -5,7 +5,9 @@ import {
   madeNotExpiry,
   medicineDetails,
   medicinesNamed,
+  namesInList,
   nameTyped,
+  nameWithContents,
   onlyKind,
   packDetails,
   pressedLabel,
@@ -524,6 +526,11 @@ describe("the medicine typed when its name was hard to read", () => {
     ["No-Spa 40 mg", "No-Spa 40 mg"],
     ["Yees D tablet", "Yees D tablet"],
     ["COVID vaccine", "COVID vaccine"],
+    // How old the patient is, typed before the name.
+    ["40 yrs old, Zorvix 10", "Zorvix 10"],
+    ["40 years old female, Zorvix 10", "Zorvix 10"],
+    ["aged 40, Zorvix 10", "Zorvix 10"],
+    ["Zorvix 40", "Zorvix 40"],
   ])("%s", (text, name) => expect(nameTyped(text)).toBe(name));
   it.each([
     "same",
@@ -541,6 +548,15 @@ describe("the medicine typed when its name was hard to read", () => {
     "tablet",
     "not clear",
     "maybe Yees D",
+    "40 years",
+    "aged 40",
+    "he is 40 years old",
+    "6 months old",
+    "for 3 months",
+    "for 3 days",
+    "after 2 days",
+    "10 days ago",
+    "for two weeks now",
   ])("gives no name: %s", (text) => expect(nameTyped(text)).toBeNull());
   it("tells a kind of medicine from a name, in any script", () => {
     for (const kind of ["the antibiotic", "a painkiller tablet", "none of these"])
@@ -711,5 +727,63 @@ describe("a role or a treatment that is denied", () => {
       "a rash caused by amoxicillin two years ago",
     ])
       expect(causeStated(text, "Amoxicillin"), text).toBe(false);
+  });
+});
+
+describe("several names typed in one answer", () => {
+  it.each([
+    ["Zorvix 80 and Nuvix 10", ["Zorvix 80", "Nuvix 10"]],
+    ["Zorvix 80, Nuvix 10", ["Zorvix 80", "Nuvix 10"]],
+    ["zorvix 80 & nuvix 10.", ["zorvix 80", "nuvix 10"]],
+    ["Zorvix 80, Nuvix 10 and Velpran SR 20", ["Zorvix 80", "Nuvix 10", "Velpran SR 20"]],
+    ["Zorvix 40/5 and Nuvix 10mg", ["Zorvix 40/5", "Nuvix 10mg"]],
+  ])("%s", (answer, names) => {
+    expect(namesInList(answer)).toEqual(names);
+  });
+
+  // One product, or not clearly several: as typed, as before.
+  it.each([
+    "Zorvix 80",
+    "Zorvix 40 + 5",
+    "Telmisartan 40 + Amlodipine 5",
+    "Zorvix 80 and 40",
+    "Zorvix and Nuvix 10",
+    "Zorvix 80, not Nuvix 10",
+    "Zorvix 80 but not Nuvix 10",
+    "Zorvix 80 or Nuvix 10",
+    "Zorvix 80, Nuvix 10 or Velpran 20",
+    "Zorvix 80 and then 10",
+    "Zorvix 80 and day 3",
+  ])("stays one: %s", (answer) => {
+    expect(namesInList(answer)).toEqual([answer]);
+  });
+});
+
+describe("a brand typed with its contents in brackets", () => {
+  it.each([
+    ["Zorvix 40 (Telmisartan 40 mg)", "Zorvix 40 (Telmisartan 40 mg)"],
+    ["Crocin 500 (Paracetamol 500 mg)", "Crocin 500 (Paracetamol 500 mg)"],
+    ["Zorvix (telmisartan) 40 mg", "Zorvix (telmisartan) 40 mg"],
+    ["Tab Zorvix 40 (Telmisartan)", "Zorvix 40 (Telmisartan)"],
+    ["Zorvix AM (Telmisartan 40 mg + Amlodipine 5 mg)", "Zorvix AM (Telmisartan 40 mg + Amlodipine 5 mg)"],
+    ["Zorvix 500 (Paracetamol Tablets IP 500 mg)", "Zorvix 500 (Paracetamol Tablets IP 500 mg)"],
+  ])("is one name: %s", (answer, name) => {
+    expect(nameWithContents(answer)).toBe(name);
+  });
+  it.each([
+    "Zorvix 40",
+    "Zorvix 40 (stopped)",
+    "Zorvix 40 (since Monday)",
+    "Zorvix 40 (not Telmisartan)",
+    "Zorvix 40 (with Telmisartan)",
+    "Zorvix 40 (stopped Telmisartan)",
+    "Zorvix 40 (Telmisartan stopped)",
+    "Zorvix 40 (instead of Telmisartan)",
+    "Zorvix 40 (allergic to Telmisartan)",
+    "Zorvix 650 (Dolo 650)",
+    "Zorvix 40 and Nuvix 10 (Telmisartan)",
+    "(Telmisartan 40 mg)",
+  ])("is not read into: %s", (answer) => {
+    expect(nameWithContents(answer)).toBeNull();
   });
 });

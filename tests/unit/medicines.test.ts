@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  dosageForm,
   bestMedicineName,
   compareMedicines,
   differentIngredients,
   findMedicineMentions,
+  foodOf,
   frequencyCode,
   inferRoute,
   isFormWord,
@@ -500,11 +502,19 @@ describe("what a pack says that the prescribed name does not", () => {
     ["Clotrimazole cream", "Candid cream", "Clotrimazole Gel 1% w/w", "form"],
     ["Omeprazole capsule", "Omez capsule", "Omeprazole IP (as enteric coated granules) 20 mg", null],
     ["Omeprazole capsule", "Omez capsule", "Omeprazole gastro-resistant granules 20 mg", null],
+    ["Domperidone SR capsule", "Zorvane SR capsule", "Domperidone (prolonged release granules) 30 mg", null],
+    ["Domperidone SR capsule", "Zorvane SR capsule", "Domperidone (as sustained-release pellets) 30 mg", null],
     ["Inj. Pantoprazole 40 mg", "Pan 40 injection", "Pantoprazole Sodium freeze-dried powder 40 mg", null],
     ["Paracetamol drops", "Calpol drops", "Paracetamol Paediatric Oral Suspension IP 100 mg/ml", null],
     // Drops for a child are sold as a suspension.
     ["Paracetamol drops", "Calpol", "Paracetamol Paediatric Oral Suspension IP 100 mg/ml", null],
     ["Paracetamol 500 mg", "Calpol", "Paracetamol 500 mg", null],
+    // A brand spelt almost like its ingredient does not say "not extended release"; the ingredient itself does.
+    ["Gliclazin 60 mg", "Gliclazin GRX - 60", "Gliclazide Extended Release Tablets", null],
+    ["Gliclazin 60 mg", "Gliclazin 60", "Gliclazide Extended Release Tablets", null],
+    ["Gliclazide 60 mg", "Gliclazin GRX - 60", "Gliclazide Extended Release Tablets", "kind"],
+    ["Gliclazide 60 mg", "Gliclazide 60", "Gliclazide Extended Release Tablets", "kind"],
+    ["Metformin 500 mg", "Metformin 500", "Metformin Prolonged-Release Tablets IP", "kind"],
   ])("takes the form from the composition: %s / %s + %s", (prescribed, name, composition, difference) => {
     expect(packDifference(prescribed, { name, composition })).toBe(difference);
   });
@@ -802,6 +812,34 @@ describe("frequencies in different words", () => {
     expect(frequencyCode("0-0-1")).toBe(frequencyCode("at night"));
     expect(frequencyCode("BD")).toBe("2/day");
     expect(frequencyCode("when the itch is bad")).toBeNull();
+  });
+  it.each([
+    ["1-0-0 A/F", "1/day"],
+    ["1-0-0 B-F", "1/day"],
+    ["OD B/F", "1/day"],
+    ["A/F 1-0-1", "2/day"],
+    ["TDS (after food)", "3/day"],
+    ["three times a day, before meals", "3/day"],
+    ["1-0-1 p.c.", "2/day"],
+    ["HS with food", "night"],
+    // Food alone does not say how often, and neither does another note.
+    ["A/F", null],
+    ["after food", null],
+    ["1-0-0 if BP is high", null],
+    ["OD x 5 days", null],
+  ])("reads %s without the note about food", (text, code) => {
+    expect(frequencyCode(text)).toBe(code);
+  });
+  it.each([
+    ["1-0-0 A/F", "after"],
+    ["OD B-F", "before"],
+    ["TDS before meals", "before"],
+    ["BD p.c.", "after"],
+    ["with food", "with"],
+    ["1-0-0", null],
+    ["once a day", null],
+  ])("knows whether %s is before or after food", (text, food) => {
+    expect(foodOf(text)).toBe(food);
   });
 });
 
@@ -1463,4 +1501,152 @@ describe("labels of two packs that name different active ingredients", () => {
     expect(differentIngredients(a, b)).toBe(two);
     expect(differentIngredients(b, a)).toBe(two);
   });
+});
+
+describe("DSR, which is domperidone in slow release", () => {
+  const LABEL =
+    "Rabeprazole 20 mg (gastro-resistant granules) with Domperidone 25 mg (Prolonged release granules) in a capsule";
+  it.each([
+    ["Nidrapan DSR", LABEL],
+    ["Nidrapan DSR OD", LABEL],
+    ["Nidrapan DSR", "Rabeprazole + Domperidone SR"],
+    ["Nidrapan DSR (Rabeprazole & Domperidone Sustained Release Capsules)", "Nidrapan DSR"],
+    ["Nidrapan DSR (Rabeprazole & Domperidone Sustained Release Capsules)", LABEL],
+  ])("is what the label says in words: %s / %s", (name, label) => {
+    expect(productDifference(name, label)).toBeNull();
+    expect(productDifference(label, name)).toBeNull();
+    expect(packDifference(name, { name: label, composition: label })).toBeNull();
+    expect(packDifference(label, { name, composition: LABEL })).toBeNull();
+  });
+  it.each([
+    ["Nidrapan DSR", "Rabeprazole 20 mg + Domperidone 10 mg capsule"],
+    ["Nidrapan DSR", "Rabeprazole SR 20 mg"],
+    ["Nidrapan DSR", "Nidrapan D"],
+    ["Rabeprazole + Domperidone", LABEL],
+    ["Domperidone 10 mg", "Domperidone SR 30 mg"],
+  ])("is not every medicine with domperidone or slow release: %s / %s", (a, b) => {
+    expect(productDifference(a, b)).toBe("kind");
+    expect(productDifference(b, a)).toBe("kind");
+    expect(packDifference(a, { name: b })).toBe("kind");
+  });
+});
+
+describe("a kind written with full stops", () => {
+  it.each([
+    ["Norvamet S.R. 500", "Norvamet SR 500"],
+    ["Norvamet-850 X.R.", "Norvamet-850 XR"],
+    ["norvamet x.r 850", "Norvamet XR 850"],
+    ["Metformin C. R. 500 mg", "Metformin CR 500 mg"],
+    ["Nidrapan D.S.R.", "Nidrapan DSR"],
+    ["Crolin D.S. syrup", "Crolin DS syrup"],
+  ])("is the same product: %s / %s", (dotted, plain) => {
+    expect(productDifference(dotted, plain)).toBeNull();
+    expect(packDifference(dotted, { name: plain })).toBeNull();
+    expect(packDifference(plain, { name: dotted })).toBeNull();
+    expect(medicineKey(dotted)).toBe(medicineKey(plain));
+  });
+  it("is still another product than the one without it", () => {
+    expect(productDifference("Norvamet S.R. 500", "Norvamet 500")).toBe("kind");
+    expect(productDifference("Nidrapan D.S.R.", "Nidrapan D")).toBe("kind");
+  });
+  it.each([
+    // The price, the rectum, a doctor's degree, and initials are no kinds.
+    ["Norvamet 500 M.R.P. 120", "Norvamet 500"],
+    ["Paracetamol 170 mg P.R.", "Paracetamol 170 mg"],
+    ["Norvamet 500 (Dr. S.R.Mehta)", "Norvamet 500"],
+  ])("is not found in: %s", (text, name) => expect(productDifference(text, name)).not.toBe("kind"));
+});
+
+describe("the strength on the front of a pack that also shows its contents", () => {
+  it.each([
+    ["Telma 40 (Telmisartan Tablets IP 40 mg)", "Telma 80"],
+    ["Telma 40 (Telmisartan Tablets IP 40 mg)", "Telma 20"],
+    ["Telma 40 (Telmisartan Tablets IP 40 mg)", "Telmisartan 80 mg"],
+    ["Norvamet 500 (Metformin 500 mg)", "Norvamet 1000"],
+    ["Rozavel EZ 10 (Rosuvastatin 10 mg + Ezetimibe 10 mg)", "Rozavel EZ 20"],
+    ["Rozavel EZ 20 (Rosuvastatin 20 mg + Ezetimibe 10 mg)", "Rozavel EZ 10"],
+    ["Rozavel EZ 20 (Rosuvastatin 20 mg + Ezetimibe 10 mg)", "Rozavel EZ 10 mg"],
+    ["Telma 40 mg (Telmisartan 40 mg)", "Telma 80"],
+    ["Augmentin 625 (Amoxycillin 500 mg + Clavulanic acid 125 mg)", "Augmentin 1250"],
+    ["Shelcal 500 (Calcium 500 mg + Vitamin D3 250 IU)", "Shelcal 1000"],
+    ["Encorate Chrono 300 (Sodium Valproate 200 mg + Valproic acid 87 mg)", "Encorate Chrono 600"],
+    ["Encorate Chrono 300 (Sodium Valproate 200 mg + Valproic acid 87 mg)", "Encorate Chrono 500"],
+  ])("is not added to them: %s / %s", (label, name) => {
+    expect(productDifference(label, name)).toBe("strength");
+    expect(productDifference(name, label)).toBe("strength");
+  });
+  it.each([
+    ["Telma 40 (Telmisartan Tablets IP 40 mg)", "Telma 40"],
+    ["Telma 40 (Telmisartan Tablets IP 40 mg)", "Telmisartan 40 mg"],
+    ["Rozavel EZ 10 (Rosuvastatin 10 mg + Ezetimibe 10 mg)", "Rozavel EZ 10"],
+    ["Augmentin 625 (Amoxycillin 500 mg + Clavulanic acid 125 mg)", "Augmentin 625"],
+    ["Augmentin (Amoxycillin 500 mg + Clavulanic acid 125 mg)", "Augmentin 625"],
+    ["Augmentin 500/125 mg", "Augmentin 625"],
+    ["Encorate Chrono 300 (Sodium Valproate 200 mg + Valproic acid 87 mg)", "Encorate Chrono 300"],
+    ["Encorate Chrono (Sodium Valproate 200 mg + Valproic acid 87 mg)", "Encorate Chrono 300"],
+    ["Shelcal 500 (Calcium 500 mg + Vitamin D3 250 IU)", "Shelcal 500"],
+  ])("is the same product: %s / %s", (label, name) => {
+    expect(productDifference(label, name)).toBeNull();
+    expect(productDifference(name, label)).toBeNull();
+  });
+});
+
+describe("granules inside a capsule or tablet", () => {
+  it.each([
+    ["Rabeprazole 20 mg (gastro-resistant granules) in a capsule", "capsule"],
+    ["Omeprazole Capsules IP 20 mg (as enteric coated granules)", "capsule"],
+    ["Zorvane tablet, 20 mg as coated granules", "tablet"],
+    ["Racecadotril granules 15 mg", "powder"],
+    ["Fosfomycin granules, 3 g sachet", "powder"],
+    ["Protein powder with a scoop", "powder"],
+  ])("are not its form: %s", (text, form) => expect(dosageForm(text)).toBe(form));
+});
+
+describe("a salt after the name of a medicine", () => {
+  const found = (text: string) => findMedicineMentions(text).map((m) => m.quote);
+
+  it.each([
+    "Diclofenac sodium 50 mg",
+    "Diclofenac potassium 50 mg",
+    "Losartan potassium 50 mg tablet",
+    "Pantoprazole sodium 40",
+    "Felicin sodium 10 mg",
+    "Felicin potassium 10 mg",
+    "Metformin hydrochloride 500 mg",
+    "Sodium valproate 200 mg",
+    "Potassium chloride 600 mg",
+  ])("belongs to it, and is no medicine of its own: %s", (text) => {
+    expect(found(text)).toEqual([text]);
+  });
+
+  it.each([
+    ["Diclofenac sodium valproate 200 mg", ["Diclofenac", "sodium valproate 200 mg"]],
+    ["Telmisartan potassium chloride 600 mg", ["Telmisartan", "potassium chloride 600 mg"]],
+    ["Amoxicillin 500 mg, potassium citrate 5 mg", ["Amoxicillin 500 mg", "potassium citrate 5 mg"]],
+  ])("starts the next medicine when that is its name: %s", (text, names) => {
+    expect(found(text)).toEqual(names);
+  });
+
+  it.each([
+    ["Telmisartan sodium 130", ["Telmisartan"]],
+    ["Telmisartan sodium 128 mmol/l", ["Telmisartan"]],
+    ["Telmisartan potassium 5.9", ["Telmisartan"]],
+    ["Telmisartan potassium 6", ["Telmisartan"]],
+    ["Telmisartan potassium 5.9 mEq/L", ["Telmisartan"]],
+  ])("is a test result beside a number that only a test gives: %s", (text, names) => {
+    expect(found(text)).toEqual(names);
+  });
+
+  it.each(
+    "took with then daily given also extra patient received high yesterday today later because brother iron".split(" "),
+  )("does not make a medicine of an ordinary word before it: %s", (word) => {
+    expect(found(`${word} potassium 600 mg`)).toEqual(["potassium 600 mg"]);
+  });
+
+  it.each(["today 650 mg", "his brother 500 mg", "later 40 mg", "above 10 mg", "because 500 mg was too much"])(
+    "nor of an ordinary word with an amount: %s",
+    (text) => {
+      expect(found(text)).toEqual([]);
+    },
+  );
 });
