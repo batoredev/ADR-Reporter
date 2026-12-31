@@ -11,6 +11,11 @@ every start, and tells the front door (`front-door/`, a free Cloudflare Worker o
 Supabase keeps one address. `setup-cloud.ps1` makes the front door and sets Supabase. Without `ADR_FRONT_DOOR` the log
 shows the values to set in Supabase at every start instead.
 
+The same script runs on a rented Linux machine with an NVIDIA GPU (docs/CLOUD_TESTING.md, part G): it then asks for
+the access key and a Kaggle API token, and downloads the model files from the same private dataset. When more than
+one reader runs, the newest takes the front door, and each one takes it back within about five minutes when the reader
+in use stops.
+
 The notebook also runs the PDF checker (`deploy/pdf-inspector`) without Docker: Node 24 from nodejs.org (checked against
 its published sums), `pdf-lib` and `esbuild` at the versions in package-lock.json, on 127.0.0.1:8327, reached at
 `/inspect` through the gateway, with its own key check. It uses `PDF_INSPECTOR_TOKEN` when that Kaggle secret is

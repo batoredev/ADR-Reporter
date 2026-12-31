@@ -49,6 +49,9 @@ Set-Location ..\ADR-Cloud; npx --yes supabase@2.106.0 functions deploy api --pro
 
 The front door, the Supabase secrets and the notebook cell stay as they are.
 
+**If the Kaggle run stays queued** (Kaggle's free T4s have had queues of 40 hours and more since 2 December), leave it
+queued and see part G: the same reader on a rented GPU, from a browser, with no laptop.
+
 The address never changes: the script makes a free Cloudflare Worker (the "front door", a workers.dev address on your
 Cloudflare account), and the notebook tells it its new temporary address at every start. Supabase keeps the front
 door's address, so nothing is set again before a test.
@@ -212,3 +215,43 @@ notebook is off, PDF uploads are refused; photos wait in the queue and the finis
   ```powershell
   npx supabase@2.106.0 functions deploy api --project-ref keoojymdmpnrwlmngaro --no-verify-jwt --use-api --workdir "$HOME\Desktop\ADR-Backup\api-before"
   ```
+
+## G. If Kaggle stays queued: the same reader on a rented GPU
+
+A Kaggle notebook without a GPU is no way round the queue: a photo on four processor cores would take longer than the
+140 second limit (an estimate; the 2B reader took 6 to 39 seconds a photo on the laptop's RTX 3050). The free GPUs
+elsewhere do not fit: Colab's free plan does not allow serving a web service, and Lightning AI's free plan has had no
+GPU since mid-December 2026.
+
+So, only if Srinivaas agrees to pay: Jarvislabs (India), an NVIDIA L4 with 24 GB, ₹41.31 an hour on its India price
+page on 31 December 2026, plus tax (with 18% GST, about ₹49 an hour), billed by the second. Credits from ₹500 by an
+Indian card. A paused machine is billed for its storage only; a deleted one costs nothing more. Check the price on the
+page before renting: it changes.
+
+Nothing in Supabase or the front door changes. The machine needs the private Kaggle dataset `adr-reader-models` (part
+A, step 2) to have finished uploading, because it takes the trained models from there.
+
+1. **Kaggle:** Settings > API > Generate New Token. Copy the token (the script asks for it and does not keep it).
+2. **Kaggle:** open the notebook and copy the front door address from its cell (`ADR_FRONT_DOOR="https://..."`).
+3. **Jarvislabs:** sign up, add credits, start an instance with the PyTorch template on one L4, then open JupyterLab >
+   File > New > Terminal and paste, with the front door address:
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/batoredev/adr-reporter/claude/kaggle-pdf-checker/deploy/kaggle/adr_kaggle_reader.py -o adr_reader.py
+   ADR_FRONT_DOOR="https://adr-reader.<name>.workers.dev" python3 adr_reader.py
+   ```
+
+   It asks for the access key (the same as Kaggle's `MODEL_SERVER_TOKEN`) and the Kaggle token, without showing them.
+   After about 15 to 20 minutes (an estimate) it says `READY` and `through the front door: 200`. The terminal runs on
+   the machine, so closing the browser should not stop it; check that once.
+4. **After each test:** in Jarvislabs, Pause the instance (storage only, so the next start is quicker) or Delete it
+   (nothing more is billed; the next start downloads everything again).
+
+**Two readers at once.** The queued Kaggle run can start at any hour, for instance at night while the rented machine
+runs. The reader that starts last takes the front door, about 15 minutes after it starts. Each reader checks the front
+door every five minutes and takes it back when the reader in use has stopped, so nothing has to be set by hand. A
+Kaggle run stops by itself after 11.5 hours and uses about 11.5 of the roughly 30 GPU hours Kaggle gives a week.
+While no reader runs, typed reports, reviews and PDFs work, and photos wait.
+
+Switching reading off and on (part F) can be done in a browser too: Supabase dashboard > Edge Functions > Secrets,
+`AI_PROVIDER` set to `none` or `ollama`.

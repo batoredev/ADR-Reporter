@@ -12,7 +12,16 @@ put in Supabase each time.
 Use "Save Version > Save & Run All" for the demo: the run keeps going with the browser closed, up to Kaggle's limit.
 
 Nothing secret is printed or written under /kaggle/working (Kaggle keeps that folder as the run's output).
+
+The same script runs on a rented Linux machine with an NVIDIA GPU (docs/CLOUD_TESTING.md, part E), started from its
+terminal or a Jupyter cell with %run. It then asks for the access key, and takes the model files from the same private
+Kaggle dataset with a Kaggle API token (or from ADR_MODEL_DIR). Nothing typed is shown or kept.
+
+Several readers can run at once (a queued Kaggle run that starts at night beside a rented machine): the newest takes the
+front door when it starts, and every reader takes it back within about five minutes when the one in use stops.
 """
+
+import getpass
 
 import hashlib
 import json
@@ -48,21 +57,58 @@ def say(msg):
     print(time.strftime("%H:%M:%S"), msg, flush=True)
 
 
+ON_KAGGLE = pathlib.Path("/kaggle/input").is_dir()
+ASK = {
+    "MODEL_SERVER_TOKEN": "Access key (the same as OLLAMA_API_KEY in Supabase; it is not shown): ",
+    "KAGGLE_API_TOKEN": "Kaggle API token, for the private dataset adr-reader-models "
+                        "(kaggle.com > Settings > API > Generate New Token; it is not shown): ",
+}
+
+
 def run(cmd, **kw):
     say("$ " + (cmd if isinstance(cmd, str) else " ".join(cmd)))
     subprocess.run(cmd, check=True, shell=isinstance(cmd, str), **kw)
 
 
 def secret(name, required=True):
-    from kaggle_secrets import UserSecretsClient
+    """A Kaggle secret on Kaggle; elsewhere the environment, or a hidden question when someone is there to answer."""
+    value = ""
+    if ON_KAGGLE:
+        from kaggle_secrets import UserSecretsClient
 
-    try:
-        value = (UserSecretsClient().get_secret(name) or "").strip()
-    except Exception:  # Kaggle raises an error of its own for a secret that is missing or not attached
-        value = ""
+        try:
+            value = (UserSecretsClient().get_secret(name) or "").strip()
+        except Exception:  # Kaggle raises an error of its own for a secret that is missing or not attached
+            value = ""
+    else:
+        value = os.environ.get(name, "").strip()
+        # Only where the answer stays hidden: a terminal, or a notebook cell run with %run (Jupyter shows a password box).
+        if not value and name in ASK and (sys.stdin.isatty() or "ipykernel" in sys.modules):
+            try:
+                value = getpass.getpass(ASK[name]).strip()
+            except (EOFError, OSError):  # no one to ask, as in "!python" in a notebook cell
+                value = ""
     if not value and required:
-        sys.exit(f"Kaggle secret {name} is missing: attach it under Add-ons > Secrets.")
+        where = "attach it under Add-ons > Secrets" if ON_KAGGLE else (
+            "run the script in a terminal, or with %run in a notebook cell, so it can ask for it")
+        sys.exit(f"{name} is missing: {where}.")
     return value
+
+
+def root(cmd):
+    """apt-get needs root; a rented machine may give a user with sudo instead."""
+    if hasattr(os, "geteuid") and os.geteuid() != 0 and shutil.which("sudo"):
+        return "sudo " + cmd
+    return cmd
+
+
+def gpus():
+    """The NVIDIA GPUs this machine has (0 without a driver)."""
+    try:
+        out = subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return 0
+    return sum(1 for line in out.splitlines() if line.startswith("GPU "))
 
 
 def start(name, cmd, env=None, cwd=None):
@@ -118,6 +164,40 @@ def temporary_address(log, start_at, access_key):
     if FRONT_DOOR:
         tell_front_door(address, access_key)
     return address
+
+
+def front_door_answers(access_key):
+    """True when the front door reaches a working reader now, whichever reader that is."""
+    req = urllib.request.Request(f"{FRONT_DOOR}/api/tags", headers={
+        "Authorization": f"Bearer {access_key}", "User-Agent": "adr-reader-check"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def own_address_answers(address, access_key):
+    req = urllib.request.Request(f"{address}/api/tags", headers={
+        "Authorization": f"Bearer {access_key}", "User-Agent": "adr-reader-check"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def keep_front_door(address, access_key):
+    """Takes the front door back when the reader it points at has stopped (a Kaggle run at its time limit, a rented
+    machine switched off), as long as this one still answers. Two working readers never take it from each other."""
+    if not (FRONT_DOOR and address) or front_door_answers(access_key):
+        return
+    if not own_address_answers(address, access_key):
+        say("the front door has no working reader, and this one does not answer from outside either: "
+            "the tunnel is being checked")
+        return
+    say("the front door had no working reader: this one takes it over")
+    tell_front_door(address, access_key)
 
 
 def tell_front_door(address, access_key):
@@ -217,13 +297,53 @@ def check_pdf_inspector(key):
     return f"without key {results[0]} (want 401), with key {results[1]} (want 204 with the page count)"
 
 
-def model_dir():
-    """The private dataset folder that holds Modelfile, the structurer .gguf and detector/model.pt + result.json."""
-    for modelfile in pathlib.Path("/kaggle/input").rglob("Modelfile"):
+DATASET = os.environ.get("ADR_DATASET", "adr-reader-models")
+KAGGLE_CLI = "kaggle==2.2.6"
+
+
+def find_models(top):
+    """The folder under top that holds Modelfile, the structurer .gguf and detector/model.pt."""
+    top = pathlib.Path(top)
+    if not top.is_dir():
+        return None
+    for modelfile in top.rglob("Modelfile"):
         d = modelfile.parent
         if list(d.glob("*.gguf")) and (d / "detector" / "model.pt").exists():
             return d
-    sys.exit("Model files not found: add the private dataset (Modelfile, *.gguf, detector/model.pt, detector/result.json).")
+    return None
+
+
+def model_dir():
+    """The private dataset folder that holds Modelfile, the structurer .gguf and detector/model.pt + result.json: on
+    Kaggle the dataset added as input; elsewhere ADR_MODEL_DIR, or the same dataset downloaded with a Kaggle API
+    token."""
+    if ON_KAGGLE:
+        found = find_models("/kaggle/input")
+        if found:
+            return found
+        sys.exit("Model files not found: add the private dataset (Modelfile, *.gguf, detector/model.pt, "
+                 "detector/result.json).")
+    for top in (os.environ.get("ADR_MODEL_DIR", ""), WORK / "models"):
+        found = top and find_models(top)
+        if found:
+            return found
+    token = secret("KAGGLE_API_TOKEN")
+    run([sys.executable, "-m", "pip", "install", "-q", KAGGLE_CLI])
+    env = {**os.environ, "KAGGLE_API_TOKEN": token}
+    # The dataset's full name is <user>/adr-reader-models: ask Kaggle for it rather than for the user name.
+    listing = subprocess.run([sys.executable, "-m", "kaggle", "datasets", "list", "--mine", "-s", DATASET, "--csv"],
+                             capture_output=True, text=True, env=env)
+    refs = [line.split(",")[0] for line in listing.stdout.splitlines()[1:] if line.split(",")[0].endswith("/" + DATASET)]
+    if not refs:
+        sys.exit(f"Kaggle shows no dataset of yours named {DATASET}: check the token, and that the upload finished "
+                 "(kaggle.com > Your Work > Datasets).")
+    say(f"download the model files from Kaggle ({refs[0]}, about 0.7 GB)")
+    subprocess.run([sys.executable, "-m", "kaggle", "datasets", "download", refs[0], "-p", str(WORK / "models"),
+                    "--unzip", "-q"], check=True, env=env)
+    found = find_models(WORK / "models")
+    if not found:
+        sys.exit(f"The dataset {refs[0]} has no Modelfile, *.gguf and detector/model.pt.")
+    return found
 
 
 def download(url, dest):
@@ -235,13 +355,19 @@ def download(url, dest):
 def main():
     access_key = secret("MODEL_SERVER_TOKEN")
     inspector_key = secret("PDF_INSPECTOR_TOKEN", required=False) or access_key
-    tunnel_token = secret("CF_TUNNEL_TOKEN", required=False)
+    tunnel_token = secret("CF_TUNNEL_TOKEN", required=False) if ON_KAGGLE else os.environ.get("CF_TUNNEL_TOKEN", "")
     models = model_dir()
-    run("nvidia-smi --query-gpu=index,name,memory.total --format=csv")
+    count = gpus()
+    if count:
+        run("nvidia-smi --query-gpu=index,name,memory.total --format=csv")
+    else:
+        say("NO GPU: this machine has no NVIDIA GPU, so a photo would take longer than the app's 140 second limit. "
+            "On Kaggle, set Accelerator to GPU T4 x2; on a rented machine, pick one with a GPU.")
+        sys.exit(1)
 
     # 1. Ollama, pinned, listening on loopback only.
     if not shutil.which("zstd"):  # Ollama's installer stops without it
-        run("apt-get update -qq && apt-get install -y -qq zstd")
+        run(root("apt-get update -qq") + " && " + root("apt-get install -y -qq zstd"))
     if not shutil.which("ollama"):
         run(f"curl -fsSL https://ollama.com/install.sh | OLLAMA_VERSION={OLLAMA_VERSION} sh")
     start("ollama", ["ollama", "serve"], {
@@ -250,13 +376,18 @@ def main():
     })
     wait_http("http://127.0.0.1:11434/api/version")
 
-    # 2. The pack helper, on the second T4 so the first stays with the reader.
+    # 2. The pack helper, on the second GPU (when there are two) so the first stays with the reader.
     run([sys.executable, "-m", "pip", "install", "-q", "rapidocr==3.10.1", "onnxruntime==1.32.0"])
+    try:  # Kaggle has these; a rented machine may not
+        import torch  # noqa: F401
+        import torchvision  # noqa: F401
+    except ImportError:
+        run([sys.executable, "-m", "pip", "install", "-q", "torch", "torchvision"])
     repo = WORK / "repo"
     if not repo.exists():
         run(["git", "clone", "--depth", "1", "-b", REPO_BRANCH, REPO, str(repo)])
     start("helper", [sys.executable, str(repo / "ml/detector/serve.py"), "--model", str(models / "detector/model.pt"),
-                     "--host", "127.0.0.1", "--port", "11500"], {"CUDA_VISIBLE_DEVICES": "1"})
+                     "--host", "127.0.0.1", "--port", "11500"], {"CUDA_VISIBLE_DEVICES": "1" if count > 1 else "0"})
 
     # 2b. The PDF checker, so PDF uploads are checked before the app takes them.
     pdf_inspector(repo, inspector_key)
@@ -314,8 +445,9 @@ def main():
         urllib.request.urlopen(req, timeout=600).read()
         say(f"warmed {name} in {time.time() - t:.0f} s")
     tunnel_log = LOGS / "tunnel.log"
+    address = None
     if not tunnel_token:
-        temporary_address(tunnel_log, 0, access_key)
+        address = temporary_address(tunnel_log, 0, access_key)
     elif FRONT_DOOR:
         say("ADR_FRONT_DOOR is ignored: with CF_TUNNEL_TOKEN the address is already fixed.")
     say("READY. Now open <API URL>/health/reader: it should say reader ok and helper ok.")
@@ -330,7 +462,8 @@ def main():
                 logged = tunnel_log.stat().st_size if tunnel_log.exists() else 0
                 start(name, cmd, env, cwd)
                 if name == "tunnel" and not tunnel_token:
-                    temporary_address(tunnel_log, logged, access_key)
+                    address = temporary_address(tunnel_log, logged, access_key) or address
+        keep_front_door(address, access_key)
         say("alive: " + ", ".join(f"{n}={'up' if p.poll() is None else 'down'}" for n, (*_, p) in procs.items()))
 
 
