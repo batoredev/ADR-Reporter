@@ -17,7 +17,8 @@ function same(a, b) {
 
 async function register(request, env) {
   if (request.method !== "PUT") return new Response(null, { status: 405 });
-  const key = env.MODEL_SERVER_TOKEN ?? "";
+  // Trimmed: a key piped in from PowerShell arrives with a line break.
+  const key = (env.MODEL_SERVER_TOKEN ?? "").trim();
   if (key.length < 32 || !same(request.headers.get("authorization") ?? "", `Bearer ${key}`))
     return new Response(null, { status: 401 });
   const address = (await request.text()).trim();
