@@ -5,7 +5,7 @@
 #    CHECKED. It can be run again at any time; it changes nothing that is already right. The database needs no change
 #    for this version (009 is already in place); -WithSql opens the SQL editor with 009 for a project that lacks it.
 # It asks for the access key once and never shows, prints or saves it. Sign-ins open in the browser.
-param([switch]$SkipFrontDoor, [switch]$SkipSupabase, [switch]$WithSql)
+param([switch]$SkipFrontDoor, [switch]$SkipSupabase, [switch]$WithSql, [switch]$Rebuild)
 $ErrorActionPreference = "Stop"
 $root = Resolve-Path "$PSScriptRoot\..\.."
 Set-Location $root
@@ -81,8 +81,8 @@ if (-not $SkipSupabase) {
     "OLLAMA_CHAT_MODEL=qwen3:4b" "OLLAMA_NUM_CTX=8192" "OLLAMA_TIMEOUT_MS=130000" "AI_READS_ACROSS_SERVERS=2"
   Check ($LASTEXITCODE -eq 0) "the settings were not saved."
 
-  npm run build:api
-  Check ($LASTEXITCODE -eq 0) "the API could not be built."
+  # The branch keeps the API built from its own source, so no packages are needed here; -Rebuild builds it anew.
+  if ($Rebuild) { npm run build:api; Check ($LASTEXITCODE -eq 0) "the API could not be built." }
   npx --yes $supabase functions deploy api --project-ref $ref --no-verify-jwt --use-api
   Check ($LASTEXITCODE -eq 0) "the settings are saved but the API was not put online. Run the script again with -SkipFrontDoor."
 }

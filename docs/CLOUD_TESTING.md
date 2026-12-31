@@ -23,9 +23,17 @@ it holds the reviewed app (0cb5ef8) and the cloud files.
 1. **Kaggle:** in Settings, verify your phone number.
 2. **Kaggle:** Datasets > New Dataset, upload `Desktop\ADR-Kaggle\adr-reader-models.zip`, name it
    `adr-reader-models`, keep it Private.
-3. **Laptop:** `git fetch`, `git checkout claude/kaggle-pdf-checker`, `git pull`, then run the Supabase backup again
-   (part B) and wait for `BACKUP CHECKED`: a new API version goes online in step 4.
-4. **Laptop:** run `powershell -ExecutionPolicy Bypass -File deploy\kaggle\setup-cloud.ps1`. Paste the access key
+3. **Laptop:** run the Supabase backup again (part B) and wait for `BACKUP CHECKED`: a new API version goes online in
+   step 4.
+4. **Laptop:** in the project folder, get the branch into a folder of its own, so work in progress there is not
+   touched, and run the script from it:
+
+   ```powershell
+   git fetch origin; git worktree add -B claude/kaggle-pdf-checker ..\ADR-Cloud origin/claude/kaggle-pdf-checker
+   powershell -ExecutionPolicy Bypass -File ..\ADR-Cloud\deploy\kaggle\setup-cloud.ps1
+   ```
+
+   Paste the access key
    that is already in Supabase (`OLLAMA_API_KEY`) when it asks; Kaggle's secret `MODEL_SERVER_TOKEN` must be the same
    key. Sign in to Cloudflare and Supabase when the browser opens. At the end the notebook cell is on the clipboard.
 5. **Kaggle:** Code > New Notebook: GPU T4 x2, Internet On, Add Input > `adr-reader-models`, tick the secret
