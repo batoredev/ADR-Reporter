@@ -2,7 +2,7 @@
 
 The report assistant supports batch uploads and questions for missing details. [Deploy the chatbot update](docs/CHATBOT_SETUP.md) before enabling it on an existing hosted installation. (prototype)
 
-**Continuing this project:** read [the current handoff](docs/CONTINUE_HERE.md) and [execution plan](docs/CHATBOT_ML_EXECUTION.md). The UI and chatbot are implemented and pushed. Hosted chatbot activation awaits the user-run Supabase setup. The unfinished ML draft is saved on a separate WIP branch; it is not deployed.
+**Start with the [31 December test branch review](docs/TEST_BRANCH_REVIEW_2026-12-31.md)** for the tested version, results and outstanding checks. See the [project handoff](docs/CONTINUE_HERE.md) and [execution plan](docs/CHATBOT_ML_EXECUTION.md) for background. Hosted activation and verification are pending.
 
 AI-assisted adverse drug reaction (ADR) reporting and institutional verification, aligned with the
 **PvPI Suspected ADR Reporting Form, version 1.4**.

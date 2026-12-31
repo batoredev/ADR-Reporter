@@ -1,6 +1,8 @@
 # Start here: project handoff
 
-Latest checkpoint: 30 November 2026, local reader finished and handed to the user for testing on the laptop
+**31 December 2026** — Read the [test branch review](TEST_BRANCH_REVIEW_2026-12-31.md) first. It records the application checks on `0cb5ef8`, open review questions and the remaining work before hospital use. Use fictional data only.
+
+Earlier checkpoint: 30 November 2026, local reader finished and handed to the user for testing on the laptop
 (`docs/LOCAL_TESTING.md`). Reading runs locally: `qwen3-vl:8b-instruct` transcribes, `adr-structurer:v2` structures,
 fixed rules correct, the pack-date helper zooms into batch/expiry blocks, and every photo is read twice (refused under
 0.5 agreement, every value flagged under 0.9). Final results are in `docs/AI_IMPLEMENTATION.md`, "Final check": 8 real
