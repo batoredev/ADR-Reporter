@@ -1,8 +1,9 @@
 // Does the finished report match the photos, and was every question worth asking? Uploads each case's photos together
 // through the app's own code (reading, joining the photos, filling the form), answers the assistant as the reporter
-// would, then scores the form and the questions. Photos stay outside the repository.
+// would, then scores the form and the questions. Photos stay outside the repository. A case can also hold photos that are
+// added halfway: "photosAfter" gives them by the question after whose answer they are sent.
 //   DATABASE_URL=postgresql://...@127.0.0.1:... AI_REPLY_CACHE=test-results/model-replies \
-//     npm run ai:evaluate-report -- --dir="C:/path/to/photos" [--only=id]
+//     npm run ai:evaluate-report -- --dir="C:/path/to/photos" [--file=cases.json] [--only=id]
 // Results are saved under test-results/report/. Needs a local database (never the hosted one) with the demo accounts.
 import "dotenv/config";
 import "./cached-models";
@@ -13,6 +14,7 @@ import path from "node:path";
 type Case = {
   id: string;
   photos: string[];
+  photosAfter?: Record<string, string[]>;
   answers: Record<string, string>;
   allowed: string[];
   expect: Record<string, string>;
@@ -54,7 +56,8 @@ async function main() {
   const { processChatJob, uploadChatBatch } = await import("../src/server/workflow/chat-documents");
   const { getReportChat, sendReportChatMessage } = await import("../src/server/workflow/report-chat");
 
-  const cases = (JSON.parse(readFileSync("samples/report-benchmark.json", "utf8")) as { cases: Case[] }).cases.filter(
+  const list = arg("file") ?? "samples/report-benchmark.json";
+  const cases = (JSON.parse(readFileSync(list, "utf8")) as { cases: Case[] }).cases.filter(
     (c) => !arg("only") || c.id === arg("only"),
   );
   const u = await db.user.findUniqueOrThrow({
@@ -79,18 +82,32 @@ async function main() {
   for (const c of cases) {
     const started = Date.now();
     const { id } = await createDraft(user);
-    const files = c.photos.map(
-      (name) => new File([new Uint8Array(readFileSync(path.join(dir, name)))], name, { type: "image/jpeg" }),
-    );
-    await uploadChatBatch(user, id, randomUUID(), files);
-    for (let i = 0; i < files.length; i++) await processChatJob(id, user);
-    const read = Math.round((Date.now() - started) / 1000);
-    let view = await getReportChat(user, id);
+    let read = 0;
+    const send = async (names: string[]) => {
+      const from = Date.now();
+      const files = names.map((name) => {
+        const type = /\.png$/i.test(name) ? "image/png" : "image/jpeg";
+        return new File([new Uint8Array(readFileSync(path.join(dir, name)))], path.basename(name), { type });
+      });
+      if (files.length) await uploadChatBatch(user, id, randomUUID(), files);
+      for (let i = 0; i < files.length; i++) await processChatJob(id, user);
+      read += Math.round((Date.now() - from) / 1000);
+      return getReportChat(user, id);
+    };
+    let view = await send(c.photos);
+    const later = new Map(Object.entries(c.photosAfter ?? {}));
     const afterReading = view.values;
     const turns: { key: string; question: string; options?: string[]; answer: string; reply: string }[] = [];
     const needless: string[] = [];
-    for (let turn = 0; turn < 25 && view.question; turn++) {
+    for (let turn = 0; turn < 25 && (view.question || later.size); turn++) {
       const q = view.question;
+      // The question after which they were to be sent was never asked: they are sent before the report is finished.
+      if (!q) {
+        const left = [...later.values()].flat();
+        later.clear();
+        view = await send(left);
+        continue;
+      }
       const name = q.entityName.toLowerCase();
       const repeats = turns.filter((t) => t.key === q.key).length;
       const scripted =
@@ -115,6 +132,11 @@ async function main() {
       });
       const reply = view.messages.filter((m) => m.role !== "USER").at(-1)?.content ?? "";
       turns.push({ key: q.key, question: q.text, options: q.options && Object.keys(q.options), answer, reply });
+      const added = later.get(q.field);
+      if (added) {
+        later.delete(q.field);
+        view = await send(added);
+      }
     }
     // Wrong and not marked for a look at the final confirmation: the worst kind of error.
     const attention = view.summary.attention;

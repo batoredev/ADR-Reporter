@@ -8,7 +8,13 @@ import "dotenv/config";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
-type Case = { id: string; answers: Record<string, string>; expect: Record<string, string> };
+type Case = {
+  id: string;
+  answers: Record<string, string>;
+  /** The clearer answer of a reporter who is asked the same question a second time. */
+  answersOnRepeat?: Record<string, string>;
+  expect: Record<string, string>;
+};
 const OUT = "test-results/chat-answers";
 
 function localDatabase(url: string | undefined) {
@@ -89,12 +95,13 @@ async function main() {
       const q = view.question;
       const field = q.kind === "role" ? "role" : q.field;
       const name = q.entityName.toLowerCase();
-      const scripted =
-        Object.entries(c.answers).find(([k]) => {
+      const answerIn = (answers: Record<string, string>) =>
+        Object.entries(answers).find(([k]) => {
           const [f, medicine] = k.split(":");
           return f === field && medicine && name.includes(medicine.toLowerCase());
-        })?.[1] ?? c.answers[field];
+        })?.[1] ?? answers[field];
       const repeats = turns.filter((t) => t.key === q.key).length;
+      const scripted = (repeats ? answerIn(c.answersOnRepeat ?? {}) : undefined) ?? answerIn(c.answers);
       if (repeats) again++;
       // An answer not understood twice is given up on, as a reporter would.
       const answer = repeats >= 2 ? "skip" : (scripted ?? "not known");
