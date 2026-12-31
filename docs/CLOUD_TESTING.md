@@ -18,7 +18,8 @@ phone or laptop -> website (Cloudflare) -> API (Supabase) -> tunnel with access 
 
 Everything else is done by `deploy\kaggle\setup-cloud.ps1` and the notebook. Keys and passwords stay with you: the
 script asks for them in the window and never shows or saves them. The branch to use is `claude/kaggle-pdf-checker`:
-it holds the reviewed app (0cb5ef8) and the cloud files.
+it holds the app Codex reviewed on 31 December (0cb5ef8), four repairs to it made by Claude after that review
+(c5ed6e3: Codex has not retested them), and the cloud files.
 
 1. **Kaggle:** in Settings, verify your phone number.
 2. **Kaggle:** Datasets > New Dataset, upload `Desktop\ADR-Kaggle\adr-reader-models.zip`, name it
@@ -38,6 +39,15 @@ it holds the reviewed app (0cb5ef8) and the cloud files.
    key. Sign in to Cloudflare and Supabase when the browser opens. At the end the notebook cell is on the clipboard.
 5. **Kaggle:** Code > New Notebook: GPU T4 x2, Internet On, Add Input > `adr-reader-models`, tick the secret
    `MODEL_SERVER_TOKEN`, paste the cell, then Save Version > Save & Run All. Stop it in Kaggle after each test.
+
+**Already ran the script with an earlier version of the branch?** Only the API is new. In the project folder:
+
+```powershell
+git -C ..\ADR-Cloud pull --ff-only
+Set-Location ..\ADR-Cloud; npx --yes supabase@2.106.0 functions deploy api --project-ref keoojymdmpnrwlmngaro --no-verify-jwt --use-api
+```
+
+The front door, the Supabase secrets and the notebook cell stay as they are.
 
 The address never changes: the script makes a free Cloudflare Worker (the "front door", a workers.dev address on your
 Cloudflare account), and the notebook tells it its new temporary address at every start. Supabase keeps the front
