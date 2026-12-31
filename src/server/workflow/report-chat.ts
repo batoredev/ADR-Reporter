@@ -36,11 +36,13 @@ import {
   differentIngredients,
   medicineKey,
   medicinesNotTaken,
+  moreInside,
   normalizeRoute,
   prescriptionDetails,
   differenceBesidesBrand,
   productDifference,
   sameMedicine,
+  strengthDifference,
   strengthOf,
   differentProducts,
 } from "@/lib/domain/medicines";
@@ -84,6 +86,7 @@ import {
   madeNotExpiry,
   packDetails,
   deniedIn,
+  notGivenIn,
   nameInWords,
   nameAndRest,
   nameAfterWas,
@@ -302,6 +305,7 @@ const PRODUCT_WORDS = {
   form: "another form",
   kind: "another type (slow release, DS, forte or the like)",
   salt: "another salt",
+  brand: "another brand",
 };
 /** "Metformin 500 mg tablet" is the whole name of a product: the "XR" of a pack is then not only left out. */
 const namedInFull = (name: string) => Boolean(strengthOf(name)) && /\b(?:tablet|capsule)s?\b/i.test(name);
@@ -2215,6 +2219,7 @@ async function readChatContext(user: CurrentUser, caseId: string, client: Client
     typedProduct,
     brandOf,
     besideBrand,
+    otherBrand,
     shortFor,
     onPrescription,
     severalEntries,
@@ -3932,6 +3937,21 @@ async function applyFacts(
   const rowKeys = [...values.suspectedMedicines, ...values.concomitantProducts]
     .filter((r) => r.name)
     .map((r) => data.keyOf(r.name));
+  /** The names on papers that are another brand than this one, unless the reporter is asked, or was, which was taken. */
+  const otherOnPapers = (key: string, name: string) => {
+    const base = key.split("#")[0];
+    const asked = Object.entries(state.pairs).some(
+      ([pair, { source }]) => source && pair.split("|").some((k) => k.split("#")[0] === base),
+    );
+    return asked
+      ? []
+      : (seenBy.get(key) ?? []).flatMap((r) =>
+          !r.pack && r.name && !r.uncertain && data.otherBrand(name, r.name) ? [r.name] : [],
+        );
+  };
+  /** What the reporter called the entry, last in the chat or else in the form. */
+  const calledByReporter = (key: string) =>
+    facts.findLast((f) => stillSaid(key, f) && f.field === "name")?.value ?? typedNames.get(key);
   for (const list of ["suspectedMedicines", "concomitantProducts"] as const)
     values[list].forEach((row, index) => {
       if (!row.name || edited.has(row.id ?? "")) return;
@@ -3944,7 +3964,10 @@ async function applyFacts(
           ? written
           : (Object.keys(records).find((k) => medicineRow(k) === row) ?? itsOwn ?? written);
       const record: MedicineRecord | undefined = records[key];
-      const typed = data.renamed.get(key);
+      // "Dolo 500", typed, and "Crocin 500" on a paper: what the reporter typed stays, and the paper is noted below.
+      const called = calledByReporter(key);
+      const kept = called && otherOnPapers(key, called).length ? tidyMedicineName(called) : undefined;
+      const typed = data.renamed.get(key) ?? kept;
       // Two entries that differ in strength or dose keep their own names.
       if (!record && !typed) return;
       if (rowKeys.filter((k) => k === written).length > 1 && !(record && key.includes(PRODUCT))) return;
@@ -4187,6 +4210,52 @@ async function applyFacts(
       value: "",
       message: `The photos show ${packs.length} packs: ${packs.map(told).join("; ")}.${unknownChoice(key) ? ` It is not known which one the patient took${unknownPack(packs)}` : `${chosen ? ` The details of the pack with ${told(chosen)} were used.` : ""} Check which one the patient took.`}`,
     });
+  // One photo shows an ingredient that another does not, and one of the two was hard to read. That is too little to call
+  // them two products, and too much to use the batch number of the one with the contents of the other unseen.
+  const unsureContents = [...packsOf].flatMap(([key, { packs, chosen }]) => {
+    const row = medicineRow(key);
+    const shown = (seenBy.get(key) ?? []).filter((r) => r.pack && r.composition);
+    const settled = (r: MedicineReading) =>
+      !packOpen.has(key) && packs.some((p) => p !== chosen && p.photos.includes(`${r.documentId}:${r.page}`));
+    const clear = shown.filter((r) => !data.unsureCompositions.has(r));
+    // A clear photo of the same batch number settles it.
+    const readClearly = (r: MedicineReading) =>
+      clear.some((c) => c.batch && r.batch && packCode(c.batch) === packCode(r.batch));
+    for (const r of shown.filter((r) => data.unsureCompositions.has(r) && !settled(r) && !readClearly(r))) {
+      const other = clear.find(
+        (c) =>
+          !settled(c) &&
+          (differentIngredients(c.composition!, r.composition!) || moreInside(c.composition!, r.composition!)),
+      );
+      if (row && other)
+        return [
+          {
+            key: `label:${key}`,
+            name: row.name,
+            message: `One photo says that it contains "${other.composition}", and another, which was hard to read, "${r.composition}". They may show two products. Check what is printed on the pack that the patient took from.`,
+          },
+        ];
+    }
+    // "Zorvix 5/40", chosen, with the contents that only the pack of "Zorvix 40/5" shows: they may be mixed the other way.
+    const contents = records[key]?.composition;
+    const productOf = (r: MedicineReading) =>
+      packs.find((p) => p.photos.includes(`${r.documentId}:${r.page}`))?.product;
+    const from = shown.filter((r) => r.composition === contents).map(productOf);
+    const own = chosen?.product;
+    const other = own && from.length && from.every((p) => p && strengthDifference(own, p)) ? from[0] : undefined;
+    if (row && contents && other && !packOpen.has(key) && row.name.includes(contents))
+      return [
+        {
+          key: `label:${key}`,
+          name: row.name,
+          message: `"${contents}" in this name was read on the pack of "${medicineDisplayName(other)}", another product. Check what is printed on the pack of "${medicineDisplayName(own!)}".`,
+        },
+      ];
+    return [];
+  });
+  state.notes = state.notes.filter((n) => !n.key.startsWith("label:") || unsureContents.some((u) => u.key === n.key));
+  for (const { key, name, message } of unsureContents)
+    setNote(state, { key, kind: "CONFLICT", label: name, value: "", message });
   // One of several products in the photos was named: the others are left out of the report, and that is said. Not when
   // the reporter was asked which one the patient took: then the packs in that question were not taken.
   const askedOf = new Map(
@@ -4547,7 +4616,8 @@ async function applyFacts(
   }
   // "Same medicine" for one typed in the form and a prescription of another strength, form, type or salt: the entry
   // keeps the name that was typed, and what the prescription says is not lost.
-  const typedOther = Object.entries(state.pairs).flatMap(([pair, { answer }]) => {
+  type Noted = { key: string; name: string; other: string; reason: keyof typeof PRODUCT_WORDS };
+  const typedOther = Object.entries(state.pairs).flatMap(([pair, { answer }]): Noted[] => {
     const [key] = pair.split("|");
     const name = answer === "SAME" ? medicineRow(key)?.name : undefined;
     if (!name || products.some((p) => p.key === key)) return [];
@@ -4556,6 +4626,15 @@ async function applyFacts(
     const reason = other && differenceSaid(name, other);
     return reason && said.every((n) => saysAnother(name, n)) ? [{ key: `typed:${key}`, name, other, reason }] : [];
   });
+  // So does another brand of the same strength on a paper, which is not asked about.
+  for (const key of seenBy.keys()) {
+    const name = medicineRow(key)?.name;
+    const [other] = name && calledByReporter(key) ? otherOnPapers(key, name) : [];
+    if (!name || !other || [...typedOther, ...products].some((t) => t.key.endsWith(key))) continue;
+    typedOther.push({ key: `typed:${key}`, name, other, reason: "brand" });
+    // "Recognised as the same medicine" does not say whose name was used.
+    state.notes = state.notes.filter((n) => n.key !== `merged:${key}`);
+  }
   state.notes = state.notes.filter((n) => !n.key.startsWith("typed:") || typedOther.some((t) => t.key === n.key));
   for (const { key, name, other, reason } of typedOther)
     setNote(state, {
@@ -5304,6 +5383,9 @@ function historyFromAnswer(content: string, parts: string[], namesIn: (part: str
   return found.length ? found.join("; ") : null;
 }
 
+/** "Gave cetirizine but not needed again", "cetirizine 10 mg given, second dose refused": it was given. */
+const TAKEN_FIRST =
+  /\b(?:again|further|second|2nd|next|repeat|more)\b|^(?:(?!\b(?:not|never|no)\b|n['\u2019]?t\b).)*\b(?:gave|given|took|administered|received)\b/i;
 /**
  * The answer to "was any treatment given for the reaction, and is there relevant history": a medicine named in a
  * part that is not history ("Inj Avil 1 amp IM stat", "inj avil + inj hydrocort given") was given for the reaction;
@@ -5342,6 +5424,14 @@ function treatmentFromAnswer(content: string, updates: Answer[], roles: Role[], 
       continue;
     }
     if (HISTORY_CUE.test(part)) continue;
+    // "Cetirizine was advised but withheld": it treated nothing, and is no medicine of this report.
+    if (notGivenIn(part) && !TAKEN_FIRST.test(part)) {
+      const notGiven = names.filter((n) => !inReport(n));
+      const its = (name: string) => notGiven.some((n) => sameMedicine(n, name));
+      outUpdates = outUpdates.filter((u) => !(u.entity === "medicine" && its(u.entityName)));
+      outRoles = outRoles.filter((r) => !its(r.entityName));
+      continue;
+    }
     for (const name of names) {
       if (values.suspectedMedicines.some((m) => sameMedicine(m.name, name))) continue;
       const target =

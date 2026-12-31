@@ -1461,7 +1461,7 @@ const COUNTED_TABLETS = /^[^\S\n]*(?:tabs|tablets|caps|capsules)\b/i;
 
 /** "No", "not taking any", "denies use of", right before a medicine: it was not taken. */
 const NOT_TAKEN = new RegExp(
-  "(?:^|[^a-z-])(?:no|not|never|without|den(?:y|ies|ied|ying)|refus(?:es?|ed|ing)|declin(?:es?|ed|ing)|nor|neither|avoid(?:s|ed|ing)?|(?:did|does|do|has|have|had|was|were|is)n'?t)" +
+  "(?:^|[^a-z-])(?:no|not|never|without|den(?:y|ies|ied|ying)|refus(?:es?|ed|ing)|declin(?:es?|ed|ing)|nor|neither|avoid(?:s|ed|ing)?|(?:did|does|do|has|have|had|was|were|is|could)n['\u2019]?t)" +
     "(?:[^\\S\\n]+(?:any|other|the|a|an|of|to|known|h/o|history|use[ds]?|using|taking|take[ns]?|took|intake|given?|gave|giving|" +
     "receiv(?:e|ed|ing)|had|has|have|having|been|being|be|ever|even|yet|on|started?|prescribed|administered|advised|" +
     "(?:allerg(?:y|ies|ic)|reactions?|(?:hyper)?sensitiv(?:e|ity)|expos(?:ed|ure))[^\\S\\n]+to|" +
@@ -1470,15 +1470,19 @@ const NOT_TAKEN = new RegExp(
   "i",
 );
 const WAS = "(?:(?:was|were|is|are|(?:has|have|had) been) )?";
-/** "... was not given", "... was advised but not given", "... but the patient did not take it", right after a medicine. */
+/**
+ * "... was not given", "... was advised but not given", "... but the patient did not take it", "... but the patient refused
+ * it", "... could not be given", right after a medicine.
+ */
 const NOT_GIVEN = new RegExp(
   (
     `^ *[-–:]? *${WAS}(?:(?:advised|prescribed|offered|planned|suggested|recommended|ordered),? )?` +
     `(?:(?:but|and) (?:(?:the )?(?:patient|pt|she|he|they) )?)?${WAS}` +
-    "(?:(?:not|never|wasn'?t|weren'?t) (?:been )?" +
+    "(?:(?:could (?:not|never)|couldn['\u2019]?t) be (?:given|taken|used|started|administered)\\b|" +
+    "(?:not|never|wasn['\u2019]?t|weren['\u2019]?t) (?:been )?" +
     "(?:given|taken|used|started|prescribed|administered|advised|received|consumed|bought)\\b|" +
-    "(?:(?:did not|didn'?t|never) (?:take|took|taken|use|used|start|started|receive|received|buy|bought)(?: it)?|" +
-    "refused|declined)(?= *(?:$|[.;,\\n]|by )))"
+    "(?:(?:did not|didn['\u2019]?t|never) (?:take|took|taken|use|used|start|started|receive|received|buy|bought)(?: it)?|" +
+    "(?:refused|declined)(?: to take)?(?: it)?)(?= *(?:$|[.;,\\n]|by )))"
   )
     // A space stands for any white space within the line.
     .replace(/ \*/g, "[^\\S\\n]*")

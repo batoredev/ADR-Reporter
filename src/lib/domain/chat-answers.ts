@@ -1070,4 +1070,16 @@ export const deniedIn = (content: string, names: (part: string) => boolean) =>
 
 // "Was not given", "no cetirizine given", "refused": it treated nothing.
 const NOT_GIVEN =
-  /\b(?:not|never)\s+(?:(?:yet|been)\s+)*(?:given|gave|give|taken|took|take|administered|started|used|received|required|needed|applied)\b|\bno\s+(?:\w+\s+){1,2}(?:given|taken|used|started)\b|\b(?:refused|declined)\b/i;
+  /\b(?:not|never)\s+(?:(?:yet|been)\s+)*(?:given|gave|give|taken|took|take|administered|started|used|received|required|needed|applied)\b|\bno\s+(?:\w+\s+){1,2}(?:given|taken|used|started)\b|\bcould\s+not\s+be\s+(?:given|taken|administered|started|used)\b|\b(?:refused|declined)\b/i;
+
+/**
+ * Said in answer to how the reaction was treated: "cetirizine withheld", "avil not needed". Only there: "cefixime was
+ * withheld" about a suspected medicine says that it was stopped.
+ */
+const HELD_BACK =
+  /\b(?:withheld|held\s+back|not\s+(?:required|needed|necessary|available|indicated)|out\s+of\s+stock)\b/i;
+/** Whether this part of an answer about the treatment says that what it names was not given. */
+export const notGivenIn = (part: string) => {
+  const said = part.replace(contractions, "not");
+  return NOT_GIVEN.test(said) || HELD_BACK.test(said);
+};

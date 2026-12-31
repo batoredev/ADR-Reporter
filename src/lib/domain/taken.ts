@@ -214,7 +214,7 @@ export function settleTaken(
     if (state.inferredSuspect === dropped) state.inferredSuspect = taken;
     state.undecided = [...new Set(state.undecided.map((key) => (key === dropped ? taken : key)))];
     const about = new Set(
-      ["placed", "form", "product", "packs", "strength", "merged", "entry"].map((n) => `${n}:${dropped}`),
+      ["placed", "form", "product", "packs", "strength", "merged", "entry", "label"].map((n) => `${n}:${dropped}`),
     );
     state.notes = state.notes.filter((n) => !about.has(n.key));
     for (const f of its) if (f.documentId) state.decisions[f.id] = "SKIPPED";

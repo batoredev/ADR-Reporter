@@ -246,7 +246,7 @@ export async function buildReportSummary(
     (n) =>
       !rows.has(n.key) &&
       (["HELD", "SIMILAR", "MERGED"].includes(n.kind) ||
-        /^(?:strength|placed|packs?|unlisted|entry|form|product|typed|shared|taken):/.test(n.key)) &&
+        /^(?:strength|placed|packs?|label|unlisted|entry|form|product|typed|shared|taken):/.test(n.key)) &&
       // Settled in the form: only one suspected medicine is left.
       (n.key.startsWith(NO_ROOM_NOTE)
         ? missingFrom(n).length > 0
